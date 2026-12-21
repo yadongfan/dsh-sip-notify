@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "SIP voice notification",
+    "description": "Places SIP phone notifications, option-based confirmations, short task-completion notices, and approval calls when desktop approval goes unanswered, using DSH speech and approval services. Supports TLS, SRTP, and visual configuration.",
+    "detail": "docs/DETAIL.md"
+  }
+}

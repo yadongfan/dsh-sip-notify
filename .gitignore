@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+.npm-cache/
+.pip-cache/
+.npmrc
+
+# Local credentials and private notes
+secrets/
+.env
+.env.*
+!.env.example
+*.local.json
+*.local.yml
+*.local.yaml
+.research/
+
+# Private keys and keystores
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.ppk
+id_rsa
+id_ecdsa
+id_ed25519
+# Throwaway key used only by the offline TLS/SRTP tests.
+!test/fixtures/tls/server.key
+
+# Test artifacts
+test/.tmp-*/
+coverage/
+
+# Logs and editor/OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

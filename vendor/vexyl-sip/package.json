@@ -1,0 +1,8 @@
+{
+  "name": "@local/vexyl-sip-patched",
+  "private": true,
+  "version": "1.0.4-dsh.1",
+  "description": "Local CommonJS copy of @vexyl.ai/sip 1.0.4 with outbound TLS, SDES-SRTP hooks, multi-codec SDP offers, and codec-aware RTP timestamps.",
+  "type": "commonjs",
+  "license": "MIT"
+}

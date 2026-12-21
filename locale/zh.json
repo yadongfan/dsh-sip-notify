@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "SIP 语音通知",
+    "description": "让 AI 通过 SIP 电话播报通知、处理带选项的人工确认、简报任务完成结果，并在权限审批无人处理时电话确认；复用 DSH 语音合成/识别与审批机制，支持 TLS、SRTP 和可视化配置。",
+    "detail": "docs/DETAIL.md"
+  }
+}

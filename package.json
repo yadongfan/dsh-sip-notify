@@ -1,0 +1,69 @@
+{
+  "name": "@local/dsh-sip-notify",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A DSH plugin for SIP notifications, option-based phone confirmations, short task-completion notices, and phone approval fallback for DSH approvals and Auto review.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "vendor",
+    "locale",
+    "docs",
+    "scripts",
+    "cordis.patch.yml",
+    "config.example.yml",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "test": "node test/notify.test.js && node test/dialogue.test.js && node test/plugin.test.js && node --no-warnings test/client.test.js",
+    "check": "node scripts/check-syntax.mjs"
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": "^0.3.0-rc.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.18.5",
+    "opusscript": "0.1.1",
+    "rtp-packet": "0.6.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yadongfan/dsh-sip-notify.git"
+  },
+  "homepage": "https://github.com/yadongfan/dsh-sip-notify#readme",
+  "bugs": {
+    "url": "https://github.com/yadongfan/dsh-sip-notify/issues"
+  },
+  "devDependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-test-renderer": "^19.3.1"
+  }
+}

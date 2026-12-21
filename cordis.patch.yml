@@ -1,0 +1,3 @@
+- insert:
+    - id: sip-notify
+      name: '@local/dsh-sip-notify'

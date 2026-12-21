@@ -1,0 +1,66 @@
+# 把这段覆盖配置放进 DSH profile 的 cordis.patch.yml（不要写进本仓库自带的
+# cordis.patch.yml，那个文件只负责插入插件行）。示例服务器、账号密码和通知对象
+# 请替换为实际值。完整字段、默认值与取值范围见 README.md 的“配置字段”。
+- id: sip-notify
+  name: "@local/dsh-sip-notify"
+  config:
+    # ── SIP 服务器与账号 ──────────────────────────────────────────
+    server: "192.168.3.20"        # IPv4 或主机名，不带 sip:、端口或路径
+    port: 5061                    # 0/留空：TLS 默认 5061，UDP/TCP 默认 5060
+    transport: tls                # udp | tcp | tls
+    srtp: true                    # 仅 transport: tls 时可用
+    username: "notify"
+    password: "replace-with-your-sip-password"  # 明文保存在 DSH profile；也可改用凭据/密码文件
+    defaultRecipient: "店长"
+    recipients:
+      店长: "1001"                # 号码是 SIP 用户部分（分机号），不是完整 URI
+      值班: "1002"
+    # register: true              # 是否先 REGISTER；false 时直接 INVITE 并 Digest 认证
+
+    # ── 本地网络与超时（按需）────────────────────────────────────
+    # localPort: 5070
+    # publicAddress: "192.168.3.10"   # 多网卡/NAT 时填写对外地址
+    # rtpPortMin: 16000
+    # rtpPortMax: 16100               # 至少提供两个端口
+    # registerExpiresSeconds: 300
+    # registerTimeoutMs: 10000
+    # ringTimeoutMs: 30000
+    # ttsTimeoutMs: 45000
+    # speakDelayMs: 250
+    # hangupDelayMs: 250
+    # hangupWaitMs: 1500
+
+    # ── 普通通知与回复识别 ────────────────────────────────────────
+    # maxTextChars: 300
+    # recognizeSpeech: true
+    # listenTimeoutMs: 10000
+    # silenceTimeoutMs: 1500
+
+    # ── TLS / 证书校验 ────────────────────────────────────────────
+    # tlsVerify: true
+    # tlsCaFile: "C:\\sip-certs\\ca.crt"
+    # tlsServerName: "sip.example.internal"   # 服务器地址是 IP、证书签给域名时使用
+    # tlsCertFile: "C:\\sip-certs\\client.crt"
+    # tlsKeyFile: "C:\\sip-certs\\client.key"
+
+    # ── 电话确认 / 完成通知 / 审批电话（三个独立开关，默认全关）───
+    # decisionEnabled: false
+    # completionNotifyEnabled: false
+    # approvalPhoneEnabled: false
+
+    # ── 短语音设置 ────────────────────────────────────────────────
+    # decisionMaxTurns: 2             # 1–2
+    # decisionMinConfidence: 0.6      # 0–1
+    # shortSpeechMaxChars: 120        # 40–500
+    # decisionModelProvider: ""       # 与 decisionModel 同时留空表示跟随会话/DSH 默认模型
+    # decisionModel: ""
+    # decisionPromptTemplate: "{{question}} 请回答：{{options}}。"
+    # decisionRetryPrompt: "没有听清。{{question}} 请回答：{{options}}。"
+    # completionMessageTemplate: "{{recipient}}，任务已完成。{{result}}"
+    # approvalPhoneDelayMs: 15000     # 0–120000；0 表示立即尝试电话
+    # approvalRecipient: "店长"        # 留空则用 defaultRecipient
+    # approvalPromptTemplate: "有一项操作需要您确认：{{reason}}。同意请说同意，不同意请说不同意。"
+
+    # ── 密码来源（password 为空时按顺序回退）──────────────────────
+    # passwordRef: "DSH_SIP_NOTIFY_PASSWORD"
+    # passwordFile: "C:\\sip-secrets\\sip-password.txt"
