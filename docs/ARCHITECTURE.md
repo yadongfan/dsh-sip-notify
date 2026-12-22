@@ -36,9 +36,12 @@ Host（DSH）
 | `lib/phone/media-bridge.js` | `CallMediaBridge`：浏览器 8 kHz PCM16 与 `SipNotifier.sendCallAudio()`/`call-audio` 事件互转；HTTP 上行与长轮询下行供面板使用，并保留基于 `ws` 的 `/api/sip-notify/media` 可选 WebSocket 通道；音频不落盘 |
 | `lib/runtime-skills.js` | 三个内置技能的 `name`、`description`、`whenToUse`、`invocation` 与提示词正文 |
 | `lib/tools/notify.js` | `sip_notify` 工具定义与执行：校验、TTS、SIP 播放、可选回复识别、结果渲染 |
-| `lib/dialogue/templates.js` | 默认选项、默认配置（`DIALOGUE_DEFAULTS`）、模板变量校验/渲染、口播稿构造与长度上限、审批文案回退 |
+| `lib/dialogue/templates.js` | 默认选项、默认配置（`DIALOGUE_DEFAULTS`）、模板变量校验/渲染、口播稿构造与长度上限、三类电话的概述预算计划、审批原因裁剪与文案回退 |
 | `lib/dialogue/inputs.js` | `question` / `result` 归一化；`options` 归一化、ID 生成与重复/保留值校验 |
 | `lib/dialogue/classifier.js` | DSH `llm` 服务与模型路由解析、provider 预检、分类输入构造、流式响应读取、严格 JSON 解析与置信度阈值 |
+| `lib/dialogue/speech-summary.js` | 口播概述底座：复用 DSH `llm` 服务与判定模型路由，把手动传入的提示与文本压缩/翻译成预算内的简短中文；8 秒超时、支持取消、严格清理输出 |
+| `lib/dialogue/approval-summary.js` | 审批原因的口播概述：构造审批专用提示并委托 `speech-summary.js`，失败时由调用方回退原文裁剪 |
+| `lib/dialogue/content-summary.js` | 确认问题与任务完成结果的概述提示词与调用入口，委托 `speech-summary.js`；失败时由调用方沿用原文并按原规则校验 |
 | `lib/dialogue/service.js` | `DialogueService`：`askDecision`、`askApproval`、`notifyCompletion` 与多轮流程 `_runChoice` |
 | `lib/dialogue/tools.js` | `sip_ask_decision` 与 `sip_notify_completion` 的 schema、开关前置检查、渲染与委托 |
 | `lib/approval/phone-bridge.js` | `createApprovalPhoneHandler()`：与桌面/其它应答者竞速、宽限期、中止、忙线处理与 fail-closed 归一化 |

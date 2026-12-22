@@ -105,7 +105,7 @@ DSH 已提供审批请求机制；实验性 Auto review 在工具执行前用模
    - 请求已中止 → `cancelled`；
    - `isBusy()` 为真（已有其它电话）→ 放弃本请求的电话尝试，交给桌面结果；若桌面已结束则返回该结果（通常为 `unavailable`），否则继续等待桌面；
    - 否则调用 `DialogueService.askApproval(request, signal)`，复用第 2 节的识别 + 分类流程。
-6. `askApproval()` 先用 `approvalRecipient`（为空回退 `defaultRecipient`）和 `buildApprovalSpeech()` 准备问句；配置、收件人或模板错误在拨号前返回 `unavailable`。问句只使用审批请求提供的 `toolName`、`displayReason` / `reason`，DSH 当前审批请求不携带完整工具参数，模板不能编造参数细节。
+6. `askApproval()` 先用 `approvalRecipient`（为空回退 `defaultRecipient`）和 `buildApprovalSpeech()` 准备问句；配置、收件人或模板错误在拨号前返回 `unavailable`。问句只使用审批请求提供的 `toolName`、`displayReason` / `reason`，DSH 当前审批请求不携带完整工具参数，模板不能编造参数细节。原因按模板已超出 `shortSpeechMaxChars` 或以英文为主时，先调用与电话判定相同的 DSH `llm` 服务把它概述（必要时翻译）成预算内的简短中文，再交给 `buildApprovalSpeech()`；概述失败、超时或输出为空只回退原文裁剪，不改变审批结果映射。
 7. 电话判定使用独立选项 `allow: 同意` 与 `deny: 不同意`。明确允许 → `allowed-once`；明确拒绝 → `rejected`；不明确、识别/模型失败、通信失败、配置错误 → `unavailable`；请求中止 → `cancelled`。未知回调值一律归为 `unavailable`。
 8. 任一 `finish(outcome)` 都会清除定时器、移除 abort 监听并中止内部控制器；`finished` 标志保证迟到结果不会覆盖已经返回的结果。电话返回终态后，迟到的桌面结果不生效；电话返回 `unavailable` 时，若桌面尚未结束则继续等待桌面，若桌面此前已结束则结束为桌面结果（`unavailable`）。
 9. 电话“同意”仅映射到当前这一个审批请求的一次性 `allowed-once`；不会写入配置、不产生“始终允许”，也不改变会话审批策略。
@@ -140,8 +140,8 @@ DSH 已提供审批请求机制；实验性 Auto review 在工具执行前用模
 | `approvalPromptTemplate` | `有一项操作需要您确认：{{reason}}。同意请说同意，不同意请说不同意。` | `toolName`、`reason` |
 
 - 未知变量在保存和执行时都会被拒绝；渲染前空白会被归一化（连续空白折叠为一个空格并去掉首尾）。
-- 普通/带选项确认的首轮与澄清稿、完成通知稿、审批电话的首轮与追问稿都必须在 `shortSpeechMaxChars`（默认 120，允许 40–500）以内。带选项确认和完成通知超长时直接抛错，不合成、不拨号。
-- 审批电话做保守回退：`reason` 为空时使用固定通用授权问句；按模板生成的审批首轮超过字数上限时也回退到通用问句。追问稿使用 `decisionRetryPrompt` 渲染（`question` 为“有一项操作需要您确认：reason”或通用场景），若仍超过上限则回退为固定通用澄清问句。模板中的 `{{toolName}}` 只来自请求提供的工具名，缺失时填“某个工具”。
+- 普通/带选项确认的首轮与澄清稿、完成通知稿、审批电话的首轮与追问稿都必须在 `shortSpeechMaxChars`（默认 120，允许 40–500）以内。确认问题或完成结果按模板超长、或以英文为主时，`askDecision()`/`notifyCompletion()` 先调与判定相同的 DSH `llm` 服务概述/翻译成预算内的简短中文，再用概述结果渲染口播稿；对外返回的 `question`/`result` 仍保留原始值。概述失败时沿用原文：短英文照原样播报，超长的确认问题与完成结果仍在合成、拨号前抛错（不裁剪、不丢内容）。审批电话则按下方规则先裁剪原因再回退通用问句。
+- 审批电话保守处理超长原因：`reason` 为空时使用固定通用授权问句；原因按模板会超过字数上限或以英文为主时，`DialogueService.askApproval()` 先调 `summarizeApprovalReason()` 让模型用中文简要概述关键操作与原因（8 秒超时，模型只做摘要/翻译，原因文本视为不可信数据，不参与放行判定），概述后的原因仍走同一套模板与长度校验。模型失败时回退原文：按成品长度收缩 `reason` 前缀并加省略号（保留“在审批什么”），给原因的空间不足 8 个字符或模板本身不含可收缩内容时才回退通用问句。追问稿使用 `decisionRetryPrompt` 渲染（`question` 为“有一项操作需要您确认：reason”或通用场景），超长时同样先裁剪原因，仍放不下才回退固定通用澄清问句。模板中的 `{{toolName}}` 只来自请求提供的工具名，缺失时填“某个工具”。
 
 ## 8. 配置不变量
 
@@ -167,7 +167,7 @@ DSH 已提供审批请求机制；实验性 Auto review 在工具执行前用模
 补充约束：
 
 - `recipient` 省略时使用 `defaultRecipient`；未登记别名或原始电话号码一律拒绝。
-- 模板为空时 Host 规范化回退默认模板；配置页表单要求非空。超过字数上限的成品在拨号前被拒绝（审批电话按第 7 节回退通用问句）。
+- 模板为空时 Host 规范化回退默认模板；配置页表单要求非空。超过字数上限的成品在模型概述后仍放不下时：确认与完成通知在拨号前被拒绝，审批电话按第 7 节先裁剪原因、再按需回退通用问句。
 
 ## 9. 保证与测试映射
 
@@ -176,7 +176,7 @@ DSH 已提供审批请求机制；实验性 Auto review 在工具执行前用模
 | 开关默认关闭；关闭时工具在拨号前拒绝；审批桥委托 `next()` | `plugin.test.js`：`disabled decision and completion tools fail before any call path is entered`、`disabled approval phone bridge delegates to the next answerer` |
 | 一轮明确即 `confirmed`；不明确时同一通电话澄清一轮；两轮仍不明确返回 `unclear` | `dialogue.test.js`：`DialogueService confirms on the first clear answer after one question`、`asks one clarifying round ...`、`never treats two unclear answers or silence as approval` |
 | 识别或模型失败不当作同意，且不被误归于 `unclear` 流程 | `dialogue.test.js`：`DialogueService reports recognition and model failures without approving` |
-| 超长口播稿在合成/拨号前拒绝 | `dialogue.test.js`：`DialogueService rejects overlong speech before any synthesis or call` |
+| 超长口播稿在合成/拨号前拒绝（模型概述失败时） | `dialogue.test.js`：`DialogueService rejects overlong speech before any synthesis or call`、`decision and completion speech summarize or translate long or English content` |
 | 完成通知单向、只播一句结果 | `dialogue.test.js`：`DialogueService completion notice is one-way and uses the short result` |
 | 审批电话映射、宽限期、电话失败后继续等桌面、取消与忙线 | `dialogue.test.js`：`DialogueService maps approval-phone replies ...`、`approval phone bridge ...` 四条 |
 | 选项校验、模板变量校验、配置默认值 | `dialogue.test.js` 前三条与 `notify.test.js` 配置/schema 测试 |

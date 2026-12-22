@@ -130,11 +130,11 @@ npm ci
 | `decisionMinConfidence` | `0.6` | 判定置信度阈值，0–1；低于此值的选项按 `unclear` 处理 |
 | `decisionPromptTemplate` | `{{question}} 请回答：{{options}}。` | 确认电话首轮口播模板，支持 `{{question}}`、`{{options}}` |
 | `decisionRetryPrompt` | `没有听清。{{question}} 请回答：{{options}}。` | 第二轮澄清/审批追问模板，支持 `{{question}}`、`{{options}}` |
-| `shortSpeechMaxChars` | `120` | 确认、完成通知、审批三类电话最终口播稿的最大字符数，40–500；超长在拨号前拒绝 |
+| `shortSpeechMaxChars` | `120` | 确认、完成通知、审批三类电话最终口播稿的最大字符数，40–500；问题/原因/结果超长或以英文为主时先由模型概述/翻译，模型不可用时确认与完成通知在拨号前拒绝，审批电话回退原文裁剪 |
 | `completionMessageTemplate` | `{{recipient}}，任务已完成。{{result}}` | 完成通知模板，支持 `{{recipient}}`、`{{result}}` |
 | `approvalPhoneDelayMs` | `15000` | 审批等待桌面回答的宽限期，0–120000 ms；`0` 表示立即尝试电话 |
 | `approvalRecipient` | 空 | 审批电话收件人别名；为空时使用 `defaultRecipient`，填写时必须是已登记别名 |
-| `approvalPromptTemplate` | `有一项操作需要您确认：{{reason}}。同意请说同意，不同意请说不同意。` | 审批电话模板，支持 `{{toolName}}`、`{{reason}}`；原因缺失或成品超长时回退为简短通用问句 |
+| `approvalPromptTemplate` | `有一项操作需要您确认：{{reason}}。同意请说同意，不同意请说不同意。` | 审批电话模板，支持 `{{toolName}}`、`{{reason}}`；原因超长或以英文为主时先用同一模型概述/翻译成简短中文再播报，模型不可用时回退原文裁剪；仅原因缺失或模板本身放不下时回退简短通用问句 |
 
 ### 密码来源
 
@@ -160,7 +160,7 @@ npm ci
 - 日志器每次写入前重新读取 `callLogEnabled` 与 `callLogFile`；`callLogEnabled: false` 时完全不写，`callLogFile` 留空使用默认路径，父目录不存在时会创建，新文件在支持权限位的平台以 `0600` 创建。同一实例的写入串行追加，避免并发行交错。
 - 写入失败只通过插件诊断日志告警，不影响呼叫结果或忙标志；卸载插件时会等待已入队的记录写完。日志不做自动轮转，长期运行请自行管理文件大小与访问权限。
 
-左侧导航的 **SIP 通话** 入口打开软电话面板：每秒通过 `GET /api/sip-notify/state` 读取实时通话、来电、联系人、短信会话与最近 100 条呼叫记录；通过 `POST /api/sip-notify/action` 执行拨号/接听/拒接/挂断/发送短信；实时音频通过同源 HTTP 路由传输：上行 `POST /api/sip-notify/audio/send`，下行 `GET /api/sip-notify/audio/recv?callId=...`（长轮询）。接口只允许已认证的 owner Peer 访问，日志文件路径始终取自 Host 配置，客户端不能指定任意文件。读取只取文件尾部约 512 KiB（最多 500 条），不会因为日志很大而整文件载入。
+左侧导航的 **SIP 通话** 入口打开软电话面板：每秒通过 `GET /api/sip-notify/state` 读取实时通话、来电、联系人、短信会话与最近 100 条呼叫记录；通过 `POST /api/sip-notify/action` 执行拨号/接听/拒接/挂断/发送短信；顶部刷新按钮旁有设置图标，可直接跳转到插件管理器中的 SIP 配置页；实时音频通过同源 HTTP 路由传输：上行 `POST /api/sip-notify/audio/send`，下行 `GET /api/sip-notify/audio/recv?callId=...`（长轮询）。接口只允许已认证的 owner Peer 访问，日志文件路径始终取自 Host 配置，客户端不能指定任意文件。读取只取文件尾部约 512 KiB（最多 500 条），不会因为日志很大而整文件载入。
 
 ### SIP 软电话、来电接听与短信
 

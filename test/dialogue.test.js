@@ -21,11 +21,17 @@ import {
 import { normalizeDecisionOptions } from '../lib/dialogue/inputs.js';
 import { DialogueService } from '../lib/dialogue/service.js';
 import {
+  approvalReasonText,
+  approvalSummaryPlan,
   buildApprovalSpeech,
   buildCompletionSpeech,
   buildDecisionSpeech,
   templateError,
 } from '../lib/dialogue/templates.js';
+import {
+  buildApprovalSummaryInput,
+  parseApprovalSummary,
+} from '../lib/dialogue/approval-summary.js';
 
 // 构造一份最小合法配置，默认打开三个电话开关；overrides 用于逐项覆盖待校验字段。
 function minimalConfig(overrides = {}) {
@@ -307,7 +313,7 @@ test('decision options accept DSH-like labels and generate stable ids when omitt
 });
 
 // 模板渲染与校验必须在拨号前完成：问题/完成通知拼装正确、未知变量报错、超长拒绝；
-// 审批原因优先采用本地化 displayReason，过长或缺失时退回固定通用问句而不读出冗长原因。
+// 审批原因优先采用本地化 displayReason，过长时裁剪原因但保留审批内容，缺失时才退回通用问句。
 test('short-speech templates are validated before dialing and approval falls back safely', () => {
   const config = minimalConfig();
   const decision = buildDecisionSpeech(config, '是否同意？', normalizeDecisionOptions(undefined));
@@ -325,10 +331,18 @@ test('short-speech templates are validated before dialing and approval falls bac
     displayReason: { zh: '确认是否删除临时文件', en: 'Confirm deleting a temporary file' },
   });
   assert.match(localized.prompt, /确认是否删除临时文件/);
-  const longReason = buildApprovalSpeech(config, { toolName: 'bash', reason: '很长的原因'.repeat(60) });
-  assert.equal(longReason.prompt, '有一项操作需要您确认。同意请说同意，不同意请说不同意。');
+  const longReasonText = 'Auto review denied tool "plugin_manager": ' + '很长的原因'.repeat(60);
+  const longReason = buildApprovalSpeech(config, { toolName: 'plugin_manager', reason: longReasonText });
+  assert.ok(Array.from(longReason.prompt).length <= config.shortSpeechMaxChars);
+  assert.match(longReason.prompt, /^有一项操作需要您确认：Auto review denied tool "plugin_manager"/);
+  assert.match(longReason.prompt, /…。同意请说同意，不同意请说不同意。$/);
+  assert.ok(Array.from(longReason.retryPrompt).length <= config.shortSpeechMaxChars);
+  assert.match(longReason.retryPrompt, /Auto review denied tool/);
+  assert.match(longReason.retryPrompt, /…/);
   const noReason = buildApprovalSpeech(config, { toolName: 'bash' });
   assert.equal(noReason.prompt, '有一项操作需要您确认。同意请说同意，不同意请说不同意。');
+  const noReasonTemplate = buildApprovalSpeech({ ...config, approvalPromptTemplate: '请确认是否授权。'.repeat(20) }, { toolName: 'bash', reason: '删除临时文件' });
+  assert.equal(noReasonTemplate.prompt, '有一项操作需要您确认。同意请说同意，不同意请说不同意。');
 });
 
 // 分类器解析带代码围栏的 JSON，低置信度明确选项降级为 unclear，非 JSON/非法 id/越界置信度抛错；
@@ -542,6 +556,56 @@ test('DialogueService completion notice is one-way and uses the short result', a
   assert.match(harness.tts.texts[0], /任务已完成/);
 });
 
+// 确认问题与完成结果同样在过长或英文为主时先调模型概述/翻译；返回对象保留原始参数，
+// 只有口播稿使用概述文本；模型失败时长文案仍按原约定在合成/拨号前报错。
+test('decision and completion speech summarize or translate long or English content', async () => {
+  const longQuestion = '这是一个需要客户确认并说明关键条件的很长的问题，'.repeat(6);
+  const decision = makeHarness({
+    sttTexts: ['同意'],
+    llmResponses: [
+      '确认是否发布新版本？',
+      { decisionId: 'approve', confidence: 0.95 },
+    ],
+  });
+  const confirmed = await decision.service.askDecision({
+    recipient: '客户',
+    question: longQuestion,
+    agent: AGENT,
+  });
+  assert.equal(confirmed.status, 'confirmed');
+  assert.equal(confirmed.question, longQuestion);
+  assert.equal(decision.llm.calls.length, 2);
+  assert.match(decision.llm.calls[0].system, /简短中文问句/);
+  assert.match(decision.llm.calls[0].messages[0].content[0].text, /原始问题/);
+  assert.match(decision.tts.texts[0], /确认是否发布新版本/);
+  assert.doesNotMatch(decision.tts.texts[0], /这是一个需要客户确认/);
+
+  const completion = makeHarness({
+    llmResponses: ['已完成全部四项任务。'],
+  });
+  const played = await completion.service.notifyCompletion({
+    recipient: '客户',
+    result: 'Completed all four tasks successfully.',
+  });
+  assert.equal(played.ok, true);
+  assert.equal(played.result, 'Completed all four tasks successfully.');
+  assert.match(played.message, /已完成全部四项任务/);
+  assert.doesNotMatch(played.message, /Completed all four tasks/);
+  assert.equal(completion.llm.calls.length, 1);
+  assert.match(completion.llm.calls[0].system, /简短中文说明/);
+  assert.equal(completion.notifier.notifyCalls.length, 1);
+
+  const failedSummary = makeHarness({ llmResponses: [new Error('summary down')] });
+  await assert.rejects(
+    () => failedSummary.service.notifyCompletion({
+      recipient: '客户',
+      result: '很长的任务结果。'.repeat(30),
+    }),
+    /太长/,
+  );
+  assert.equal(failedSummary.notifier.notifyCalls.length, 0);
+});
+
 // 审批电话只有明确 allow 映射为 allowed-once、明确 deny 映射为 rejected；
 // 两轮静音等无明确结果返回 unavailable，绝不默许。
 test('DialogueService maps approval-phone replies to one-shot allow/reject outcomes', async () => {
@@ -576,6 +640,69 @@ test('DialogueService maps approval-phone replies to one-shot allow/reject outco
     await unclear.service.askApproval({ agent: AGENT, toolName: 'bash', reason: '执行操作' }),
     'unavailable',
   );
+});
+
+// 过长的中文审批原因先调模型概述成短中文，英文原因先翻译再概述；口播只读概述，
+// 模型失败时回退原文裁剪且不影响审批结果映射（仍只认明确同意）。
+test('approval phone summarizes or translates long reasons with the DSH model', async () => {
+  const longReason = '当前用户指令只要求排查拨号音质问题，未明确授权重新加载插件 include:sip-notify；该操作会改变整个配置文件的插件启用状态并影响所有会话，且会立即对所有正在运行的会话生效，可能中断当前任务。';
+  assert.equal(approvalSummaryPlan(minimalConfig(), { toolName: 'plugin_manager', reason: longReason }).needsSummary, true);
+  assert.equal(approvalSummaryPlan(minimalConfig(), { toolName: 'bash', reason: '删除临时文件' }).needsSummary, false);
+  assert.equal(approvalSummaryPlan(minimalConfig(), { toolName: 'bash', reason: 'Delete temporary files in the workspace' }).needsSummary, true);
+  assert.equal(approvalReasonText({ displayReason: { en: 'Delete file' } }), 'Delete file');
+  assert.equal(parseApprovalSummary('```\n“重新加载插件。”\n```', 20), '重新加载插件。');
+  assert.match(buildApprovalSummaryInput({ toolName: 'bash', reason: 'rm -rf tmp', maxChars: 30 }), /不超过 30 个字符/);
+
+  const summarized = makeHarness({
+    sttTexts: ['同意'],
+    llmResponses: [
+      '重新加载电话插件，会影响所有会话。',
+      { decisionId: 'allow', confidence: 0.95 },
+    ],
+  });
+  assert.equal(
+    await summarized.service.askApproval({ agent: AGENT, toolName: 'plugin_manager', reason: longReason }),
+    'allowed-once',
+  );
+  assert.equal(summarized.llm.calls.length, 2);
+  assert.match(summarized.llm.calls[0].system, /概述|摘要/);
+  assert.match(summarized.llm.calls[0].messages[0].content[0].text, /当前用户指令只要求排查/);
+  assert.match(summarized.tts.texts[0], /重新加载电话插件，会影响所有会话/);
+  assert.doesNotMatch(summarized.tts.texts[0], /当前用户指令只要求/);
+
+  const translated = makeHarness({
+    sttTexts: ['同意'],
+    llmResponses: [
+      '删除工作区里的临时文件',
+      { decisionId: 'allow', confidence: 0.95 },
+    ],
+  });
+  assert.equal(
+    await translated.service.askApproval({
+      agent: AGENT,
+      toolName: 'bash',
+      reason: 'Delete temporary files in the workspace',
+    }),
+    'allowed-once',
+  );
+  assert.equal(translated.llm.calls.length, 2);
+  assert.match(translated.tts.texts[0], /删除工作区里的临时文件/);
+  assert.doesNotMatch(translated.tts.texts[0], /Delete temporary files/);
+
+  const fallback = makeHarness({
+    sttTexts: ['同意'],
+    llmResponses: [
+      new Error('summary model down'),
+      { decisionId: 'allow', confidence: 0.95 },
+    ],
+  });
+  assert.equal(
+    await fallback.service.askApproval({ agent: AGENT, toolName: 'plugin_manager', reason: longReason }),
+    'allowed-once',
+  );
+  assert.equal(fallback.llm.calls.length, 2);
+  assert.match(fallback.tts.texts[0], /当前用户指令只要求排查/);
+  assert.match(fallback.tts.texts[0], /…/);
 });
 
 // 审批电话桥在关闭时立即 next() 委托桌面；开启但桌面在宽限期内给出终态时，
