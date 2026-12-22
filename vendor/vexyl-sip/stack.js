@@ -1,3 +1,19 @@
+/*
+ * dsh-sip-notify vendored SIP 栈（SipStack）
+ *
+ * 职责：在单个进程内管理一份 SIP 传输实例、Dialog 表、RTP 端口池、可选 IP 白名单、
+ * 并发呼叫上限与 OPTIONS keepalive。对外提供 start/stop/call/transfer/send 等 API，
+ * 通过事件把入站 INVITE、未知请求交给上层；出站 INVITE 带 Digest 401/407 重试，
+ * ACK/BYE/re-INVITE/CANCEL/REFER/NOTIFY 分发给对应的 Dialog。
+ *
+ * 本地补丁（dsh-sip-notify patch）：除上游 1.0.4 能力外，call() 支持多编码
+ * offerCodecs 构造 SDP；开启 srtp 时为每通电话生成 16+14 字节主密钥/盐并把
+ * crypto 行写入 SDP 与 dialog.srtpLocal。加密本身由 rtp.js 的 SRTP 钩子完成，
+ * 本文件不保存远程密钥，也不解析加密媒体。
+ *
+ * 不变量：每个 callId 同时只保留一个 Dialog；stop() 先尽力 BYE 再销毁底层传输，
+ * 且清理 _dialogs 与 active；所有 socket/定时器/端口都必须经 Dialog 或本栈释放。
+ */
 // ============================================================================
 // @vexyl.ai/sip — SipStack Class
 // T-20: SipStack class (replace global singleton)
@@ -24,6 +40,8 @@ var Dialog = require('./dialog').Dialog;
 // SipStack — non-singleton, EventEmitter-based SIP stack
 // ============================================================================
 
+// 构造 SIP 栈：初始化配置、日志、IP 白名单、并发上限、keepalive 目标、Digest 凭据
+// 与 SRTP 开关；此时尚未创建传输实例，需随后调用 start() 才会开始收发 SIP。
 function SipStack(options) {
   EventEmitter.call(this);
 
@@ -66,6 +84,8 @@ SipStack.prototype = Object.create(EventEmitter.prototype);
 SipStack.prototype.constructor = SipStack;
 
 // Start the SIP stack
+// 启动 SIP 栈：按给定 RTP 端口范围创建端口池，用 options 创建底层传输，
+// 激活后启动 keepalive 并触发 'started'；已激活时直接完成（幂等）。
 SipStack.prototype.start = function() {
   var self = this;
 
@@ -97,6 +117,8 @@ SipStack.prototype.start = function() {
 };
 
 // Stop the SIP stack
+// 停止 SIP 栈：停止 keepalive，对所有活动 Dialog 尽力发送 BYE 并结束其余未终止 Dialog；
+// 待清理完成后再销毁传输、清空 Dialog 表、置 active=false 并触发 'stopped'。
 SipStack.prototype.stop = function() {
   var self = this;
 
@@ -136,6 +158,9 @@ SipStack.prototype.stop = function() {
 
 // T-19: Make an outbound call — Promise-based
 // T-25: Auto-retries on 401/407 with digest auth
+// 发起出站呼叫并返回解析为 Dialog 的 Promise：创建本地 Dialog、RTP 会话与 SDP offer，
+// 发送 INVITE，处理 Digest 挑战重试、2xx 应答（建立路由集/远程目标并发送 ACK）及最终失败。
+// 失败、拒绝、RTP 启动错误都会清理 Dialog 表并 reject；成功时 dialog.state 为 active。
 SipStack.prototype.call = function(uri, options) {
   var self = this;
   options = options || {};
@@ -267,6 +292,8 @@ SipStack.prototype.call = function(uri, options) {
       dialog.localSdp = offerSdp;
       var sdpBody = sdp.stringify(offerSdp);
 
+      // 构造 INVITE 请求：携带 To/From tag、Call-ID、CSeq、Contact、SDP 正文，
+      // 并允许 options.headers 注入自定义头部；每次重试都基于当前 cseqNum 重新生成。
       function buildInvite() {
         var invite = {
           method: 'INVITE',
@@ -297,6 +324,8 @@ SipStack.prototype.call = function(uri, options) {
         return invite;
       }
 
+      // 发送（或带 Digest 重试地发送）INVITE，并处理临时响应、2xx 建链与 ACK、
+      // 或最终拒绝；401/407 且首次或 stale 时先 ACK 再签名重发，最多一次自动重试。
       function sendInvite(invite) {
         dialog.request = invite;
 
@@ -409,6 +438,7 @@ SipStack.prototype.call = function(uri, options) {
 };
 
 // T-27: REFER / call transfer
+// 向已建立的 Dialog 发送 REFER 请求以请求呼叫转移；返回解析为 REFER 响应的 Promise。
 SipStack.prototype.transfer = function(callId, targetUri) {
   var self = this;
 
@@ -442,6 +472,8 @@ SipStack.prototype.transfer = function(callId, targetUri) {
 };
 
 // Handle incoming SIP requests
+// 分发入站 SIP 请求：先做 IP 白名单校验，再按方法把 INVITE/ACK/BYE/INFO/CANCEL/OPTIONS/
+// REFER/NOTIFY 交给对应 Dialog 或响应；无对应会话的请求按协议回 481/403/503 等。
 SipStack.prototype._onRequest = function(request, remote) {
   var callId = request.headers['call-id'];
 
@@ -546,6 +578,8 @@ SipStack.prototype._onRequest = function(request, remote) {
 };
 
 // Handle new INVITE
+// 处理新入站 INVITE：创建 inbound Dialog 并加入 _dialogs，向上层发出 'invite' 事件；
+// 若没有监听者则回复 486 Busy Here 并立即结束/移除该 Dialog。
 SipStack.prototype._onInvite = function(request, remote) {
   var self = this;
   var callId = request.headers['call-id'];
@@ -586,6 +620,8 @@ SipStack.prototype._onInvite = function(request, remote) {
 // T-28: OPTIONS ping / keepalive
 // ============================================================================
 
+// 为每个 keepalive 目标启动周期 OPTIONS，间隔取 target.interval（缺省 30s）；
+// 无目标或未配置时不创建定时器；每个定时器都保存在 _keepaliveTimers 以便 stop() 清理。
 SipStack.prototype._startKeepalives = function() {
   var self = this;
 
@@ -599,6 +635,7 @@ SipStack.prototype._startKeepalives = function() {
   });
 };
 
+// 清除并释放所有 keepalive 定时器，防止 stop()/重载后仍持续发送 OPTIONS。
 SipStack.prototype._stopKeepalives = function() {
   if (this._keepaliveTimers) {
     this._keepaliveTimers.forEach(function(t) { clearInterval(t); });
@@ -606,6 +643,7 @@ SipStack.prototype._stopKeepalives = function() {
   }
 };
 
+// 向指定 URI 发送一次 OPTIONS 探测请求；底层传输不存在时静默返回，响应回调仅表示“收到”。
 SipStack.prototype._sendOptions = function(uri) {
   if (!this._instance) return;
 
@@ -629,6 +667,7 @@ SipStack.prototype._sendOptions = function(uri) {
 };
 
 // Send OPTIONS ping on demand
+// 公开的按需 OPTIONS ping 接口，直接委托 _sendOptions。
 SipStack.prototype.sendOptions = function(uri) {
   this._sendOptions(uri);
 };
@@ -637,20 +676,24 @@ SipStack.prototype.sendOptions = function(uri) {
 // T-31: IP Whitelist management
 // ============================================================================
 
+// 把单个 IP 加入白名单；首次添加时创建集合，从而启用白名单过滤。
 SipStack.prototype.allowIp = function(ip) {
   if (!this._allowedIps) this._allowedIps = new Set();
   this._allowedIps.add(ip);
 };
 
+// 从白名单集合移除指定 IP；尚未启用白名单时无操作。
 SipStack.prototype.removeIp = function(ip) {
   if (this._allowedIps) this._allowedIps.delete(ip);
 };
 
+// 返回当前白名单的数组副本；未启用白名单（允许全部）时返回 null。
 SipStack.prototype.getAllowedIps = function() {
   return this._allowedIps ? Array.from(this._allowedIps) : null;
 };
 
 // Disable whitelist (allow all)
+// 关闭 IP 白名单（允许所有来源），并丢弃原集合引用。
 SipStack.prototype.disableIpWhitelist = function() {
   this._allowedIps = null;
 };
@@ -659,10 +702,12 @@ SipStack.prototype.disableIpWhitelist = function() {
 // T-32: Rate limit management
 // ============================================================================
 
+// 设置同时存活 Dialog 上限（0 表示不限制），用于出站与入站 INVITE 的限流检查。
 SipStack.prototype.setMaxConcurrentCalls = function(max) {
   this._maxConcurrentCalls = max;
 };
 
+// 返回当前并发呼叫上限；0 表示不限。
 SipStack.prototype.getMaxConcurrentCalls = function() {
   return this._maxConcurrentCalls;
 };
@@ -671,14 +716,17 @@ SipStack.prototype.getMaxConcurrentCalls = function() {
 // Getters
 // ============================================================================
 
+// 返回 Dialog 表的浅拷贝快照，调用方遍历/读取不会破坏内部映射。
 SipStack.prototype.getDialogs = function() {
   return Object.assign({}, this._dialogs);
 };
 
+// 按 callId 查找 Dialog，不存在时返回 null。
 SipStack.prototype.getDialog = function(callId) {
   return this._dialogs[callId] || null;
 };
 
+// 返回栈状态快照：是否 active、当前 Dialog 数、并发上限与 RTP 端口池统计。
 SipStack.prototype.getStats = function() {
   var activeDialogs = Object.keys(this._dialogs).length;
   var rtpPool = this._portPool ? this._portPool.stats() : null;
@@ -690,6 +738,7 @@ SipStack.prototype.getStats = function() {
   };
 };
 
+// 通过底层传输发送已构造的 SIP 消息并可附带响应回调；栈未启动时静默忽略。
 SipStack.prototype.send = function(message, callback) {
   if (this._instance) {
     this._instance.send(message, callback);

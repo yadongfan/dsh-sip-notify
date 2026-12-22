@@ -1,3 +1,11 @@
+// 对话与审批电话的单元/集成测试（不启动真实 SIP 栈）：
+// - 配置默认值、短口播限制与选项归一化；模板变量/长度校验及审批文案的通用问句回退。
+// - LLM 分类器：JSON 解析、置信度阈值、非法输出拒绝、模型路由与 provider 预检。
+// - DialogueService：首轮明确即确认、首轮不明确时在同一通电话内澄清一轮、多轮转写累积；
+//   不明确/静音/识别失败/模型失败均不得授权，超长文案在合成和拨号前拒绝；完成通知为单向播放。
+// - 审批电话：allow/deny 到 allowed-once/rejected 的映射，以及审批电话桥的关闭旁路、桌面优先、
+//   宽限期、取消、忙线和电话失败后继续等待桌面等竞态分支。
+
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -19,6 +27,7 @@ import {
   templateError,
 } from '../lib/dialogue/templates.js';
 
+// 构造一份最小合法配置，默认打开三个电话开关；overrides 用于逐项覆盖待校验字段。
 function minimalConfig(overrides = {}) {
   return normalizeConfig({
     server: '127.0.0.1',
@@ -36,13 +45,16 @@ function minimalConfig(overrides = {}) {
   });
 }
 
+// 伪造 DSH TTS 服务：snapshot 报告 provider 就绪，resolve 记录待播文本，synthesize 返回最小 PCM 流。
 function makeTts() {
   const texts = [];
   return {
     texts,
+    // 让 synthesizeAudioSource 的预检看到 fake provider 已就绪。
     snapshot() {
       return { selected: 'fake', providers: [{ id: 'fake', availability: { phase: 'ready' } }] };
     },
+    // 记录每次合成的口播文本，供断言首轮/澄清/审批/完成通知的文案。
     resolve({ text }) {
       texts.push(text);
       return {
@@ -52,20 +64,24 @@ function makeTts() {
         },
       };
     },
+    // 只产出固定长度的 PCM 分片，测试关注编排与调用次数而非音频内容。
     async *synthesize() {
       yield Buffer.alloc(320);
     },
   };
 }
 
+// 伪造 DSH STT 服务：resolve 原样返回音频，transcribe 按顺序消费预设转写或用 Error 模拟识别失败。
 function makeStt(texts) {
   const calls = [];
   return {
     calls,
+    // 记录 resolve 调用并原样带回 audio，模拟 DSH 语音识别服务的输入协议。
     resolve(request) {
       calls.push({ kind: 'resolve', request });
       return { audio: request.audio };
     },
+    // 记录一次识别调用并弹出下一项预设结果；Error 用于模拟该轮 ASR 失败，空队列返回空串。
     async transcribe() {
       calls.push({ kind: 'transcribe' });
       const next = texts.shift();
@@ -77,13 +93,16 @@ function makeStt(texts) {
   };
 }
 
+// 伪造 DSH LLM 服务：listProviders 固定提供 test，stream 按顺序消费对象/字符串/Error/函数响应。
 function makeLlm(responses) {
   const calls = [];
   return {
     calls,
+    // 固定只注册 test provider，供 assertProviderAvailable 的通过与缺失分支使用。
     listProviders() {
       return [{ id: 'test', name: 'Test' }];
     },
+    // 记录完整请求参数，并把下一项响应包装成 DSH 的 text-delta + finish(stop) 流式分片。
     stream(options) {
       calls.push(options);
       const next = responses.shift();
@@ -97,13 +116,17 @@ function makeLlm(responses) {
           index: 0,
           text: typeof value === 'string' ? value : JSON.stringify(value),
         };
+        // 正常 stop 结束标记让 readTextStream 接受这段模型输出。
         yield { type: 'finish', reason: { kind: 'stop' } };
       })();
     },
   };
 }
 
+// 进程内替代 SipNotifier：按插件的 converse 协议模拟最多 maxRounds 轮播放/收音回调，
+// 并记录预检、对话与单向通知的调用参数，供 DialogueService 测试断言。
 class FakeNotifier {
+  // roundReplies 描述每轮收音结果（默认检测到 100 ms 语音）；failConverse 用于注入电话技术失败。
   constructor(roundReplies = []) {
     this.busy = false;
     this.assertCalls = [];
@@ -113,10 +136,13 @@ class FakeNotifier {
     this.failConverse = null;
   }
 
+  // 记录拨号前预检的收件人别名，测试通过 assertCalls 确认预检发生过。
   async assertConfigured(alias) {
     this.assertCalls.push(alias);
   }
 
+  // 模拟同一通电话内“播放→收音→onReply”循环：只有回调返回 nextSource 才继续下一轮，
+  // 最后汇总各轮统计与应答元数据；failConverse 在进入循环前抛出以模拟拨号失败。
   async converse(target, source, signal, { maxRounds, onReply }) {
     this.converseCalls.push({ target, source, signal, maxRounds });
     if (this.failConverse) {
@@ -125,6 +151,7 @@ class FakeNotifier {
     const rounds = [];
     for (let index = 1; index <= maxRounds; index += 1) {
       const spec = this.roundReplies[index - 1] ?? {};
+      // 未显式指定时按检测到语音处理；speechDetected: false 用于模拟整轮静音。
       const speechDetected = spec.speechDetected !== false;
       const round = {
         index,
@@ -142,6 +169,7 @@ class FakeNotifier {
         speechDetected,
         listenEndedReason: round.listenEndedReason,
       });
+      // 业务回调不再请求下一轮语音时立即结束，验证首轮明确后不会继续追问。
       if (!next?.nextSource) {
         break;
       }
@@ -161,6 +189,7 @@ class FakeNotifier {
     };
   }
 
+  // 记录单向通知参数并返回固定的已播放结果；用于确认完成通知走 notify 而非 converse。
   async notify(target, source, signal, options) {
     this.notifyCalls.push({ target, source, signal, options });
     return {
@@ -179,6 +208,7 @@ class FakeNotifier {
   }
 }
 
+// 把最小配置、假 TTS/STT/LLM/Notifier 与 DSH ctx 组装成真实 DialogueService 的测试装置。
 function makeHarness({
   llmResponses = [],
   sttTexts = [],
@@ -194,6 +224,7 @@ function makeHarness({
     textToSpeech: tts,
     speechToText: stt,
     llm,
+    // 模拟 DSH 的服务查找：返回注入的 TTS/STT/LLM 与默认模型选择，其余服务为 undefined。
     get(name) {
       if (name === 'textToSpeech') {
         return tts;
@@ -205,15 +236,20 @@ function makeHarness({
         return llm;
       }
       if (name === 'agentDefaultModel') {
-        return { currentSelection: () => ({ provider: 'test', model: 'test-model' }) };
+        return {
+          // 模拟 DSH 默认模型选择：路由配置留空时分类器会回退到这里。
+          currentSelection: () => ({ provider: 'test', model: 'test-model' })
+        };
       }
       return undefined;
     },
   };
   const service = new DialogueService({
     ctx,
+    // 每次调用返回同一个已合并 overrides 的测试配置对象。
     getConfig: () => config,
     notifier,
+    // 单元测试不需要日志输出，注入空函数避免依赖真实日志通道。
     log: () => {},
   });
   return { tts, stt, llm, notifier, config, service };
@@ -221,10 +257,13 @@ function makeHarness({
 
 const AGENT = { session: { id: 'session-1' } };
 
+// 等待一小段时间，用来观察审批电话桥在宽限期或电话返回后是否已提前 resolve。
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// 三个电话开关可显式关闭；两轮上限、置信度阈值、短口播字数与审批宽限期使用默认值；
+// 模型只配一半、未知模板变量、越界数值和未登记审批收件人都要被 normalizeConfig 拒绝。
 test('config defaults and validation cover the three switches and short-speech limits', () => {
   const config = minimalConfig({
     decisionEnabled: false,
@@ -247,6 +286,8 @@ test('config defaults and validation cover the three switches and short-speech l
   assert.throws(() => minimalConfig({ approvalRecipient: '不存在' }), /未登记/);
 });
 
+// 选项兼容 DSH 形状：缺省 id 按位置生成稳定的 option_N、保留 description、未传时回退默认两项，
+// 并拒绝数量不符、保留 id、重复 label 与非对象项。
 test('decision options accept DSH-like labels and generate stable ids when omitted', () => {
   const generated = normalizeDecisionOptions([
     { label: '同意', description: '执行操作' },
@@ -264,6 +305,8 @@ test('decision options accept DSH-like labels and generate stable ids when omitt
   assert.throws(() => normalizeDecisionOptions([{ label: 'a' }, { label: 'b' }, null]), /options\[2\]/);
 });
 
+// 模板渲染与校验必须在拨号前完成：问题/完成通知拼装正确、未知变量报错、超长拒绝；
+// 审批原因优先采用本地化 displayReason，过长或缺失时退回固定通用问句而不读出冗长原因。
 test('short-speech templates are validated before dialing and approval falls back safely', () => {
   const config = minimalConfig();
   const decision = buildDecisionSpeech(config, '是否同意？', normalizeDecisionOptions(undefined));
@@ -287,11 +330,15 @@ test('short-speech templates are validated before dialing and approval falls bac
   assert.equal(noReason.prompt, '有一项操作需要您确认。同意请说同意，不同意请说不同意。');
 });
 
+// 分类器解析带代码围栏的 JSON，低置信度明确选项降级为 unclear，非 JSON/非法 id/越界置信度抛错；
+// 路由优先配置的 provider/model、缺省时回退会话模型，并在调用前检查 provider 已注册；
+// classifyChoice 把配置路由、sessionId 和按轮编号的转写传给 LLM。
 test('LLM classifier parses JSON, enforces option ids and confidence, and resolves a route', async () => {
   assert.deepEqual(
     parseDecisionText('```json\n{"decisionId":"approve","confidence":0.94}\n```', ['approve', 'reject'], 0.6),
     { decisionId: 'approve', confidence: 0.94 },
   );
+  // 低于阈值不能算选中：即便 id 合法也降级为 unclear 并带 lowConfidence 标记。
   assert.deepEqual(
     parseDecisionText('{"decisionId":"approve","confidence":0.2}', ['approve', 'reject'], 0.6),
     { decisionId: 'unclear', confidence: 0.2, lowConfidence: true },
@@ -302,9 +349,22 @@ test('LLM classifier parses JSON, enforces option ids and confidence, and resolv
 
   const config = minimalConfig();
   const llm = makeLlm([{ decisionId: 'reject', confidence: 0.88 }]);
-  const ctx = { get(name) { return name === 'llm' ? llm : undefined; }, llm };
-  const agent = { session: { id: 'session-1' }, model: { current: () => ({ provider: 'agent-provider', model: 'agent-model' }) } };
+  // 只注入 LLM 服务的 ctx；路由由显式配置决定，不依赖其它 DSH 服务。
+  const ctx = {
+    // 只暴露 llm，确保路由解析不会意外依赖 TTS/STT 等其它服务。
+    get(name) { return name === 'llm' ? llm : undefined; },
+    llm
+  };
+  const agent = {
+    session: { id: 'session-1' },
+    model: {
+      // 模拟当前 Agent 覆盖的模型路由；它优先于 agentDefaultModel。
+      current: () => ({ provider: 'agent-provider', model: 'agent-model' })
+    }
+  };
+  // 显式配置的判定模型优先于 agent 当前会话模型。
   assert.deepEqual(resolveDecisionRoute(ctx, agent, config), { provider: 'test', model: 'test-model' });
+  // 未配置判定模型时跟随 agent 选择的 provider/model。
   assert.deepEqual(
     resolveDecisionRoute(ctx, agent, minimalConfig({ decisionModelProvider: '', decisionModel: '' })),
     { provider: 'agent-provider', model: 'agent-model' },
@@ -328,6 +388,8 @@ test('LLM classifier parses JSON, enforces option ids and confidence, and resolv
   assert.match(llm.calls[0].messages[0].content[0].text, /1\. 不同意/);
 });
 
+// 首轮清晰回答即确认：返回 confirmed 与选中选项、只产生 1 轮记录，但仍以 maxRounds: 2
+// 发起唯一一次 converse，并预先合成首轮问题和澄清问句。
 test('DialogueService confirms on the first clear answer after one question', async () => {
   const harness = makeHarness({
     sttTexts: ['同意'],
@@ -345,11 +407,15 @@ test('DialogueService confirms on the first clear answer after one question', as
   assert.equal(result.turns.length, 1);
   assert.equal(result.transcript, '同意');
   assert.equal(harness.notifier.converseCalls.length, 1);
+  // 最多两轮由业务层通过 maxRounds 传入；整个流程只复用这一个 converse 调用。
   assert.equal(harness.notifier.converseCalls[0].maxRounds, 2);
+  // 首轮与澄清问句都在拨号前合成，因此即使首轮即确认也有两条 TTS 文本。
   assert.equal(harness.tts.texts.length, 2);
   assert.match(harness.tts.texts[0], /请回答：同意，或者不同意/);
 });
 
+// 首轮不明确时触发一次澄清轮并在同一通电话里继续：第二轮明确同意得到 confirmed、
+// 共 2 轮记录，且第二次分类输入包含按时间顺序累积的两轮转写。
 test('DialogueService asks one clarifying round and returns the second-round choice', async () => {
   const harness = makeHarness({
     sttTexts: ['不太确定', '同意'],
@@ -369,10 +435,13 @@ test('DialogueService asks one clarifying round and returns the second-round cho
   assert.equal(result.turns[0].decisionId, 'unclear');
   assert.equal(result.turns[1].decisionId, 'approve');
   assert.equal(harness.llm.calls.length, 2);
+  // 澄清轮把两轮转写一起交给分类器，便于它结合上下文判断，而不是只看最后一句。
   assert.match(harness.llm.calls[1].messages[0].content[0].text, /1\. 不太确定/);
   assert.match(harness.llm.calls[1].messages[0].content[0].text, /2\. 同意/);
 });
 
+// fail-closed：两轮都不明确或两轮静音时，结果只能是 status: 'unclear' 且 decision 为 null；
+// 不明确会逐轮调用分类器，而静音不产生任何 STT/LLM 调用，也不能升级为同意。
 test('DialogueService never treats two unclear answers or silence as approval', async () => {
   const unclear = makeHarness({
     sttTexts: ['不知道', '还是不知道'],
@@ -392,6 +461,7 @@ test('DialogueService never treats two unclear answers or silence as approval', 
   assert.equal(unclearResult.turns.length, 2);
   assert.equal(unclear.llm.calls.length, 2);
 
+  // 两轮都没有检测到语音：不应调用识别或分类服务，但轮次记录仍完整保留。
   const silent = makeHarness({
     roundReplies: [{ speechDetected: false }, { speechDetected: false }],
   });
@@ -407,7 +477,10 @@ test('DialogueService never treats two unclear answers or silence as approval', 
   assert.equal(silent.llm.calls.length, 0);
 });
 
+// 识别失败只记录 recognitionError 并仍允许第二轮，最终 unclear、不调用 LLM、不授权；
+// 模型输出非法属于技术错误，直接返回 ok: false / status: 'error'，不能当成 unclear 继续追问。
 test('DialogueService reports recognition and model failures without approving', async () => {
+  // ASR 失败不能当作“没听清”的同意：只按不明确处理并保留错误文本供上层展示。
   const sttFailure = makeHarness({ sttTexts: [new Error('asr down'), new Error('asr down')] });
   const sttResult = await sttFailure.service.askDecision({
     question: '是否同意执行？',
@@ -420,6 +493,7 @@ test('DialogueService reports recognition and model failures without approving',
   assert.equal(sttResult.turns.length, 2);
   assert.equal(sttFailure.llm.calls.length, 0);
 
+  // 模型技术错误立即中止流程，不把错误输出包装成可重试的澄清轮。
   const modelFailure = makeHarness({ sttTexts: ['同意'], llmResponses: ['not json'] });
   const modelResult = await modelFailure.service.askDecision({
     question: '是否同意执行？',
@@ -433,6 +507,7 @@ test('DialogueService reports recognition and model failures without approving',
   assert.equal(modelResult.turns.length, 1);
 });
 
+// 超长问题必须在任何 TTS 合成或 SIP 拨号前被拒绝，且不能留下已调用服务的痕迹。
 test('DialogueService rejects overlong speech before any synthesis or call', async () => {
   const harness = makeHarness({ configOverrides: { shortSpeechMaxChars: 40 } });
   await assert.rejects(
@@ -447,6 +522,8 @@ test('DialogueService rejects overlong speech before any synthesis or call', asy
   assert.equal(harness.notifier.converseCalls.length, 0);
 });
 
+// 完成通知是单向播报：只调用 notify 且 capture: false，不进入 converse，
+// 返回拼接后的短结果文案与 played 状态。
 test('DialogueService completion notice is one-way and uses the short result', async () => {
   const harness = makeHarness();
   const result = await harness.service.notifyCompletion({
@@ -462,6 +539,8 @@ test('DialogueService completion notice is one-way and uses the short result', a
   assert.match(harness.tts.texts[0], /任务已完成/);
 });
 
+// 审批电话只有明确 allow 映射为 allowed-once、明确 deny 映射为 rejected；
+// 两轮静音等无明确结果返回 unavailable，绝不默许。
 test('DialogueService maps approval-phone replies to one-shot allow/reject outcomes', async () => {
   const allow = makeHarness({
     sttTexts: ['同意'],
@@ -485,6 +564,7 @@ test('DialogueService maps approval-phone replies to one-shot allow/reject outco
     'rejected',
   );
 
+  // 静音没有可分类文本，也不能转换成 allow，最终 fail-closed 为 unavailable。
   const unclear = makeHarness({
     roundReplies: [{ speechDetected: false }, { speechDetected: false }],
   });
@@ -494,17 +574,23 @@ test('DialogueService maps approval-phone replies to one-shot allow/reject outco
   );
 });
 
+// 审批电话桥在关闭时立即 next() 委托桌面；开启但桌面在宽限期内给出终态时，
+// 桌面结果直接胜出且不会调用 askApproval。
 test('approval phone bridge stays out of the way when disabled or answered on desktop', async () => {
   let nextCalls = 0;
   let askCalls = 0;
   const disabled = createApprovalPhoneHandler({
+    // 关闭审批电话：即使宽限期为 0 也只会委托 next()，不应进入电话路径。
     getConfig: () => ({ approvalPhoneEnabled: false, approvalPhoneDelayMs: 0 }),
+    // 若逻辑错误地调用电话路径会累加计数并返回允许，供后续断言未调用。
     askApproval: async () => {
       askCalls += 1;
       return 'allowed-once';
     },
+    // 当前没有其它外呼，忙标志不影响本用例的关闭分支。
     isBusy: () => false,
   });
+  // 关闭时完全不介入，桌面结果原样返回。
   assert.equal(await disabled({}, async () => {
     nextCalls += 1;
     return 'rejected';
@@ -513,12 +599,16 @@ test('approval phone bridge stays out of the way when disabled or answered on de
   assert.equal(askCalls, 0);
 
   nextCalls = 0;
+  // 宽限期 100 ms 足够桌面先返回，电话路径必须保持未触发。
   const desktopWins = createApprovalPhoneHandler({
+    // 开启审批电话并留出较长宽限期，让桌面应答先完成并成为终态。
     getConfig: () => ({ approvalPhoneEnabled: true, approvalPhoneDelayMs: 100 }),
+    // 电话路径若被触发就计数并返回允许；测试断言它完全没有执行。
     askApproval: async () => {
       askCalls += 1;
       return 'allowed-once';
     },
+    // 无并发外呼，排除忙线分支干扰桌面优先断言。
     isBusy: () => false,
   });
   assert.equal(await desktopWins({}, async () => {
@@ -529,16 +619,21 @@ test('approval phone bridge stays out of the way when disabled or answered on de
   assert.equal(askCalls, 0);
 });
 
+// 电话仅在宽限期结束且桌面返回 unavailable 后拨出一次；电话的 allowed-once 原样映射，
+// 请求结束后通过 signal 中止电话侧后续工作。
 test('approval phone bridge calls only after the grace period and maps one-shot outcomes', async () => {
   let askCalls = 0;
   let askSignal;
   const handler = createApprovalPhoneHandler({
+    // 开启电话并设很短的宽限期，让测试观察到宽限期后才调用 askApproval。
     getConfig: () => ({ approvalPhoneEnabled: true, approvalPhoneDelayMs: 5 }),
+    // 记录电话调用次数与内部 signal，用于断言一次拨号及结束后中止信号。
     askApproval: async (request, signal) => {
       askCalls += 1;
       askSignal = signal;
       return 'allowed-once';
     },
+    // 无其它外呼，允许宽限期结束后走电话分支。
     isBusy: () => false,
   });
   let nextCalls = 0;
@@ -552,6 +647,8 @@ test('approval phone bridge calls only after the grace period and maps one-shot 
   assert.equal(askSignal.aborted, true, 'phone signal is aborted once the request is settled');
 });
 
+// 电话返回 unavailable（失败）时不能抢先把 Promise 解析掉；宽限期后仍要等待桌面答案，
+// 桌面迟到返回 rejected 才是最终结果。
 test('approval phone bridge waits through a failed phone call for a desktop answer', async () => {
   let resolveDesktop;
   const desktop = new Promise((resolve) => {
@@ -559,45 +656,60 @@ test('approval phone bridge waits through a failed phone call for a desktop answ
   });
   let askCalls = 0;
   const handler = createApprovalPhoneHandler({
+    // 开启电话且宽限期极短，电话会很快返回 unavailable，但不应提前结束请求。
     getConfig: () => ({ approvalPhoneEnabled: true, approvalPhoneDelayMs: 1 }),
+    // 模拟电话失败：返回 unavailable，用于验证仍需等待桌面最终答案。
     askApproval: async () => {
       askCalls += 1;
       return 'unavailable';
     },
+    // 当前没有其它外呼，确保等待源于电话失败而非忙线让位。
     isBusy: () => false,
   });
   const promise = handler({}, () => desktop);
   let settled = false;
   promise.then(() => { settled = true; });
+  // 留出宽限期与电话返回的时间，观察电话失败不能提前结束等待。
   await wait(20);
   assert.equal(askCalls, 1);
   assert.equal(settled, false, 'a failed phone answer must not steal a still-pending desktop decision');
+  // 桌面随后明确拒绝：失败的电话不得把最终结果改写成放行或 unavailable。
   resolveDesktop('rejected');
   assert.equal(await promise, 'rejected');
 });
 
+// 外部信号中止时立即返回 cancelled 且不拨电话；电话忙时 fail-closed 为 unavailable，
+// 即使电话实现会返回放行也不能被调用。
 test('approval phone bridge returns cancelled on abort and fails closed when the phone is busy', async () => {
   const abortController = new AbortController();
   let askCalls = 0;
   const aborted = createApprovalPhoneHandler({
+    // 开启电话但给足宽限期，确保测试在中止发生时电话尚未被触发。
     getConfig: () => ({ approvalPhoneEnabled: true, approvalPhoneDelayMs: 100 }),
+    // 记录误触发次数并返回允许，断言取消时不拨号。
     askApproval: async () => {
       askCalls += 1;
       return 'allowed-once';
     },
+    // 取消路径与忙标志无关，设为空闲以避免混淆。
     isBusy: () => false,
   });
   const abortPromise = aborted({ signal: abortController.signal }, () => new Promise(() => {}));
+  // 宽限期内中止请求应立即取消，不能等定时器到期再尝试拨号。
   abortController.abort();
   assert.equal(await abortPromise, 'cancelled');
   assert.equal(askCalls, 0);
 
+  // 并发闸门忙时放弃电话兜底：既不并发拨号，也不把忙线当成同意。
   const busy = createApprovalPhoneHandler({
+    // 开启电话且宽限期极短；核心是下面的 isBusy 为 true。
     getConfig: () => ({ approvalPhoneEnabled: true, approvalPhoneDelayMs: 1 }),
+    // 若忙线时仍拨号会返回 allowed-once，用来证明忙线时绝不调用。
     askApproval: async () => {
       askCalls += 1;
       return 'allowed-once';
     },
+    // 模拟已有其它外呼占用 SIP 栈，此时电话桥必须 fail-closed 为 unavailable。
     isBusy: () => true,
   });
   assert.equal(await busy({}, async () => 'unavailable'), 'unavailable');

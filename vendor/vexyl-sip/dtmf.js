@@ -1,3 +1,15 @@
+/*
+ * dsh-sip-notify vendored DTMF 检测与构造模块
+ *
+ * 职责：供 vendored SipStack/Dialog 与插件使用，支持三种 DTMF 入口——
+ * RFC 2833/RFC 4733 RTP telephone-event（解析/构造/去重）、SIP INFO 文本回退
+ * （application/dtmf-relay 与 application/dtmf），以及带内双音频 Goertzel 检测。
+ * 纯计算与事件分发，不持有套接字或定时器；上层通过 DtmfDetector 的 'digit' 事件消费。
+ *
+ * 边界与不变量：RFC 2833 按事件时间戳去重，同一次按键只在首包上报一次；
+ * Goertzel 在 8 kHz PCM16LE 上按固定块长检测，要求高低频功率和持续块数都达标。
+ * 本文件沿用上游 @vexyl.ai/sip 1.0.4 实现，未添加 dsh-sip-notify patch 改动。
+ */
 // ============================================================================
 // @vexyl.ai/sip — DTMF Detection Module
 // T-22: RFC 2833 DTMF (RTP payload type 101)
@@ -31,6 +43,8 @@ Object.keys(EVENT_TO_DIGIT).forEach(function(k) {
   DIGIT_TO_EVENT[EVENT_TO_DIGIT[k]] = parseInt(k, 10);
 });
 
+// 把 RTP telephone-event 的 4 字节事件头解析为 { event, digit, end, volume, duration }；
+// 空包、过短或未知事件码返回 null，交由调用方忽略。
 function parseRfc2833(payload) {
   if (!payload || payload.length < 4) return null;
 
@@ -53,6 +67,7 @@ function parseRfc2833(payload) {
 
 exports.parseRfc2833 = parseRfc2833;
 
+// 将单个 DTMF 字符编码为 RFC 2833 事件 payload（事件码、结束位/音量、16 位时长）。
 function buildRfc2833(digit, end, volume, duration) {
   var event = DIGIT_TO_EVENT[digit];
   if (event === undefined) return null;
@@ -72,6 +87,8 @@ function Rfc2833Detector() {
   this.currentTimestamp = 0;
 }
 
+// 处理一个 telephone-event RTP 头：同一事件时间戳的续包/结束包不重复上报，
+// 携带新时间戳的首包返回对应数字，其他情况返回 null。
 Rfc2833Detector.prototype.process = function(rtpHeader) {
   // RFC 2833 uses dynamic payload type, typically 101
   var parsed = parseRfc2833(rtpHeader.payload);
@@ -89,6 +106,7 @@ Rfc2833Detector.prototype.process = function(rtpHeader) {
   return null;
 };
 
+// 清空 RFC 2833 检测状态（当前事件码与时间戳），通常在通话重置或重建流时调用。
 Rfc2833Detector.prototype.reset = function() {
   this.currentEvent = -1;
   this.currentTimestamp = 0;
@@ -204,6 +222,8 @@ function GoertzelDetector(options) {
   this.sampleBuffer = [];
 }
 
+// 把传入的 PCM 分片累积到样本缓冲，按 blockSize 切块逐个交给 _detectBlock，
+// 返回本批中检测到的数字数组（可能为空，也可能包含多个块的结果）。
 GoertzelDetector.prototype.process = function(pcmBuffer) {
   var results = [];
 
@@ -224,6 +244,8 @@ GoertzelDetector.prototype.process = function(pcmBuffer) {
   return results;
 };
 
+// 对单个样本块做双频检测：分别求高低频组峰值并校验门限、twist、次峰泄漏和去抖，
+// 达到 minDuration 时才返回数字，否则返回 null。
 GoertzelDetector.prototype._detectBlock = function(samples) {
   var numSamples = samples.length;
 
@@ -295,6 +317,7 @@ GoertzelDetector.prototype._detectBlock = function(samples) {
   return null;
 };
 
+// 清空 Goertzel 检测器的去抖状态与尚未凑满整块的样本缓冲。
 GoertzelDetector.prototype.reset = function() {
   this.lastDigit = null;
   this.digitCount = 0;
@@ -360,6 +383,7 @@ DtmfDetector.prototype.processSipInfo = function(request) {
   return null;
 };
 
+// 重置所有已启用的 DTMF 检测器状态，防止重新通话时沿用上一次按键的去抖记录。
 DtmfDetector.prototype.reset = function() {
   if (this.rfc2833) this.rfc2833.reset();
   if (this.goertzel) this.goertzel.reset();
