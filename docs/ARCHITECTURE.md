@@ -2,33 +2,38 @@
 
 ## 总览
 
-插件由 **Host 侧**（`index.js` + `lib/`，运行在 DSH Host 进程中）和 **Web Client 侧**（`client.js`，单文件 UMD 工厂，由 DSH 客户端模块加载器执行）组成。Host 负责工具、技能注册、审批监听、SIP 信令与媒体；Client 只负责在 Plugins 页面渲染配置表单，本身不持有 SIP 状态。
+插件由 **Host 侧**（`index.js` + `lib/`，运行在 DSH Host 进程中）和 **Web Client 侧**（`client.js`，单文件 UMD 工厂，由 DSH 客户端模块加载器执行）组成。Host 负责工具、技能注册、审批监听、SIP 信令与媒体，以及软电话/SMS 路由；Client 渲染 Plugins 配置表单和左侧软电话面板（拨号盘、来电接听、实时音频采集/播放、通话记录与短信会话），本身不持有 SIP 信令状态。
 
 ```text
 Host（DSH）
 ├─ index.js  apply(ctx, rawConfig)
 │   ├─ getConfig()  → lib/config.js normalizeConfig（每次操作重新读取）
 │   ├─ SipNotifier ── lib/sip/* + lib/media/* ── vendor/vexyl-sip/*
+│   ├─ SipPhoneService ── lib/phone/service.js + media-bridge.js（HTTP 音频桥 / 可选 WebSocket）
 │   ├─ DialogueService ── lib/dialogue/* ── lib/speech/dsh-speech.js
 │   ├─ approval/request 前置监听器 ── lib/approval/phone-bridge.js
 │   ├─ 技能：lib/runtime-skills.js（notify / confirm / complete）
 │   └─ 工具：lib/tools/notify.js、lib/dialogue/tools.js
 └─ Web Client：client.js
     ├─ locale 命名空间 sipNotifyConfig（zh / en）
-    └─ slot plugins.row.config → 配置表单 → form.mutate(operations, revision)
+    ├─ slot plugins.row.config → 配置表单 → form.mutate(operations, revision)
+└─ slot sidebar.panellist + main → CallLogPanel（轮询 /state、POST /action、HTTP 音频长轮询）
 ```
 
-没有任何数据库、队列或磁盘缓存。唯一可能落盘的是 DSH 自己保存的 profile 配置；密码文件、TLS 证书与 CA 只按路径读取。
+没有数据库、呼叫队列或状态缓存。除 DSH 自己保存的 profile 配置外，唯一可能写入的是默认开启的呼叫日志（默认 `$DSH_HOME/logs/sip-notify-calls.jsonl`，可用 `callLogEnabled: false` 关闭或由 `callLogFile` 覆盖）；密码文件、TLS 证书与 CA 只按路径读取。
 
 ## 模块职责
 
 | 路径 | 职责 |
 |---|---|
-| `index.js` | Host 插件入口：组装 `getConfig`、`SipNotifier`、`DialogueService`，注册审批监听、内置技能与三个工具；用 `ctx.effect()` 挂清理函数 |
-| `client.js` | Web Client 配置表单：中英词典、草稿生成与校验、保存 operations、只读/加载态、传输联动；必须保持单文件，因为 DSH 以 UMD 工厂加载它 |
+| `index.js` | Host 插件入口：组装 `getConfig`、`CallLogger`、`SipNotifier`、`SipPhoneService`、`DialogueService`，注册审批监听、内置技能与三个工具，以及 `/api/sip-notify/*` Fetch 路由（含音频上行/长轮询）和可选的 `/api/sip-notify/media` WebSocket 升级路由；用 `ctx.effect()` 挂清理函数 |
+| `client.js` | Web Client：中英词典、配置表单（草稿生成与校验、保存 operations、只读/加载态、传输联动）、`sidebar.panellist` 左侧“SIP 通话”入口与 `main` 软电话面板（拨号盘、来电/通话控制、实时音频桥、通话记录与短信会话）；必须保持单文件，因为 DSH 以 UMD 工厂加载它 |
 | `lib/config-schema.js` | `Config`（`@deepseek-ai/schemastery`）声明字段默认值、数值范围、字符串/字典/布尔类型，末尾 `.volatile()` |
 | `lib/config.js` | `normalizeConfig()` 运行期规范化与校验；`resolveTarget()` 别名白名单；`normalizeMessage()` 普通通知文本校验；`ConfigError` |
 | `lib/error-text.js` | 统一的 `errorText()`，把抛出值转成展示用字符串 |
+| `lib/call-log.js` | `CallLogger`：按配置 `callLogEnabled`/`callLogFile` 追加 `event: call` 呼叫元数据与 `event: sms` 短信记录为 JSONL（默认开启）；串行写入、写入失败只记诊断日志、卸载时等待队列清空；`readRecent()` / `readMessages()` 从文件尾部按事件类型读取最近记录，`createCallLogHandler()` 提供只读 Fetch 路由 |
+| `lib/phone/service.js` | `SipPhoneService`：面板状态快照（实时通话、联系人、短信、最近呼叫记录）、拨号/接听/拒接/挂断/短信动作、AI 接听（TTS 问候 + 收音 + 转写）与 `/state`、`/action` Fetch 路由处理函数 |
+| `lib/phone/media-bridge.js` | `CallMediaBridge`：浏览器 8 kHz PCM16 与 `SipNotifier.sendCallAudio()`/`call-audio` 事件互转；HTTP 上行与长轮询下行供面板使用，并保留基于 `ws` 的 `/api/sip-notify/media` 可选 WebSocket 通道；音频不落盘 |
 | `lib/runtime-skills.js` | 三个内置技能的 `name`、`description`、`whenToUse`、`invocation` 与提示词正文 |
 | `lib/tools/notify.js` | `sip_notify` 工具定义与执行：校验、TTS、SIP 播放、可选回复识别、结果渲染 |
 | `lib/dialogue/templates.js` | 默认选项、默认配置（`DIALOGUE_DEFAULTS`）、模板变量校验/渲染、口播稿构造与长度上限、审批文案回退 |
@@ -38,7 +43,7 @@ Host（DSH）
 | `lib/dialogue/tools.js` | `sip_ask_decision` 与 `sip_notify_completion` 的 schema、开关前置检查、渲染与委托 |
 | `lib/approval/phone-bridge.js` | `createApprovalPhoneHandler()`：与桌面/其它应答者竞速、宽限期、中止、忙线处理与 fail-closed 归一化 |
 | `lib/speech/dsh-speech.js` | 适配 `ctx.get('textToSpeech')` 与 `ctx.get('speechToText')`：校验输出格式与采样率、收集 PCM、超时/取消、调用识别 |
-| `lib/sip/client.js` | `SipNotifier`：栈生命周期、REGISTER 与续期、INVITE 建立、编解码/SRTP 协商、多轮播放收音、CANCEL 与 BYE、忙标志 |
+| `lib/sip/client.js` | `SipNotifier`（EventEmitter）：栈生命周期、REGISTER 与续期、INVITE 建立、编解码/SRTP 协商、多轮播放收音、CANCEL 与 BYE、忙标志；入站 INVITE/MESSAGE、实时通话（`startLiveCall`/`answerIncoming`/`hangupLiveCall`/`sendCallAudio`）、SIP MESSAGE 发送与 Digest 重试，向 `CallLogger` 提交呼叫/短信记录 |
 | `lib/sip/utils.js` | 无状态辅助：超时、Expires 解析、SIP 失败中文描述、本机地址探测、TLS 客户端选项、手动 CANCEL |
 | `lib/sip/srtp.js` | SDES-SRTP 的 crypto 行解析、应答校验、本地/远端密钥材料与 RTP 保护/解保护钩子 |
 | `lib/media/audio.js` | Kaiser 窗 FIR 重采样、电话音频响度/峰值整形、PCM 时长、WAV 封装与 16 kHz 转换 |
@@ -53,7 +58,8 @@ Host（DSH）
 
 `apply(ctx, rawConfig)` 中的 `getConfig()` 每次调用 `normalizeConfig(rawConfig)`；`normalizeConfig()` 识别 DSH 根级 volatile 引用（有 `.get()` 时取实时值），因此配置页保存后无需重载插件即可生效。`rawConfig` 无效时抛出的错误会统一加上“SIP 通知配置无效：”前缀。
 
-- `SipNotifier` 通过 `setCredentialsProvider()` 接入 `ctx.get('credentials')`；`ctx.effect(() => () => notifier.dispose())` 在卸载时清理栈、注册续期定时器与监听。
+- `CallLogger` 与 `SipNotifier` 共用 `getConfig` 和日志函数；`SipNotifier` 通过 `setCredentialsProvider()` 接入 `ctx.get('credentials')`；`ctx.effect()` 在卸载时先 `phone.dispose()`（关闭音频桥并挂断实时通话），再 `notifier.dispose()` 清理栈与注册定时器，最后 `callLogger.dispose()` 等待已入队的日志写完。
+- 有 `connection.fetch` 服务时，Host 在 `ctx.effect()` 中注册精确 Fetch 路由：只读 `GET /api/sip-notify/calls`（`createCallLogHandler`）、`GET /api/sip-notify/state`、`POST /api/sip-notify/action`、`POST /api/sip-notify/audio/send` 与 `GET /api/sip-notify/audio/recv`（长轮询）；Connection 负责认证并只放行 owner Peer。有 `webServer.registerUpgrade` 时额外注册精确升级路由 `/api/sip-notify/media` 交给 `CallMediaBridge`。没有 Web 载体的装配跳过注册，不影响呼叫。
 - `DialogueService` 只依赖 `ctx`、`getConfig`、`notifier` 和日志函数，不直接操作 SIP 协议。
 - 审批监听器只在 `ctx.on` 存在时注册，使用 `{ prepend: true }`；`approvalPhoneEnabled` 为 `false` 时它直接调用 `next()`。
 - 技能通过 `ctx.get('skills') ?? ctx.skills` 获取，缺失时跳过注册，不影响工具；每个技能经 `ctx.effect(() => skills.register(skill))` 登记。
@@ -71,6 +77,22 @@ SipNotifier：每次拨号前读取密码（config.password → passwordFile →
 ```
 
 Host 的 `DIALOGUE_DEFAULTS` 是对话默认值的来源；`client.js` 无法在浏览器模块里直接 import Host 模块，所以保留一份相同默认值，并由 `test/client.test.js` 的默认值一致性测试防止漂移。数值范围在 `lib/config.js`、`lib/config-schema.js` 和 `client.js` 的 `NUMERIC_LIMITS` 中保持一致。
+
+### 呼叫日志
+
+`SipNotifier._runCall()` 在 `finally` 中生成一条元数据记录交给 `CallLogger.record()`：`event: "call"`、`kind`（`notify`/`decision`/`completion`/`approval`/`dial`/`inbound`，未知为 `unknown`）、`outcome`、`ok`、收件人别名、起止时间与耗时；成功时附带 `callId`、`answeredAt`、编码、音频时长、RTP 包数、轮数与回复统计，失败时附带截断后的错误文本。实时通话在 `_finishLiveCall()` 写同类记录；SMS 收发写 `event: "sms"`（`direction`、`peer`、`text`、`timestamp`、`status`）。记录不包含原始音频、完整号码、密码或 TLS 配置；AI 通话额外附带 `ai: true`、`broadcastText`（问候语/播报原文）与对方回复的 `transcript`，普通通知与确认电话不写入正文或转写。
+
+`normalizeConfig()` 在 `callLogEnabled` 未显式设为 `false` 时默认开启日志：`callLogFile` 留空回退到 `defaultCallLogFile()`（`$DSH_HOME/logs/sip-notify-calls.jsonl`，未设置 `DSH_HOME` 时用 `~/.dsh/logs/sip-notify-calls.jsonl`），显式关闭时解析为空串。`CallLogger` 每次写入前重新读取这两个字段，按实例串行追加 JSON Lines；写入失败只写诊断日志，不影响呼叫结果。目标父目录不存在时会递归创建，新文件在支持权限位的平台以 `0600` 创建。日志不做自动轮转，长期运行请由部署方管理文件大小。
+
+客户端左侧 `SIP 通话` 入口通过 `sidebar.panellist` 注册，`main` 的 `sip-notify` 面板由 `CallLogPanel` 渲染。面板每秒请求相对路径 `api/sip-notify/state` 获取实时通话、来电、联系人、短信和最近 100 条呼叫记录；动作通过 `POST api/sip-notify/action` 提交；实时音频使用同源 `POST api/sip-notify/audio/send` 上行与 `GET api/sip-notify/audio/recv` 长轮询下行（WebSocket 路由保留为可选通道）。Host 的 `CallLogger.readRecent()`/`readMessages()` 先 flush 队列，再从日志尾部读取最多 512 KiB，跳过不完整或损坏的行，返回最新在前、最多 `limit`（路由上限 500）条记录。路径来自 Host 配置，客户端不能指定文件。
+
+### SIP 软电话与短信
+
+- **来电**：`SipStack` 在 `localPort` 上收到新 INVITE 时发 `invite` 事件；`SipNotifier._handleIncomingInvite()` 在未卸载、未忙、`inboundEnabled` 且远端地址通过校验时调用 `dialog.ringing()`，把来电放入 `_liveCalls` 并发出 `live-call` 事件。面板看到 `incoming` 后显示振铃条，由用户选择“接听”（浏览器实时音频）、“AI 接听”或“拒接”。
+- **接听**：`_handleIncomingInvite()` 解析远端 SDP，优先选 PCMU、其次 PCMA，对方只提供 Opus 时选 Opus，其余编码立即回 488；若对端 offer `RTP/SAVP(F)`，要求存在兼容的 SDES `a=crypto`（AES_CM_128_HMAC_SHA1_80），生成本地一次性密钥并在 200 OK 中回显，发送应答前安装 SRTP 保护/解保护钩子。`answerIncoming()` 用 `createInboundCodec()` 建立对应 RTP 会话，将 Dialog 的 `audio` 事件转发为 `call-audio` 事件；`sendCallAudio()` 把浏览器 PCM 交给 `dialog.sendAudio()`。AI 接听由 `SipPhoneService._runAiInbound()` 合成 `inboundGreeting`、播放、用 `captureReply()` 收音并 `transcribeReply()` 转写，然后挂断。对端 BYE 会立即结束实时通话、释放 codec/麦克风，并让音频接口返回 `ended` 而不是报错。
+- **实时外呼**：`startLiveCall()` 只 offer PCMU，等待 `stack.call()` 应答并进入 active；面板在 `POST /action` 返回后开始采集麦克风，8 kHz PCM16 经 HTTP 上行送入 Host，Host 收到的 RTP 音频进入内存队列供长轮询取回播放。接通后 Host 在没有浏览器音频时每 20 ms 发送静音 PCMU 帧（浏览器音频到来后暂停），既维持 NAT 映射，也让只在收到 RTP 后才播音的自动台（例如 121）开始发声；AI 接听由 `sendAudioPaced()` 自行驱动，不叠加静音。`hangupLiveCall()` 按 ringing/active 状态分别拒绝、CANCEL 或 BYE。
+- **短信**：`sendSms()` 构造无对话的 SIP MESSAGE 请求（Digest 401/407 最多重试两次），正文按 UTF-8 字节写入二进制安全传输；`_handleIncomingMessage()` 处理入站 MESSAGE，校验 `smsEnabled`、远端与 `smsMaxChars`，回 200 OK 并发出 `sms` 事件。短信只走 SIP MESSAGE，不是运营商短信网关。
+- **语音能力边界**：实时软电话外呼固定 PCMU；入站实时/AI 接听支持 PCMU、PCMA 与 Opus，并支持 SDES-SRTP（AES_CM_128_HMAC_SHA1_80）；普通通知/确认/审批与 AI 外呼支持 Opus/G.722/PCMU。入站 TLS、DTLS-SRTP 与多路并发通话尚未实现；同一时刻只允许一通电话。
 
 ## 关键调用链
 
@@ -112,20 +134,21 @@ approval/request (request, next)
 
 ## SipNotifier 生命周期
 
-- **并发闸门**：`_runCall` 在入口检查并设置 `_busy`，`finally` 重置；所有电话功能共用这个标志。
-- **栈创建**：`_ensureReady()` 计算 `_stackSignature()`（远端服务器/端口、用户名/密码、传输方式、SRTP、本地端口、对外地址、RTP 端口范围、ring 超时、TLS 配置）。栈不存在或签名变化时，先 `_stopStack()` 再 `_startStack()`，因此 volatile 配置中的连接类参数在下次呼叫前生效；只改通知对象、文案或超时等业务字段不会重建栈。
+- **并发闸门**：`_runCall`、实时外呼与入站来电在入口检查并设置 `_busy`，结束/失败/拒绝时重置；所有电话功能共用这个标志。SIP MESSAGE 不占对话，但通话进行中若连接配置签名变化会拒绝发送，避免重建栈打断通话。
+- **栈创建**：`_ensureReady()` 计算 `_stackSignature()`（远端服务器/端口、用户名/密码、传输方式、SRTP、本地端口、对外地址、RTP 端口范围、ring 超时、TLS 配置）。栈不存在或签名变化时，先 `_stopStack()` 再 `_startStack()`，因此 volatile 配置中的连接类参数在下次呼叫前生效；只改通知对象、文案或超时等业务字段不会重建栈。启动或注册等待期间若配置变化，会按最新签名收敛（最多三轮），不会把旧签名栈交给新配置使用。
 - **启动与清理**：`_startStack()` 解析本机地址（`publicAddress` 或 `detectLocalAddress`），构造 `SipStack`（仅一个并发呼叫），失败时尽力 `stack.stop()`；`_starting` 合并并发启动。旧栈的 TLS/TCP 套接字与定时器由 vendored 代码的补丁确保释放。
-- **REGISTER**：`register: true` 时插件直接构造 REGISTER 请求（Digest 401/407 重试最多两次），成功后记录过期时间并按约 80%（最短 5 秒）续期；续期前检查栈签名是否变化，关闭 `register` 时停止续期并丢弃注册状态。同一时刻共享一个注册 Promise。
+- **REGISTER**：`register: true` 时插件直接构造 REGISTER 请求（Digest 401/407 重试最多两次），成功后记录过期时间、所属栈与签名，并按约 80% 续期；使用前会校验注册属于当前栈且尚未过期。续期前重新校验当前配置签名，关闭 `register` 时停止续期并丢弃注册状态。续期失败会清空注册状态并按指数退避重试（1 秒起，封顶 60 秒）；同一栈共享一个注册 Promise，旧栈的迟到响应会被丢弃，不能覆盖新栈的注册状态。
 - **INVITE**：`stack.call()` 传入 `offerCodecs`、`fromUri`、Digest 凭据与自定义 `callId`；通过 `stack.getDialog(callId)` 取得待决对话，监听 `end` 与 `error`。`ringTimeoutMs` 超时后手动发 CANCEL，短暂等待后若对话仍未结束则停止整个栈，防止迟到 200 OK 再播放。
 - **媒体协商**：`getOfferCodecs()` 探测 ffmpeg G.722 能力后得到报价列表；`selectCodecFromAnswer()` 按远端 answer 的 payload type 顺序选择第一个支持的编码；`enableSrtp()` 在 `cfg.srtp` 时校验 `RTP/SAVP` 与 crypto 行并安装出向保护、入向解保护钩子。
 - **多轮播放**：每轮 `buildCodecRuntime()` 准备对应编码运行时 → `sendPacedAudio()` 实时发送 → 可选 `captureReply()` → 回调 → 关闭 codec runtime。结尾 `hangupDelayMs` 后 `_safeBye()`，超时则强制结束对话。返回 `callId`、`answeredAt`、codec、音频时长、RTP 计数、最后一轮回复与各轮概要。
-- **dispose**：置 `_disposed`、清注册定时器、`_stopStack()`（带超时），之后的调用会报“插件已卸载”。
+- **入站/实时生命周期**：`_startStack()` 绑定 `invite` 与 `message` 监听；`_stopStack()` 先 `_endAllLiveCalls()` 记录并清理实时通话状态，再停栈；`dispose()` 置 `_disposed`、清注册续期/退避定时器、`_stopStack()`（带超时），之后的调用会报“插件已卸载”。
 
 ## 媒体路径
 
 - **下行（播放）**：DSH TTS PCM（任意 ≥8 kHz 采样率）→ 按目标 codec 采样率使用 Kaiser 窗 FIR 抗混叠重采样（PCMU 截止约 3.5 kHz；G.722 约 0.45×采样率）→ 去直流/RMS 归一化/85% 峰值限制 → 编码并补齐整帧 → 按 20 ms 绝对时钟发 RTP。
 - **上行（收音）**：RTP 入包（SRTP 先解保护）→ PCMU/Opus 在 `rtp.js` 中解码为 8 kHz PCM，`reply-capture.js` 做 RMS VAD 与尾部静音；音频事件同时带原始 payload 供 G.722 收集，收听窗口结束后用 ffmpeg 整段解码到 16 kHz，再降采样到 8 kHz 统一交给 `transcribeReply()`。
-- **编解码运行时**：Opus 用 `opusscript` 编码（24 kHz 单声道）并在发送前预编码所有包，接收方向实时解码到 8 kHz 再混为单声道；G.722 用 ffmpeg 预编码为 160 字节/20 ms 帧，发送时切片；PCMU 复用 vendored `rtp.js` 的 G.711 编解码器。Opus 运行时临时把 codec 挂到 vendored 模块的 `rtp.codecs[111]`，`close()` 时只在仍是自己的对象时摘除。
+- **编解码运行时**：Opus 用 `opusscript` 编码（外呼 24 kHz 单声道预编码；入站实时编码器把 8 kHz PCM 升采样到 24 kHz），接收方向实时解码到 8 kHz 再混为单声道；G.722 用 ffmpeg 预编码为 160 字节/20 ms 帧，发送时切片；PCMU 复用 vendored `rtp.js` 的 G.711 编解码器。Opus 运行时临时把 codec 挂到 vendored 模块的 `rtp.codecs[111]`，`close()` 时只在仍是自己的对象时摘除；入站 PCMU 动态 payload type 也会注册临时映射。
+- **浏览器实时音频**：页面用 Web Audio 采集麦克风，按约 6:1 降采样到 8 kHz s16le，每 20 ms（160 样本）一帧经 HTTP POST 发到 Host；Host 用 `dialog.sendAudio()` 按 PCMU 编码发送。入向 RTP 由 vendor `rtp.js` 解码为 8 kHz PCM，进入 `CallMediaBridge` 的内存队列；长轮询一次最多取 5 帧（约 100 ms），页面预缓冲约 80 ms 后用 `AudioBuffer(8000)` 按时间轴播放，欠载时重新建立 40 ms 缓冲，避免抖动产生毛刺；链路只存在内存中。
 
 ## 测试用模拟栈
 

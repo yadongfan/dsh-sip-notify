@@ -245,7 +245,9 @@ Dialog.prototype.accept = function(options) {
 
     var remoteRtpPort = null;
     var remoteRtpAddr = null;
-    var payloadType = options.payloadType !== undefined ? options.payloadType : 0;
+    var payloadType = options.answerCodec && options.answerCodec.payloadType !== undefined
+      ? options.answerCodec.payloadType
+      : (options.payloadType !== undefined ? options.payloadType : 0);
 
     if (self.remoteSdp) {
       var audioMedia = null;
@@ -281,6 +283,11 @@ Dialog.prototype.accept = function(options) {
     };
 
     self.rtpSession = rtp.createSession(rtpOpts);
+    // dsh-sip-notify patch: inbound codec negotiation may select Opus or a
+    // non-zero PCMU payload type; bind the negotiated runtime before RTP starts.
+    if (options.rtpCodec) {
+      self.rtpSession.codec = options.rtpCodec;
+    }
 
     // 把解码后的 PCM 透传给上层，同时把同一 RTP 头交给 DTMF 检测器（RFC 2833 与带内检测）。
     self.rtpSession.on('audio', function(pcm, header) {
@@ -304,9 +311,24 @@ Dialog.prototype.accept = function(options) {
       }
 
       var publicAddress = self._sipOptions.publicAddress || self._sipOptions.address || addr.address || '127.0.0.1';
-      // 上游入站答案只声明一种音频编码：8 为 PCMA，其余 payloadType 一律按 PCMU/8000 写入。
-      var codecName = payloadType === 8 ? 'PCMA' : 'PCMU';
-      var rtpmapLine = 'rtpmap:' + payloadType + ' ' + codecName + '/8000';
+      // dsh-sip-notify patch: answer with the negotiated codec (PCMU/Opus)
+      // instead of always forcing PCMU/8000.
+      var answerCodec = options.answerCodec || null;
+      var codecName = answerCodec ? answerCodec.name : (payloadType === 8 ? 'PCMA' : 'PCMU');
+      var clockRate = answerCodec ? (answerCodec.clockRate || 8000) : 8000;
+      var channels = answerCodec ? (answerCodec.channels || 1) : 1;
+      var rtpmapLine = 'rtpmap:' + payloadType + ' ' + codecName + '/' + clockRate
+        + (channels > 1 ? '/' + channels : '');
+      var answerAttributes = [rtpmapLine];
+      if (answerCodec && answerCodec.fmtp) {
+        answerAttributes.push('fmtp:' + payloadType + ' ' + answerCodec.fmtp);
+      }
+      if (options.srtp) {
+        // dsh-sip-notify patch: inbound SDES-SRTP answer with our local key.
+        answerAttributes.push('crypto:1 ' + options.srtp.profile + ' inline:'
+          + Buffer.concat([options.srtp.masterKey, options.srtp.masterSalt]).toString('base64'));
+      }
+      answerAttributes.push('ptime:20', 'sendrecv', 'rtpmap:101 telephone-event/8000', 'fmtp:101 0-15');
 
       var answerSdp = {
         v: 0,
@@ -317,16 +339,10 @@ Dialog.prototype.accept = function(options) {
         m: [{
           media: 'audio',
           port: addr.port,
-          proto: 'RTP/AVP',
+          proto: options.answerProto || 'RTP/AVP',
           // fmt 固定附带 101 作为 telephone-event；本地 SDP 只记录本端选中的首个音频编码。
           fmt: [payloadType, 101],
-          a: [
-            rtpmapLine,
-            'ptime:20',
-            'sendrecv',
-            'rtpmap:101 telephone-event/8000',
-            'fmtp:101 0-15'
-          ]
+          a: answerAttributes
         }]
       };
 
@@ -370,6 +386,21 @@ Dialog.prototype.accept = function(options) {
         }
       }
 
+      // dsh-sip-notify patch: install inbound SRTP hooks before sending 200 OK,
+      // so the first protected RTP packet is not lost in a race.
+      self.srtpLocal = options.srtp || null;
+      if (typeof options.onBeforeAnswer === 'function') {
+        try {
+          options.onBeforeAnswer(self);
+        } catch (error) {
+          if (self.rtpSession) {
+            self.rtpSession.removeAllListeners();
+            self.rtpSession.stop();
+            self.rtpSession = null;
+          }
+          return reject(error);
+        }
+      }
       // 先把 200 OK 交给 SIP 栈，再切 active/发 ready，确保上层收到 ready 时信令与媒体均已就绪。
       self._sipSend(rs);
       self.state = 'active';

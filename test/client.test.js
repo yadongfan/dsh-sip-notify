@@ -41,6 +41,7 @@ function makePlugin() {
   const registered = [];
   const dictionaries = {};
   const effects = [];
+  let currentSlot;
   const ctx = {
     locale: {
       // 记录命名空间词典，并返回真实 locale 注册约定所需的清理函数。
@@ -54,14 +55,15 @@ function makePlugin() {
       },
     },
     slots: {
-      // 客户端应只注入插件行配置插槽；校验名称后立即执行回调模拟插槽就绪。
+      // 记录当前请求的插槽名，立即执行回调模拟插槽就绪；配置表单、左侧入口和
+      // 主面板都由同一个客户端插件注册，因此这里不再只允许一个插槽名。
       inject(name, callback) {
-        assert.equal(name, 'plugins.row.config');
+        currentSlot = name;
         return callback();
       },
       // 捕获表单组件与元数据，返回 no-op 清理器以符合 DSH 注册契约。
       register(options, component) {
-        registered.push({ options, component });
+        registered.push({ slot: currentSlot, options, component });
         return () => {};
       },
     },
@@ -100,6 +102,13 @@ function sampleValue(overrides = {}) {
     password: 'secret-from-form',
     passwordRef: 'DSH_SIP_NOTIFY_PASSWORD',
     passwordFile: '',
+    callLogEnabled: true,
+    callLogFile: 'C:\\sip-logs\\calls.jsonl',
+    inboundEnabled: true,
+    inboundGreeting: '您好，这里是测试语音助理。',
+    smsEnabled: true,
+    smsMaxChars: 1000,
+    smsTimeoutMs: 10000,
     recipients: { 店长: '1001', 值班: '1002' },
     defaultRecipient: '店长',
     register: true,
@@ -147,10 +156,31 @@ test('client plugin registers the row configuration slot and bilingual dictionar
   const { plugin, registered, dictionaries } = makePlugin();
   assert.equal(capturedLoader.id, '@local/dsh-sip-notify');
   assert.deepEqual(plugin.inject, ['slots', 'locale']);
-  assert.equal(registered.length, 1);
-  assert.equal(registered[0].options.name, 'plugins.row.config');
-  assert.equal(registered[0].options.key, '@local/dsh-sip-notify#sip-notify');
-  assert.equal(registered[0].options.locale, 'sipNotifyConfig');
+  assert.equal(registered.length, 4);
+  const config = registered.find((entry) => entry.slot === 'plugins.row.config');
+  assert.equal(config.options.name, 'plugins.row.config');
+  assert.equal(config.options.key, '@local/dsh-sip-notify#sip-notify');
+  assert.equal(config.options.locale, 'sipNotifyConfig');
+  // 左侧入口与主面板使用同一个 id，点击入口才能打开对应的拨打记录页。
+  const sidebar = registered.find((entry) => entry.slot === 'sidebar.panellist');
+  assert.equal(sidebar.options.name, 'sidebar.panellist');
+  assert.equal(sidebar.options.id, 'sip-notify');
+  assert.equal(sidebar.options.order, 20);
+  assert.equal(sidebar.options.locale, 'sipNotifyConfig');
+  assert.equal(sidebar.options.label(), 'panel');
+  const main = registered.find((entry) => entry.slot === 'main');
+  assert.equal(main.options.name, 'main');
+  assert.equal(main.options.key, 'sip-notify');
+  assert.equal(main.options.locale, 'sipNotifyConfig');
+  const overlay = registered.find((entry) => entry.slot === 'shell.overlay');
+  assert.equal(overlay.options.name, 'shell.overlay');
+  assert.equal(overlay.options.id, 'sip-notify.incoming');
+  assert.equal(overlay.options.locale, 'sipNotifyConfig');
+  // 侧栏图标必须渲染成 SVG，不能依赖 DSH 内部 primitives。
+  assert.match(
+    renderToStaticMarkup(React.createElement(sidebar.component, { size: 16 })),
+    /^<svg[^>]*width="16"/,
+  );
   assert.ok(dictionaries.sipNotifyConfig.zh);
   assert.ok(dictionaries.sipNotifyConfig.en);
   // 中英文键数必须对齐；新增文案若只补一端，这里会立刻暴露漏译。
@@ -193,6 +223,13 @@ test('configuration page renders SIP, password, TLS/SRTP and recipients as a vis
   assert.match(html, /value="1001"/);
   assert.match(html, /value="192\.168\.3\.20"/);
   assert.match(html, /type="password"/);
+    assert.match(html, /id="sip-notify-callLogFile"/);
+    assert.match(html, /id="sip-notify-callLogEnabled"/);
+    assert.match(html, /id="sip-notify-inboundEnabled"/);
+    assert.match(html, /id="sip-notify-inboundGreeting"/);
+    assert.match(html, /id="sip-notify-smsEnabled"/);
+    assert.match(html, /id="sip-notify-smsMaxChars"/);
+    assert.match(html, /id="sip-notify-smsTimeoutMs"/);
   assert.match(html, /<option value="tls" selected="">TLS<\/option>/);
   // 表单底部提供保存按钮，证明页面不是只读摘要。
   assert.match(html, /保存配置/);
@@ -399,6 +436,13 @@ test('saving the visual form submits the SIP, password, TLS/SRTP and recipient f
   assert.equal(byPath.get('srtp'), true);
   assert.equal(byPath.get('username'), 'notify');
   assert.equal(byPath.get('password'), 'secret-from-form');
+  assert.equal(byPath.get('callLogFile'), 'C:\\sip-logs\\calls.jsonl');
+  assert.equal(byPath.get('callLogEnabled'), true);
+  assert.equal(byPath.get('inboundEnabled'), true);
+  assert.equal(byPath.get('inboundGreeting'), '您好，这里是测试语音助理。');
+  assert.equal(byPath.get('smsEnabled'), true);
+  assert.equal(byPath.get('smsMaxChars'), 1000);
+  assert.equal(byPath.get('smsTimeoutMs'), 10000);
   assert.deepEqual(byPath.get('recipients'), { 店长: '1001', 值班: '1002' });
   assert.equal(byPath.get('defaultRecipient'), '店长');
   assert.equal(byPath.get('tlsVerify'), true);
@@ -502,4 +546,495 @@ test('changing transport away from TLS clears SRTP, updates the port, and valida
   await TestRenderer.act(async () => {
     renderer.unmount();
   });
+});
+
+// 呼叫日志路径的客户端早期校验：相对路径必须在 form.mutate 之前被拦下，
+// 并显示可读错误；绝对路径或留空由 Host 再按平台规则最终校验。
+test('the call log path must be absolute before the form is saved', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const calls = [];
+  const form = {
+    state: {
+      status: 'ready',
+      value: sampleValue({ callLogFile: 'logs/calls.jsonl' }),
+      writable: true,
+      revision: 2,
+    },
+    mutate: async (operations) => {
+      calls.push(operations);
+      return true;
+    },
+  };
+  let renderer;
+  await TestRenderer.act(async () => {
+    renderer = TestRenderer.create(React.createElement(registered[0].component, {
+      view: 'page',
+      t,
+      form,
+    }));
+  });
+  const saveButton = buttonByText(renderer.root, '保存配置');
+  await TestRenderer.act(async () => {
+    await saveButton.props.onClick();
+  });
+  assert.equal(calls.length, 0);
+  assert.ok(renderer.root.findAllByType('p').some((node) => (
+    node.children.join('').includes('呼叫日志文件必须是绝对路径')
+  )));
+  await TestRenderer.act(async () => {
+    renderer.unmount();
+  });
+});
+
+// 左侧入口打开的主面板：默认显示拨号盘，从 Host 的 state 路由读取通话记录，
+// 切到“通话记录”后展示成功/失败、类型、收件人、时长与错误；请求带同源凭据并绕过缓存。
+test('the sidebar panel renders the dial pad and call records from the Host state route', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url, init });
+    return new Response(JSON.stringify({
+      ok: true,
+      live: [],
+      incoming: [],
+      contacts: [{ alias: '店长', number: '1001' }],
+      messages: [],
+      features: { inbound: true, sms: true },
+      calls: [
+        {
+          event: 'call',
+          kind: 'notify',
+          outcome: 'completed',
+          ok: true,
+          recipient: '店长',
+          durationMs: 1500,
+          audioCodec: 'Opus',
+          rounds: 0,
+          endedAt: '2026-12-23T00:00:01.500Z',
+        },
+        {
+          event: 'call',
+          kind: 'approval',
+          outcome: 'failed',
+          ok: false,
+          recipient: '值班',
+          durationMs: 800,
+          error: 'SIP 注册认证失败',
+          endedAt: '2026-12-23T00:00:00.000Z',
+        },
+      ],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  let renderer;
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    // 等待 effect 中的 fetch 与 setState 完成。
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, 'http://127.0.0.1:1679/api/sip-notify/state');
+    assert.equal(requests[0].init.credentials, 'same-origin');
+    assert.equal(requests[0].init.cache, 'no-store');
+    const keys = renderer.root.findAllByType('button').filter((node) => (
+      String(node.props.className || '').includes('sip-phone-key')
+    ));
+    assert.equal(keys.length, 12);
+    const callsTab = renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-tab') && node.children.join('') === '通话记录'
+    ));
+    assert.ok(callsTab);
+    await TestRenderer.act(async () => {
+      callsTab.props.onClick();
+    });
+    assert.equal(renderer.root.findAllByType('article').length, 2);
+    assert.ok(renderer.root.findAllByType('strong').some((node) => node.children.includes('店长')));
+    assert.ok(renderer.root.findAllByType('strong').some((node) => node.children.includes('值班')));
+    assert.ok(renderer.root.findAllByType('p').some((node) => node.children.join('').includes('SIP 注册认证失败')));
+    const spans = renderer.root.findAllByType('span').map((node) => node.children.join(''));
+    assert.ok(spans.includes('已完成'));
+    assert.ok(spans.includes('失败'));
+    assert.ok(spans.includes('审批电话'));
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+// 来电时面板显示振铃条与接听/拒接入口；短信标签展示会话列表与消息气泡。
+test('the sidebar panel shows incoming call controls and SMS threads', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    ok: true,
+    live: [{
+      callId: 'in-1',
+      direction: 'inbound',
+      state: 'ringing',
+      peer: '1001',
+      peerAlias: '店长',
+      startedAt: '2026-12-23T00:00:00.000Z',
+      answeredAt: null,
+      endedAt: null,
+      transcript: '',
+      ai: false,
+    }],
+    incoming: [{
+      callId: 'in-1',
+      direction: 'inbound',
+      state: 'ringing',
+      peer: '1001',
+      peerAlias: '店长',
+    }],
+    contacts: [{ alias: '店长', number: '1001' }],
+    messages: [
+      { id: 'm1', direction: 'in', peer: '1001', text: '明天几点开会？', timestamp: '2026-12-23T00:00:00.000Z' },
+      { id: 'm2', direction: 'out', peer: '1001', text: '上午九点。', timestamp: '2026-12-23T00:00:10.000Z' },
+    ],
+    calls: [],
+    features: { inbound: true, sms: true },
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  let renderer;
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.ok(renderer.root.findAllByType('p').some((node) => (
+      node.children.join('').includes('来电来自 1001')
+    )));
+    const buttons = renderer.root.findAllByType('button');
+    assert.ok(buttons.some((node) => node.children.join('') === '接听'));
+    assert.ok(buttons.some((node) => node.children.join('') === 'AI 接听'));
+    assert.ok(buttons.some((node) => node.children.join('') === '拒接'));
+    const messagesTab = buttons.find((node) => (
+      String(node.props.className || '').includes('sip-phone-tab') && node.children.join('') === '短信'
+    ));
+    assert.ok(messagesTab);
+    await TestRenderer.act(async () => {
+      messagesTab.props.onClick();
+    });
+    const thread = renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-thread')
+      && node.findAllByType('span').some((span) => span.children.includes('店长'))
+    ));
+    assert.ok(thread);
+    await TestRenderer.act(async () => {
+      thread.props.onClick();
+    });
+    assert.ok(renderer.root.findAllByType('div').some((node) => (
+      String(node.props.className || '').includes('sip-phone-bubble') && node.children.includes('明天几点开会？')
+    )));
+    assert.ok(renderer.root.findAllByType('div').some((node) => (
+      String(node.props.className || '').includes('sip-phone-bubble') && node.children.includes('上午九点。')
+    )));
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+// 操作失败改为弹出 toast；AI 呼叫记录同时展示播报原文与对方回复。
+test('the sidebar panel shows popup toasts and AI broadcast/reply details', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    ok: true,
+    live: [],
+    incoming: [],
+    contacts: [],
+    messages: [],
+    features: { inbound: true, sms: true },
+    calls: [{
+      event: 'call',
+      kind: 'dial',
+      outcome: 'completed',
+      ok: true,
+      recipient: '121',
+      durationMs: 3200,
+      audioCodec: 'PCMU',
+      rounds: 0,
+      ai: true,
+      broadcastText: '请播报今天天气。',
+      transcript: '今天晴，气温二十度。',
+      endedAt: '2026-12-23T00:00:03.200Z',
+    }],
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  let renderer;
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const dialButton = renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-call-btn') && node.children.join('') === '拨打'
+    ));
+    assert.ok(dialButton);
+    await TestRenderer.act(async () => {
+      dialButton.props.onClick();
+    });
+    assert.ok(renderer.root.findAllByType('div').some((node) => (
+      String(node.props.className || '').includes('sip-phone-toast')
+      && node.findAllByType('span').some((span) => span.children.join('').includes('请输入号码'))
+    )));
+    const callsTab = renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-tab') && node.children.join('') === '通话记录'
+    ));
+    await TestRenderer.act(async () => {
+      callsTab.props.onClick();
+    });
+    const textOf = (node) => node.children.map((child) => (
+      typeof child === 'string' ? child : (child?.children?.join('') || '')
+    )).join('');
+    assert.ok(renderer.root.findAllByType('p').some((node) => (
+      textOf(node).includes('播报内容：请播报今天天气。')
+    )));
+    assert.ok(renderer.root.findAllByType('p').some((node) => (
+      textOf(node).includes('对方回复：今天晴，气温二十度。')
+    )));
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+// shell.overlay 是根作用域插槽：不依赖当前主面板，收到来电即弹出接听界面，
+// 拒接后随状态轮询自动收起。
+test('the shell overlay renders a global incoming call dialog and declines it', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const overlay = registered.find((entry) => entry.slot === 'shell.overlay');
+  assert.ok(overlay);
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  let ringing = true;
+  const actions = [];
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).includes('/api/sip-notify/action')) {
+      actions.push(JSON.parse(init.body));
+      ringing = false;
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({
+      ok: true,
+      live: ringing ? [{
+        callId: 'in-overlay',
+        direction: 'inbound',
+        state: 'ringing',
+        peer: '1001',
+        peerAlias: '店长',
+        startedAt: '2026-12-23T00:00:00.000Z',
+        answeredAt: null,
+        endedAt: null,
+        transcript: '',
+        ai: false,
+      }] : [],
+      incoming: ringing ? [{
+        callId: 'in-overlay',
+        direction: 'inbound',
+        state: 'ringing',
+        peer: '1001',
+        peerAlias: '店长',
+      }] : [],
+      contacts: [],
+      messages: [],
+      features: { inbound: true, sms: true },
+      calls: [],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  let renderer;
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(overlay.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.ok(renderer.root.findAllByType('section').some((node) => (
+      String(node.props.className || '').includes('sip-global-ring')
+    )));
+    assert.ok(renderer.root.findAllByType('h2').some((node) => node.children.join('').includes('店长')));
+    const decline = buttonByText(renderer.root, '拒接');
+    assert.ok(decline);
+    await TestRenderer.act(async () => {
+      decline.props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert.equal(renderer.root.findAllByType('section').length, 0);
+    assert.deepEqual(actions, [{ action: 'decline', callId: 'in-overlay' }]);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+// 从全局弹窗接听后出现底部通话条；点击挂断必须向 Host 发送 hangup，并等状态确认后才收起。
+test('the shell overlay answers a call and sends hangup from the active bar', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const overlay = registered.find((entry) => entry.slot === 'shell.overlay');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  let phase = 'ringing';
+  const actions = [];
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).includes('/api/sip-notify/action')) {
+      const body = JSON.parse(init.body);
+      actions.push(body);
+      if (body.action === 'answer') {
+        phase = 'active';
+        return new Response(JSON.stringify({
+          ok: true,
+          mode: 'softphone',
+          call: { callId: 'in-answer', state: 'active', peer: '1001', peerAlias: '店长', direction: 'inbound' },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (body.action === 'hangup') {
+        phase = 'ended';
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+    }
+    const live = phase === 'ringing'
+      ? [{ callId: 'in-answer', direction: 'inbound', state: 'ringing', peer: '1001', peerAlias: '店长' }]
+      : (phase === 'active'
+        ? [{ callId: 'in-answer', direction: 'inbound', state: 'active', peer: '1001', peerAlias: '店长' }]
+        : []);
+    return new Response(JSON.stringify({
+      ok: true,
+      live,
+      incoming: phase === 'ringing'
+        ? [{ callId: 'in-answer', direction: 'inbound', state: 'ringing', peer: '1001', peerAlias: '店长' }]
+        : [],
+      contacts: [],
+      messages: [],
+      features: { inbound: true, sms: true },
+      calls: [],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  let renderer;
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(overlay.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const answer = buttonByText(renderer.root, '接听');
+    assert.ok(answer);
+    await TestRenderer.act(async () => {
+      answer.props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert.ok(renderer.root.findAllByType('div').some((node) => (
+      String(node.props.className || '').includes('sip-global-active')
+    )));
+    const hangup = buttonByText(renderer.root, '挂断');
+    assert.ok(hangup);
+    await TestRenderer.act(async () => {
+      hangup.props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert.equal(actions[0].action, 'answer');
+    assert.equal(actions[1].action, 'hangup');
+    assert.equal(actions[1].callId, 'in-answer');
+    assert.equal(renderer.root.findAllByType('div').some((node) => (
+      String(node.props.className || '').includes('sip-global-active')
+    )), false);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
 });

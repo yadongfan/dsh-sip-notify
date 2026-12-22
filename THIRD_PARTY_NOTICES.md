@@ -17,6 +17,7 @@ comments where practical. In summary, the local copy adds:
 - outbound-only TLS client support for the SIP transport;
 - SDES-SRTP offer generation and an optional RTP packet-protection hook;
 - multi-codec SDP offer construction;
+- inbound codec and SDES-SRTP negotiation in SDP answers (PCMU/PCMA/Opus);
 - RTP timestamp advancement using the negotiated codec's RTP clock.
 
 The vendored code is used for SIP signalling, digest authentication, SDP/RTP
@@ -33,6 +34,7 @@ packet handling, and the G.711 PCMU codec.
 | `rtp-packet` | 0.6.0 | Apache-2.0 | RFC 3711 SRTP packet protection (`SrtpSession`) |
 | `cryptographic-primitives` | 0.1.0 | Apache-2.0 | Transitive dependency of `rtp-packet` |
 | `flat-ranges` | 2.3.0 | MIT | Transitive dependency of `rtp-packet` |
+| `ws` | 8.23.3 | MIT | WebSocket server for the authenticated browser audio bridge (`/api/sip-notify/media`) |
 
 ## Dev-only dependencies
 

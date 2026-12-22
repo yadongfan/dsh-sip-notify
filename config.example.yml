@@ -36,6 +36,15 @@
     # listenTimeoutMs: 10000
     # silenceTimeoutMs: 1500
 
+    # ── SIP 软电话 / 来电接听 / SIP MESSAGE 短信（默认开启）───────
+    # 来电需要 SIP 服务器把 INVITE 路由到本机 localPort；入站实时/AI 接听支持
+    # PCMU、PCMA、Opus 与 SDES-SRTP，不支持入站 TLS/DTLS-SRTP。
+    # inboundEnabled: true
+    # inboundGreeting: "您好，这里是 DeepSeek 语音助理，请讲。"  # AI 接听首句，最多 300 字
+    # smsEnabled: true
+    # smsMaxChars: 1000            # 1–2000
+    # smsTimeoutMs: 10000          # 1000–60000
+
     # ── TLS / 证书校验 ────────────────────────────────────────────
     # tlsVerify: true
     # tlsCaFile: "C:\\sip-certs\\ca.crt"
@@ -64,3 +73,10 @@
     # ── 密码来源（password 为空时按顺序回退）──────────────────────
     # passwordRef: "DSH_SIP_NOTIFY_PASSWORD"
     # passwordFile: "C:\\sip-secrets\\sip-password.txt"
+
+    # ── 呼叫记录日志（默认开启；callLogEnabled: false 可关闭）──────
+    # 默认写入 $DSH_HOME/logs/sip-notify-calls.jsonl（通常为 ~/.dsh/logs/sip-notify-calls.jsonl）。
+    # 追加呼叫元数据（event=call）与短信记录（event=sms，含短信正文）；AI 语音通话
+    # 还会写入播报原文与对方回复转写。普通通知不记录口播正文，也不记录原始音频、密码或完整号码。
+    # callLogEnabled: true
+    # callLogFile: "C:\\sip-logs\\calls.jsonl"   # 留空使用默认路径

@@ -1,9 +1,10 @@
-// DSH Web 客户端插件：在 Plugins 页面为 SIP 通知插件渲染可视化配置表单。
+// DSH Web 客户端插件：在 Plugins 页面渲染配置表单，并在左侧提供 SIP 通话入口。
 //
 // 功能：读写 Host 侧 `sip-notify` 的根级配置，覆盖 SIP 服务器/账号/传输、
 // TLS/SRTP、通知对象白名单，以及语音识别回复、电话确认、任务完成通知、
 // 审批电话兜底的开关、默认值、范围与口播模板。SIP 密码只在本机设置页
-// 保存，不经过 Agent 对话。
+// 保存，不经过 Agent 对话。左侧 `sidebar.panellist` 的“SIP 通话”入口打开
+// `main` 的拨打记录面板，面板通过 Host 的只读路由读取呼叫日志元数据。
 //
 // DSH 加载方式：客户端插件以单文件 UMD 工厂形式由 DSH 客户端模块加载器
 // 通过 `window.__ModuleLoader__.load` 加载；`factory(require)` 只向 DSH 取
@@ -54,6 +55,77 @@ window.__ModuleLoader__.load({
     const zh = {
       summary: '配置 SIP 服务器、通知对象、电话确认、任务完成通知与自动审查。',
       description: '在这里配置 SIP 服务器、账号、TLS/SRTP 加密、通知对象，以及电话确认/完成通知/权限审查的电话确认。保存后生效。',
+      panel: 'SIP 通话',
+      callLogTitle: '拨打记录',
+      callLogDescription: '显示每次实际外呼的元数据；不包含口播正文、转写或音频。',
+      callLogRefresh: '刷新',
+      callLogLoading: '正在读取拨打记录…',
+      callLogError: '读取拨打记录失败：',
+      callLogDisabled: '呼叫日志已关闭。请在插件配置的高级选项开启“启用呼叫日志”；callLogFile 可留空使用默认路径。',
+      callLogEmpty: '还没有拨打记录。',
+      callLogTruncated: '仅显示最近的一部分记录。',
+      callLogCompleted: '已完成',
+      callLogFailed: '失败',
+      callLogKindNotify: '普通通知',
+      callLogKindDecision: '电话确认',
+      callLogKindCompletion: '完成通知',
+      callLogKindApproval: '审批电话',
+      callLogKindDial: '手动外呼',
+      callLogKindInbound: '来电',
+      callLogKindUnknown: '呼叫',
+      callLogFileLabel: '日志文件：',
+      callLogRounds: '轮次',
+      callLogUnavailable: '当前页面无法访问 Host 接口。',
+      callLogInvalid: 'Host 返回了无法识别的呼叫记录。',
+      phoneTitle: 'SIP 通话',
+      phoneSubtitle: '拨号、接听、短信与通话记录',
+      phoneOnline: '就绪',
+      phoneDialTab: '拨号',
+      phoneCallsTab: '通话记录',
+      phoneMessagesTab: '短信',
+      phoneDialPlaceholder: '输入号码或分机号',
+      phoneCall: '拨打',
+      phoneCalling: '正在呼叫…',
+      phoneHangup: '挂断',
+      phoneAnswer: '接听',
+      phoneDecline: '拒接',
+      phoneAiAnswer: 'AI 接听',
+      phoneSoftMode: '实时通话',
+      phoneAiMode: 'AI 语音播报',
+      phoneAiMessagePlaceholder: '输入要朗读的文本…',
+      phoneContacts: '联系人',
+      phoneNoContacts: '还没有登记联系人',
+      phoneIncoming: '来电',
+      phoneIncomingTitle: 'SIP 来电',
+      phoneIncomingHint: '正在等待接听',
+      phoneIncomingFrom: '来电来自',
+      phoneActive: '通话中',
+      phoneAiActive: 'AI 接听中…',
+      phoneMuted: '静音',
+      phoneUnmute: '取消静音',
+      phoneSmsNew: '新短信',
+      phoneSmsToPlaceholder: '输入号码或选择联系人',
+      phoneSmsPlaceholder: '输入短信内容…',
+      phoneSmsSend: '发送',
+      phoneSmsSending: '发送中…',
+      phoneSmsEmpty: '还没有短信会话',
+      phoneSmsSelect: '选择一个会话，或输入号码开始新短信',
+      phoneSmsThreadEmpty: '这个会话还没有消息',
+      phoneSmsRequired: '请输入收件人和短信内容。',
+      phoneDialInvalid: '请输入号码或选择联系人。',
+      phoneAiMessageRequired: '请输入要朗读的文本。',
+      phoneAiDone: 'AI 语音播报已完成。',
+      phoneRecording: '转写',
+      phoneBroadcast: '播报内容',
+      phoneReply: '对方回复',
+      phoneToastClose: '关闭提示',
+      phoneActionError: '操作失败：',
+      phoneMicError: '无法使用麦克风：',
+      phoneAudioError: '实时音频连接失败：',
+      phoneAudioConnecting: '正在连接音频…',
+      phoneSoftHint: '实时模式使用浏览器麦克风与扬声器。',
+      phoneAiHint: 'AI 模式会播报文本，并在对方回复后显示转写。',
+      phoneUnavailable: '当前页面无法访问 Host 接口。',
       loading: '正在读取配置…',
       unavailable: '配置暂不可用：插件尚未加载，或没有可编辑的配置 schema。',
       readOnly: '当前部署的设置为只读。',
@@ -109,6 +181,19 @@ window.__ModuleLoader__.load({
       speakDelayMs: '开始播报前等待（毫秒）',
       hangupDelayMs: '播报后挂断前等待（毫秒）',
       hangupWaitMs: '挂断确认等待（毫秒）',
+      callLogEnabled: '启用呼叫日志',
+      callLogEnabledHint: '默认开启；关闭后不再写入任何呼叫记录。',
+      inboundEnabled: '接听 SIP 来电',
+      inboundEnabledHint: '默认开启；关闭后来电会收到忙线/拒绝响应。',
+      inboundGreeting: 'AI 接听问候语',
+      inboundGreetingHint: 'AI 接听时先朗读这句话，再采集对方回复并转写（最多 300 字）。',
+      smsEnabled: '启用 SIP 短信',
+      smsEnabledHint: '默认开启；通过 SIP MESSAGE 收发短信，需要 SIP 服务器支持。',
+      smsMaxChars: '短信最大字数',
+      smsTimeoutMs: '短信发送超时（毫秒）',
+      invalidInboundGreeting: 'AI 接听问候语最长 300 字。',
+      callLogFile: '呼叫记录日志文件',
+      callLogFileHint: '可选，绝对路径；留空使用默认路径（DSH 数据目录下 logs/sip-notify-calls.jsonl，通常为 ~/.dsh/logs/sip-notify-calls.jsonl）。每次呼叫追加一行 JSON，只记录元数据，不记录正文、转写或音频。',
       speechSection: '语音识别回复',
       recognizeSpeech: '播报后识别对方语音',
       recognizeSpeechHint: '播报结束后继续接听，读取对方语音并通过 DSH 语音识别转成文字。',
@@ -126,6 +211,7 @@ window.__ModuleLoader__.load({
       invalidRtpRange: 'RTP 起始端口必须小于结束端口。',
       srtpNeedsTls: '启用 SRTP 前请把传输方式设为 TLS。',
       tlsPair: 'TLS 客户端证书和私钥必须同时填写。',
+      invalidCallLogFile: '呼叫日志文件必须是绝对路径，或留空使用默认路径。',
       recipientAliasRequired: '每个通知对象行都需要填写别名。',
       recipientNumberRequired: '每个通知对象行都需要填写号码或分机号。',
       duplicateRecipient: '通知对象别名不能重复。',
@@ -171,6 +257,77 @@ window.__ModuleLoader__.load({
     const en = {
       summary: 'Configure SIP, recipients, phone confirmation, task-completion notices, and approval calls.',
       description: 'Set the SIP server, account, TLS/SRTP encryption, recipients, and phone confirmation/completion/approval settings here. Changes take effect when saved.',
+      panel: 'SIP calls',
+      callLogTitle: 'Call records',
+      callLogDescription: 'Metadata for each outbound call; message text, transcripts, and audio are not included.',
+      callLogRefresh: 'Refresh',
+      callLogLoading: 'Loading call records…',
+      callLogError: 'Failed to load call records: ',
+      callLogDisabled: 'Call logging is off. Turn on "Enable call logging" in the plugin\'s advanced options; callLogFile can stay empty to use the default path.',
+      callLogEmpty: 'No call records yet.',
+      callLogTruncated: 'Showing only the most recent records.',
+      callLogCompleted: 'Completed',
+      callLogFailed: 'Failed',
+      callLogKindNotify: 'Notification',
+      callLogKindDecision: 'Phone confirmation',
+      callLogKindCompletion: 'Completion notice',
+      callLogKindApproval: 'Approval call',
+      callLogKindDial: 'Manual dial',
+      callLogKindInbound: 'Incoming call',
+      callLogKindUnknown: 'Call',
+      callLogFileLabel: 'Log file: ',
+      callLogRounds: 'rounds',
+      callLogUnavailable: 'This page cannot reach the Host endpoint.',
+      callLogInvalid: 'The Host returned an unrecognized call record response.',
+      phoneTitle: 'SIP phone',
+      phoneSubtitle: 'Dial, answer, messages, and call history',
+      phoneOnline: 'Ready',
+      phoneDialTab: 'Dial',
+      phoneCallsTab: 'History',
+      phoneMessagesTab: 'Messages',
+      phoneDialPlaceholder: 'Enter a number or extension',
+      phoneCall: 'Call',
+      phoneCalling: 'Calling…',
+      phoneHangup: 'Hang up',
+      phoneAnswer: 'Answer',
+      phoneDecline: 'Decline',
+      phoneAiAnswer: 'AI answer',
+      phoneSoftMode: 'Live audio',
+      phoneAiMode: 'AI voice',
+      phoneAiMessagePlaceholder: 'Text to read aloud…',
+      phoneContacts: 'Contacts',
+      phoneNoContacts: 'No contacts configured yet',
+      phoneIncoming: 'Incoming call',
+      phoneIncomingTitle: 'Incoming SIP call',
+      phoneIncomingHint: 'Waiting for you to answer',
+      phoneIncomingFrom: 'Call from',
+      phoneActive: 'In call',
+      phoneAiActive: 'AI answering…',
+      phoneMuted: 'Mute',
+      phoneUnmute: 'Unmute',
+      phoneSmsNew: 'New message',
+      phoneSmsToPlaceholder: 'Enter a number or pick a contact',
+      phoneSmsPlaceholder: 'Write a message…',
+      phoneSmsSend: 'Send',
+      phoneSmsSending: 'Sending…',
+      phoneSmsEmpty: 'No message threads yet',
+      phoneSmsSelect: 'Select a thread or enter a number to start a new message',
+      phoneSmsThreadEmpty: 'No messages in this thread yet',
+      phoneSmsRequired: 'Enter a recipient and message text.',
+      phoneDialInvalid: 'Enter a number or pick a contact.',
+      phoneAiMessageRequired: 'Enter the text to read aloud.',
+      phoneAiDone: 'AI voice call completed.',
+      phoneRecording: 'Transcript',
+      phoneBroadcast: 'Broadcast',
+      phoneReply: 'Reply',
+      phoneToastClose: 'Dismiss',
+      phoneActionError: 'Action failed: ',
+      phoneMicError: 'Microphone unavailable: ',
+      phoneAudioError: 'Live audio connection failed: ',
+      phoneAudioConnecting: 'Connecting audio…',
+      phoneSoftHint: 'Live mode uses your browser microphone and speakers.',
+      phoneAiHint: 'AI mode reads the text aloud and shows a transcript of the reply.',
+      phoneUnavailable: 'This page cannot reach the Host endpoint.',
       loading: 'Loading configuration…',
       unavailable: 'Configuration is unavailable: the plugin is not loaded or has no editable configuration schema.',
       readOnly: 'This deployment stores settings read-only.',
@@ -226,6 +383,19 @@ window.__ModuleLoader__.load({
       speakDelayMs: 'Delay before speech (ms)',
       hangupDelayMs: 'Delay before hangup (ms)',
       hangupWaitMs: 'Hangup wait (ms)',
+      callLogEnabled: 'Enable call logging',
+      callLogEnabledHint: 'On by default; turn off to stop writing call records.',
+      inboundEnabled: 'Answer SIP incoming calls',
+      inboundEnabledHint: 'On by default; turn off to reject incoming calls with a busy/decline response.',
+      inboundGreeting: 'AI answer greeting',
+      inboundGreetingHint: 'Read aloud when AI answers, then capture and transcribe the reply (up to 300 characters).',
+      smsEnabled: 'Enable SIP messaging',
+      smsEnabledHint: 'On by default; send and receive SMS over SIP MESSAGE when your SIP server supports it.',
+      smsMaxChars: 'Maximum SMS characters',
+      smsTimeoutMs: 'SMS send timeout (ms)',
+      invalidInboundGreeting: 'The AI answer greeting can be at most 300 characters.',
+      callLogFile: 'Call record log file',
+      callLogFileHint: 'Optional absolute path. Leave empty for the default (logs/sip-notify-calls.jsonl under the DSH data directory, usually ~/.dsh/logs/sip-notify-calls.jsonl). Appends one JSON line per call with metadata only, no message text, transcripts, or audio.',
       speechSection: 'Speech recognition reply',
       recognizeSpeech: "Recognize the recipient's reply after playback",
       recognizeSpeechHint: 'Keep the call open after playback, capture the reply, and transcribe it with DSH speech recognition.',
@@ -243,6 +413,7 @@ window.__ModuleLoader__.load({
       invalidRtpRange: 'The RTP start port must be lower than the end port.',
       srtpNeedsTls: 'Set the transport to TLS before enabling SRTP.',
       tlsPair: 'Provide both the TLS client certificate and its private key.',
+      invalidCallLogFile: 'The call log file must be an absolute path, or empty to use the default.',
       recipientAliasRequired: 'Every recipient row needs an alias.',
       recipientNumberRequired: 'Every recipient row needs a number or extension.',
       duplicateRecipient: 'Recipient aliases must be unique.',
@@ -312,7 +483,7 @@ window.__ModuleLoader__.load({
     // 原样保存为字符串的字段，以及前后端一致的数值字段范围。
     const STRING_FIELDS = [
       'server', 'username', 'tlsCaFile', 'tlsServerName', 'tlsCertFile', 'tlsKeyFile',
-      'passwordRef', 'passwordFile', 'publicAddress',
+      'passwordRef', 'passwordFile', 'publicAddress', 'callLogFile', 'inboundGreeting',
     ];
     const NUMERIC_LIMITS = {
       localPort: [1, 65535],
@@ -328,6 +499,8 @@ window.__ModuleLoader__.load({
       rtpPortMin: [1024, 65535],
       rtpPortMax: [1024, 65535],
       maxTextChars: [1, 1000],
+      smsMaxChars: [1, 2000],
+      smsTimeoutMs: [1000, 60000],
       decisionMaxTurns: [1, 2],
       shortSpeechMaxChars: [40, 500],
       approvalPhoneDelayMs: [0, 120000],
@@ -337,6 +510,148 @@ window.__ModuleLoader__.load({
     // 把 null/undefined 归一化为空串，其余转成字符串，避免受控组件在空值上失去受控状态。
     function text(value) {
       return value === undefined || value === null ? '' : String(value);
+    }
+
+    // 全局来电响铃：用 Web Audio 合成双音（440+480 Hz）循环，避免依赖外部音频文件。
+    // 浏览器若因自动播放策略挂起 AudioContext，则在用户首次点击/按键时解锁。
+    function createRingtone() {
+      if (typeof window === 'undefined') {
+        return { start() {}, stop() {} };
+      }
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) {
+        return { start() {}, stop() {} };
+      }
+      let context = null;
+      let timer = null;
+      let started = false;
+      let stopped = false;
+      let unlock = null;
+      const nodes = new Set();
+
+      const unlockContext = () => {
+        if (!context || context.state !== 'suspended') {
+          return;
+        }
+        try {
+          const resumed = context.resume?.();
+          if (resumed && typeof resumed.catch === 'function') {
+            resumed.catch(() => {});
+          }
+        } catch {
+          // 无法解锁时保留视觉来电界面，等待下一次用户手势。
+        }
+      };
+
+      const burst = () => {
+        if (stopped || !context || context.state === 'closed') {
+          return;
+        }
+        unlockContext();
+        try {
+          const now = context.currentTime;
+          const gain = context.createGain();
+          gain.gain.setValueAtTime(0.0001, now);
+          gain.gain.linearRampToValueAtTime(0.05, now + 0.015);
+          gain.gain.setValueAtTime(0.05, now + 0.32);
+          gain.gain.linearRampToValueAtTime(0.0001, now + 0.36);
+          gain.connect(context.destination);
+          let ended = 0;
+          for (const frequency of [440, 480]) {
+            const oscillator = context.createOscillator();
+            oscillator.type = 'sine';
+            oscillator.frequency.setValueAtTime(frequency, now);
+            oscillator.connect(gain);
+            oscillator.start(now);
+            oscillator.stop(now + 0.38);
+            nodes.add(oscillator);
+            oscillator.onended = () => {
+              nodes.delete(oscillator);
+              ended += 1;
+              if (ended === 2) {
+                try {
+                  gain.disconnect();
+                } catch {
+                  // 音频上下文可能已关闭。
+                }
+              }
+            };
+          }
+        } catch {
+          // 响铃失败不影响来电弹窗。
+        }
+      };
+
+      const cycle = () => {
+        if (stopped) {
+          return;
+        }
+        burst();
+        timer = setTimeout(() => {
+          if (stopped) {
+            return;
+          }
+          burst();
+          timer = setTimeout(() => {
+            if (stopped) {
+              return;
+            }
+            timer = setTimeout(cycle, 1200);
+          }, 700);
+        }, 250);
+      };
+
+      return {
+        start() {
+          if (started || stopped) {
+            return;
+          }
+          started = true;
+          try {
+            context = new AudioCtx();
+            if (context.state === 'suspended') {
+              unlock = () => unlockContext();
+              window.addEventListener('pointerdown', unlock, true);
+              window.addEventListener('keydown', unlock, true);
+              unlockContext();
+            }
+            cycle();
+          } catch {
+            stopped = true;
+          }
+        },
+        stop() {
+          stopped = true;
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          if (unlock) {
+            window.removeEventListener('pointerdown', unlock, true);
+            window.removeEventListener('keydown', unlock, true);
+            unlock = null;
+          }
+          for (const node of nodes) {
+            try {
+              node.stop();
+            } catch {
+              // 振荡器可能已自然结束。
+            }
+          }
+          nodes.clear();
+          if (context) {
+            try {
+              const closed = context.close();
+              if (closed && typeof closed.catch === 'function') {
+                closed.catch(() => {});
+              }
+            } catch {
+              // 音频上下文可能已关闭。
+            }
+            context = null;
+          }
+        },
+      };
     }
 
     /**
@@ -398,6 +713,13 @@ window.__ModuleLoader__.load({
         speakDelayMs: text(config.speakDelayMs ?? 250),
         hangupDelayMs: text(config.hangupDelayMs ?? 250),
         hangupWaitMs: text(config.hangupWaitMs ?? 1500),
+        callLogEnabled: config.callLogEnabled !== false,
+        callLogFile: text(config.callLogFile),
+        inboundEnabled: config.inboundEnabled !== false,
+        inboundGreeting: text(config.inboundGreeting ?? '您好，这里是 DeepSeek 语音助理，请讲。'),
+        smsEnabled: config.smsEnabled !== false,
+        smsMaxChars: text(config.smsMaxChars ?? 1000),
+        smsTimeoutMs: text(config.smsTimeoutMs ?? 10000),
         recognizeSpeech: config.recognizeSpeech !== false,
         listenTimeoutMs: text(config.listenTimeoutMs ?? 10000),
         silenceTimeoutMs: text(config.silenceTimeoutMs ?? 1500),
@@ -494,6 +816,14 @@ window.__ModuleLoader__.load({
       if (Boolean(text(draft.tlsCertFile).trim()) !== Boolean(text(draft.tlsKeyFile).trim())) {
         return t('tlsPair');
       }
+      // 呼叫日志只接受绝对路径；留空由 Host 回退到默认路径，避免相对路径写到进程当前目录。
+      const callLogFile = text(draft.callLogFile).trim();
+      if (callLogFile && !/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(callLogFile)) {
+        return t('invalidCallLogFile');
+      }
+      if (Array.from(text(draft.inboundGreeting).trim()).length > 300) {
+        return t('invalidInboundGreeting');
+      }
       const aliases = new Set();
       // 完全空白的行在保存时会被丢弃；其余行必须同时有别名与号码，且别名唯一。
       for (const row of draft.recipients) {
@@ -585,6 +915,11 @@ window.__ModuleLoader__.load({
       set('defaultRecipient', text(draft.defaultRecipient).trim());
       set('passwordRef', text(draft.passwordRef).trim());
       set('passwordFile', text(draft.passwordFile).trim());
+      set('callLogEnabled', draft.callLogEnabled !== false);
+      set('callLogFile', text(draft.callLogFile).trim());
+      set('inboundEnabled', draft.inboundEnabled !== false);
+      set('inboundGreeting', text(draft.inboundGreeting).trim());
+      set('smsEnabled', draft.smsEnabled !== false);
       // 所有数值字段统一转成 number 提交；空值/非法值在本地校验阶段已被拦截。
       for (const key of Object.keys(NUMERIC_LIMITS)) {
         set(key, parsedNumber(draft[key], false));
@@ -1115,6 +1450,46 @@ window.__ModuleLoader__.load({
                 disabled,
                 onChange: (value) => update('passwordFile', value),
               })),
+            h(Check, {
+              id: 'sip-notify-callLogEnabled',
+              label: t('callLogEnabled'),
+              hint: t('callLogEnabledHint'),
+              checked: draft.callLogEnabled,
+              disabled,
+              onChange: (value) => update('callLogEnabled', value),
+            }),
+            h(Field, { id: 'sip-notify-callLogFile', label: t('callLogFile'), hint: t('callLogFileHint') },
+              h(TextInput, {
+                id: 'sip-notify-callLogFile',
+                value: draft.callLogFile,
+                disabled: disabled || !draft.callLogEnabled,
+                onChange: (value) => update('callLogFile', value),
+              })),
+            h(Check, {
+              id: 'sip-notify-inboundEnabled',
+              label: t('inboundEnabled'),
+              hint: t('inboundEnabledHint'),
+              checked: draft.inboundEnabled,
+              disabled,
+              onChange: (value) => update('inboundEnabled', value),
+            }),
+            h(Field, { id: 'sip-notify-inboundGreeting', label: t('inboundGreeting'), hint: t('inboundGreetingHint') },
+              h(TextInput, {
+                id: 'sip-notify-inboundGreeting',
+                value: draft.inboundGreeting,
+                disabled,
+                onChange: (value) => update('inboundGreeting', value),
+              })),
+            h(Check, {
+              id: 'sip-notify-smsEnabled',
+              label: t('smsEnabled'),
+              hint: t('smsEnabledHint'),
+              checked: draft.smsEnabled,
+              disabled,
+              onChange: (value) => update('smsEnabled', value),
+            }),
+            numberField('smsMaxChars', 'smsMaxChars'),
+            numberField('smsTimeoutMs', 'smsTimeoutMs'),
             numberField('localPort', 'localPort'),
             h(Field, { id: 'sip-notify-publicAddress', label: t('publicAddress') },
               h(TextInput, {
@@ -1164,8 +1539,10 @@ window.__ModuleLoader__.load({
         display: flex;
         flex-direction: column;
         gap: 14px;
+        box-sizing: border-box;
         width: 100%;
-        max-width: 980px;
+        max-width: none;
+        min-width: 0;
         color: var(--dsw-alias-label-primary);
         font-size: 13px;
         line-height: 1.5;
@@ -1329,6 +1706,813 @@ window.__ModuleLoader__.load({
         font-weight: 600;
         color: var(--dsw-alias-label-secondary);
       }
+      .sip-call-log {
+        max-width: 1080px;
+      }
+      .sip-call-log-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .sip-call-log-title {
+        margin: 0 0 4px;
+        font-size: 16px;
+        font-weight: 600;
+      }
+      .sip-call-log-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .sip-call-log-row {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 10px 12px;
+        border: 1px solid var(--dsw-alias-border-l1);
+        border-radius: 10px;
+        background: var(--dsw-alias-bg-layer-1);
+      }
+      .sip-call-log-row-head {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .sip-call-log-kind {
+        color: var(--dsw-alias-label-secondary);
+        font-size: 12px;
+      }
+      .sip-call-log-badge {
+        padding: 1px 8px;
+        border: 1px solid currentColor;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .sip-call-log-ok {
+        color: var(--dsw-alias-state-success-primary);
+      }
+      .sip-call-log-fail {
+        color: var(--dsw-alias-state-error-primary);
+      }
+      .sip-call-log-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 14px;
+        color: var(--dsw-alias-label-secondary);
+        font-size: 12px;
+      }
+      .sip-call-log-error {
+        margin: 0;
+        color: var(--dsw-alias-state-error-primary);
+        font-size: 12px;
+        word-break: break-word;
+      }
+      .sip-call-log-file {
+        margin-top: 2px;
+        word-break: break-all;
+      }
+      .sip-call-log .sip-empty {
+        margin: 0;
+      }
+
+      /* ── SIP 软电话：跟随 DSH 主题铺满主区域 ─────────────────── */
+      .sip-phone {
+        --sip-ink: var(--dsw-alias-bg-base);
+        --sip-surface: var(--dsw-alias-bg-layer-1);
+        --sip-surface-2: var(--dsw-alias-bg-layer-1);
+        --sip-line: var(--dsw-alias-border-l1);
+        --sip-line-strong: var(--dsw-alias-border-l2);
+        --sip-text: var(--dsw-alias-label-primary);
+        --sip-muted: var(--dsw-alias-label-secondary);
+        --sip-amber: var(--dsw-alias-brand-primary);
+        --sip-amber-soft: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
+        --sip-green: var(--dsw-alias-state-success-primary);
+        --sip-red: var(--dsw-alias-state-error-primary);
+        display: flex;
+        box-sizing: border-box;
+        flex: 1 1 auto;
+        flex-direction: column;
+        align-self: stretch;
+        gap: 18px;
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        min-height: 100%;
+        margin: 0;
+        padding: 24px 28px 32px;
+        border: 0;
+        border-radius: 0;
+        background: var(--sip-ink);
+        color: var(--sip-text);
+        box-shadow: none;
+        font-variant-numeric: tabular-nums;
+      }
+      .sip-phone * {
+        box-sizing: border-box;
+      }
+      .sip-phone > * {
+        min-width: 0;
+      }
+      .sip-phone .sip-phone-hero {
+        display: flex;
+        flex-wrap: wrap;
+        flex: 0 0 auto;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 0 0 18px;
+        border: 0;
+        border-bottom: 1px solid var(--sip-line);
+        border-radius: 0;
+        background: transparent;
+        box-shadow: none;
+      }
+      .sip-phone .sip-phone-eyebrow {
+        color: var(--sip-amber);
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0;
+        text-transform: none;
+      }
+      .sip-phone .sip-phone-title {
+        margin: 6px 0 4px;
+        color: var(--sip-text);
+        font-size: 24px;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+        line-height: 1.2;
+      }
+      .sip-phone .sip-section-desc {
+        color: var(--sip-muted);
+        font-size: 13px;
+      }
+      .sip-phone-hero-actions {
+        display: flex;
+        align-items: center;
+        flex: 0 1 auto;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 12px;
+        max-width: 100%;
+        min-width: 0;
+      }
+      .sip-phone-status-dot {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        color: var(--sip-green);
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .sip-phone-status-dot::before {
+        content: '';
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: currentColor;
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--sip-green) 18%, transparent);
+      }
+      .sip-phone-tabs {
+        display: flex;
+        flex: 0 0 auto;
+        position: sticky;
+        top: 0;
+        z-index: 3;
+        gap: 26px;
+        width: auto;
+        max-width: 100%;
+        overflow: auto;
+        padding: 0 2px;
+        border: 0;
+        border-bottom: 1px solid var(--sip-line);
+        border-radius: 0;
+        background: var(--sip-ink);
+      }
+      .sip-phone-tab {
+        position: relative;
+        padding: 8px 0 10px;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        color: var(--sip-muted);
+        cursor: pointer;
+        font-size: 13px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .sip-phone-tab:hover {
+        color: var(--sip-text);
+      }
+      .sip-phone-tab.active {
+        background: transparent;
+        color: var(--sip-amber);
+        box-shadow: none;
+      }
+      .sip-phone-tab.active::after {
+        content: '';
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: -1px;
+        height: 2px;
+        border-radius: 2px;
+        background: var(--sip-amber);
+      }
+      .sip-phone .sip-phone-secondary-btn {
+        border: 1px solid var(--sip-line-strong);
+        border-radius: 10px;
+        background: var(--sip-surface);
+        color: var(--sip-text);
+        cursor: pointer;
+        padding: 8px 12px;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .sip-phone .sip-phone-secondary-btn:hover:not(:disabled) {
+        border-color: var(--sip-amber);
+        color: var(--sip-amber);
+      }
+      .sip-phone .sip-phone-secondary-btn:disabled,
+      .sip-phone .sip-phone-call-btn:disabled,
+      .sip-phone .sip-phone-key:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .sip-phone .sip-phone-grid {
+        display: grid;
+        flex: 0 0 auto;
+        grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+        gap: 32px;
+        align-items: start;
+        width: 100%;
+      }
+      .sip-phone .sip-phone-card {
+        min-width: 0;
+        min-height: 0;
+        max-width: 100%;
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+      }
+      .sip-phone .sip-phone-card h4 {
+        margin: 0 0 12px;
+        color: var(--sip-muted);
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0;
+      }
+      .sip-phone .sip-phone-number {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        margin-bottom: 18px;
+      }
+      .sip-phone .sip-phone-number input {
+        flex: 1;
+        min-width: 0;
+        padding: 12px 14px;
+        border: 1px solid var(--sip-line-strong);
+        border-radius: 14px;
+        background: var(--sip-surface);
+        color: var(--sip-text);
+        font: inherit;
+        font-size: 24px;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+      }
+      .sip-phone .sip-phone-keypad {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 14px;
+        justify-items: center;
+        width: 100%;
+        max-width: 360px;
+        margin: 0 auto;
+      }
+      .sip-phone .sip-phone-key {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        width: 64px;
+        height: 64px;
+        min-height: 0;
+        margin: 0 auto;
+        padding: 0;
+        border: 1px solid var(--sip-line-strong);
+        border-radius: 50%;
+        background: var(--sip-surface);
+        color: var(--sip-text);
+        cursor: pointer;
+        transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+      }
+      .sip-phone .sip-phone-key strong {
+        font-size: 22px;
+        font-weight: 500;
+        line-height: 1;
+      }
+      .sip-phone .sip-phone-key span {
+        color: var(--sip-muted);
+        font-size: 9px;
+        letter-spacing: 0.14em;
+      }
+      .sip-phone .sip-phone-key:hover:not(:disabled) {
+        border-color: var(--sip-amber);
+        background: var(--sip-amber-soft);
+        color: var(--sip-amber);
+      }
+      .sip-phone .sip-phone-key:active:not(:disabled) {
+        transform: scale(0.96);
+      }
+      .sip-phone .sip-phone-dial-actions {
+        display: flex;
+        gap: 10px;
+        margin-top: 20px;
+      }
+      .sip-phone .sip-phone-call-btn {
+        flex: 1;
+        min-width: 0;
+        max-width: 100%;
+        padding: 12px 16px;
+        border: 0;
+        border-radius: 12px;
+        background: var(--sip-amber);
+        color: var(--sip-ink);
+        cursor: pointer;
+        font: inherit;
+        font-size: 14px;
+        font-weight: 700;
+        box-shadow: none;
+      }
+      .sip-phone .sip-phone-call-btn:hover:not(:disabled) {
+        opacity: 0.88;
+      }
+      .sip-phone .sip-phone-call-btn.danger {
+        background: var(--sip-red);
+        color: var(--sip-ink);
+      }
+      .sip-phone .sip-phone-segment {
+        display: flex;
+        gap: 3px;
+        margin-bottom: 12px;
+        padding: 3px;
+        border: 1px solid var(--sip-line);
+        border-radius: 12px;
+        background: var(--sip-surface);
+      }
+      .sip-phone .sip-phone-segment button {
+        flex: 1;
+        padding: 8px 10px;
+        border: 0;
+        border-radius: 9px;
+        background: transparent;
+        color: var(--sip-muted);
+        cursor: pointer;
+        font: inherit;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .sip-phone .sip-phone-segment button.active {
+        background: var(--sip-amber-soft);
+        color: var(--sip-amber);
+      }
+      .sip-phone .sip-phone-contacts {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 8px;
+        max-height: 110px;
+        overflow-y: auto;
+        padding-right: 2px;
+        overscroll-behavior: contain;
+      }
+      .sip-phone .sip-phone-chip {
+        padding: 5px 10px;
+        border: 1px solid var(--sip-line-strong);
+        border-radius: 999px;
+        background: transparent;
+        color: var(--sip-text);
+        cursor: pointer;
+        font: inherit;
+        font-size: 12px;
+      }
+      .sip-phone .sip-phone-chip:hover {
+        border-color: var(--sip-amber);
+        color: var(--sip-amber);
+      }
+      .sip-phone .sip-phone-textarea,
+      .sip-phone .sip-phone-input {
+        width: 100%;
+        border: 1px solid var(--sip-line-strong);
+        border-radius: 12px;
+        background: var(--sip-surface);
+        color: var(--sip-text);
+        font: inherit;
+        font-size: 13px;
+        padding: 10px 12px;
+      }
+      .sip-phone .sip-phone-textarea {
+        min-height: 74px;
+        resize: vertical;
+      }
+      .sip-phone .sip-phone-number input::placeholder,
+      .sip-phone .sip-phone-textarea::placeholder,
+      .sip-phone .sip-phone-input::placeholder {
+        color: var(--sip-muted);
+      }
+      .sip-phone .sip-phone-number input:focus-visible,
+      .sip-phone .sip-phone-textarea:focus-visible,
+      .sip-phone .sip-phone-input:focus-visible,
+      .sip-phone .sip-phone-key:focus-visible,
+      .sip-phone .sip-phone-tab:focus-visible,
+      .sip-phone .sip-phone-secondary-btn:focus-visible,
+      .sip-phone .sip-phone-call-btn:focus-visible,
+      .sip-phone .sip-phone-chip:focus-visible,
+      .sip-phone .sip-phone-segment button:focus-visible,
+      .sip-phone .sip-phone-thread:focus-visible {
+        outline: 2px solid var(--sip-amber);
+        outline-offset: 2px;
+      }
+      .sip-phone .sip-phone-ringing {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 16px;
+        padding: 16px 18px;
+        border: 1px solid color-mix(in srgb, var(--sip-amber) 42%, transparent);
+        border-radius: 14px;
+        background: var(--sip-amber-soft);
+        animation: sip-ring 1.6s ease-in-out infinite;
+      }
+      @keyframes sip-ring {
+        0%, 100% {
+          box-shadow: 0 0 0 0 color-mix(in srgb, var(--sip-amber) 22%, transparent);
+        }
+        50% {
+          box-shadow: 0 0 0 6px transparent;
+        }
+      }
+      .sip-phone .sip-phone-ringing h4 {
+        margin: 0 0 2px;
+        color: var(--sip-text);
+        font-size: 18px;
+      }
+      .sip-phone-ringing-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .sip-phone .sip-phone-active {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+        padding: 12px 16px;
+        border: 1px solid var(--sip-line);
+        border-left: 3px solid var(--sip-green);
+        border-radius: 12px;
+        background: var(--sip-surface);
+      }
+      .sip-phone-active-main {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .sip-phone-live-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--sip-green);
+        box-shadow: 0 0 0 4px color-mix(in srgb, var(--sip-green) 18%, transparent);
+      }
+      .sip-phone .sip-phone-call-list {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
+        gap: 8px;
+        max-height: 62vh;
+        overflow-y: auto;
+        padding-right: 2px;
+      }
+      .sip-phone .sip-phone-call-row {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 12px 14px;
+        border: 1px solid var(--sip-line);
+        border-radius: 12px;
+        background: var(--sip-surface);
+      }
+      .sip-phone .sip-phone-call-row:hover {
+        border-color: color-mix(in srgb, var(--sip-amber) 45%, var(--sip-line));
+      }
+      .sip-phone .sip-phone-call-head {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .sip-phone .sip-call-log-kind,
+      .sip-phone .sip-call-log-meta {
+        color: var(--sip-muted);
+        font-size: 12px;
+      }
+      .sip-phone .sip-call-log-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 14px;
+      }
+      .sip-phone .sip-call-log-badge {
+        padding: 1px 8px;
+        border: 1px solid currentColor;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .sip-phone .sip-call-log-badge.sip-call-log-ok {
+        color: var(--sip-green);
+      }
+      .sip-phone .sip-call-log-badge.sip-call-log-fail {
+        color: var(--sip-red);
+      }
+      .sip-phone .sip-call-log-error {
+        margin: 0;
+        color: var(--sip-red);
+        font-size: 12px;
+        word-break: break-word;
+      }
+      .sip-phone .sip-phone-msg-layout {
+        display: grid;
+        flex: 0 0 auto;
+        grid-template-columns: minmax(0, 0.36fr) minmax(0, 1fr);
+        gap: 32px;
+        align-items: start;
+        width: 100%;
+      }
+      .sip-phone .sip-phone-thread-list {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+        max-height: 60vh;
+        overflow: auto;
+        overscroll-behavior: contain;
+        padding-right: 2px;
+      }
+      .sip-phone .sip-phone-thread {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        padding: 10px;
+        border: 0;
+        border-left: 2px solid transparent;
+        border-radius: 4px 8px 8px 4px;
+        background: transparent;
+        color: var(--sip-text);
+        cursor: pointer;
+        text-align: left;
+      }
+      .sip-phone .sip-phone-thread:hover {
+        background: var(--sip-surface);
+      }
+      .sip-phone .sip-phone-thread.active {
+        border-left-color: var(--sip-amber);
+        background: var(--sip-surface);
+      }
+      .sip-phone-thread-top {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        min-width: 0;
+        font-size: 13px;
+        font-weight: 650;
+      }
+      .sip-phone-thread-top > span:first-child {
+        overflow: hidden;
+        min-width: 0;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .sip-phone-thread-top > span:last-child {
+        flex-shrink: 0;
+      }
+      .sip-phone-thread-snippet {
+        overflow: hidden;
+        color: var(--sip-muted);
+        font-size: 11px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .sip-phone .sip-phone-conversation {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        min-width: 0;
+        min-height: 300px;
+      }
+      .sip-phone .sip-phone-bubbles {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        min-width: 0;
+        max-height: 52vh;
+        overflow: auto;
+        overflow-x: hidden;
+        overscroll-behavior: contain;
+        padding: 4px 0;
+      }
+      .sip-phone .sip-phone-bubble {
+        max-width: 78%;
+        min-width: 0;
+        padding: 9px 13px;
+        border-radius: 16px;
+        font-size: 13px;
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+      }
+      .sip-phone .sip-phone-bubble.in {
+        align-self: flex-start;
+        border: 1px solid var(--sip-line);
+        border-bottom-left-radius: 4px;
+        background: var(--sip-surface);
+        color: var(--sip-text);
+      }
+      .sip-phone .sip-phone-bubble.out {
+        align-self: flex-end;
+        border: 1px solid color-mix(in srgb, var(--sip-amber) 35%, var(--sip-line));
+        border-bottom-right-radius: 4px;
+        background: var(--sip-amber-soft);
+        color: var(--sip-text);
+      }
+      .sip-phone .sip-phone-bubble-time {
+        display: block;
+        margin-top: 3px;
+        color: var(--sip-muted);
+        font-size: 10px;
+      }
+      .sip-phone .sip-phone-composer {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        min-width: 0;
+        padding-top: 10px;
+        border-top: 1px solid var(--sip-line);
+      }
+      .sip-phone .sip-phone-composer-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        gap: 8px;
+        min-width: 0;
+      }
+      .sip-phone .sip-phone-composer-row textarea {
+        flex: 1 1 180px;
+        min-width: 0;
+        min-height: 54px;
+      }
+      .sip-phone .sip-phone-composer-row .sip-phone-call-btn {
+        flex: 0 0 auto;
+        max-width: 100%;
+      }
+      .sip-phone .sip-message {
+        margin: 0;
+        padding: 10px 12px;
+        border: 1px solid var(--sip-line);
+        border-radius: 12px;
+        background: var(--sip-surface);
+        color: var(--sip-text);
+      }
+      .sip-phone .sip-message.sip-error {
+        border-color: color-mix(in srgb, var(--sip-red) 40%, transparent);
+        color: var(--sip-red);
+      }
+      .sip-phone .sip-hint,
+      .sip-phone .sip-empty {
+        color: var(--sip-muted);
+      }
+      .sip-phone .sip-call-log-text {
+        margin: 0;
+        color: var(--sip-text);
+        font-size: 12px;
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+      }
+      .sip-phone .sip-call-log-label {
+        color: var(--sip-muted);
+        font-weight: 600;
+      }
+      .sip-phone .sip-phone-toasts {
+        position: fixed;
+        right: 24px;
+        bottom: 24px;
+        z-index: 1000;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        width: min(420px, calc(100vw - 32px));
+        max-width: calc(100vw - 32px);
+        pointer-events: none;
+      }
+      .sip-phone .sip-phone-toast {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        pointer-events: auto;
+        padding: 12px 14px;
+        border: 1px solid var(--sip-line-strong);
+        border-left: 3px solid var(--sip-amber);
+        border-radius: 12px;
+        background: var(--dsw-alias-bg-layer-1);
+        color: var(--sip-text);
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+        font-size: 13px;
+        line-height: 1.45;
+        animation: sip-toast-in 0.18s ease-out;
+      }
+      .sip-phone .sip-phone-toast.error {
+        border-left-color: var(--sip-red);
+      }
+      .sip-phone .sip-phone-toast.success {
+        border-left-color: var(--sip-green);
+      }
+      .sip-phone .sip-phone-toast-text {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .sip-phone .sip-phone-toast-close {
+        flex-shrink: 0;
+        padding: 0 2px;
+        border: 0;
+        background: transparent;
+        color: var(--sip-muted);
+        cursor: pointer;
+        font-size: 16px;
+        line-height: 1;
+      }
+      .sip-phone .sip-phone-toast-close:hover {
+        color: var(--sip-text);
+      }
+      @keyframes sip-toast-in {
+        from {
+          opacity: 0;
+          transform: translateY(6px);
+        }
+        to {
+          opacity: 1;
+          transform: none;
+        }
+      }
+      @media (max-width: 760px) {
+        .sip-phone .sip-phone-grid,
+        .sip-phone .sip-phone-msg-layout {
+          grid-template-columns: 1fr;
+        }
+        .sip-phone .sip-phone-hero {
+          align-items: flex-start;
+          flex-direction: column;
+        }
+      }
+      @media (max-width: 480px) {
+        .sip-phone {
+          padding: 16px;
+        }
+        .sip-phone .sip-phone-key {
+          width: 58px;
+          height: 58px;
+        }
+        .sip-phone .sip-phone-toasts {
+          right: 12px;
+          bottom: 12px;
+          width: calc(100vw - 24px);
+          max-width: calc(100vw - 24px);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .sip-phone .sip-phone-ringing {
+          animation: none;
+        }
+        .sip-phone .sip-phone-toast {
+          animation: none;
+        }
+        .sip-phone .sip-phone-key {
+          transition: none;
+        }
+      }
       @media (max-width: 620px) {
         .sip-notify-config .sip-recipient-row {
           grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1340,16 +2524,1514 @@ window.__ModuleLoader__.load({
       }
     `;
 
-    // 客户端插件入口：注册双语文案与配置表单插槽。
+    // ── 左侧入口与拨打记录面板 ──────────────────────────────────
+    // 面板只通过 Host 的精确 Fetch 路由读取日志，不直接访问文件系统；
+    // 这样浏览器端无需 Node 权限，也复用 DSH 的 owner Peer 鉴权。
+    function callLogKindLabel(t, kind) {
+      const keys = {
+        notify: 'callLogKindNotify',
+        decision: 'callLogKindDecision',
+        completion: 'callLogKindCompletion',
+        approval: 'callLogKindApproval',
+        dial: 'callLogKindDial',
+        inbound: 'callLogKindInbound',
+      };
+      return t(keys[kind] || 'callLogKindUnknown');
+    }
+
+    function formatCallTime(value) {
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString();
+    }
+
+    function formatCallDuration(ms) {
+      const value = Number(ms);
+      if (!Number.isFinite(value) || value < 0) {
+        return '—';
+      }
+      return value < 1000 ? `${Math.round(value)} ms` : `${(value / 1000).toFixed(1)} s`;
+    }
+
+    /**
+     * 左侧导航的 SIP 通话入口图标；使用内联 SVG，不依赖 DSH 内部 primitives。
+     * @param {{ size?: number }} props 侧栏请求的图标边长。
+     * @returns {object} React 元素。
+     */
+    function SipCallPanelIcon({ size }) {
+      const edge = size || 16;
+      return h('svg', {
+        width: edge,
+        height: edge,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      },
+        h('path', { d: 'M6.6 3.5h3l1.5 4-2 1.5a12 12 0 0 0 6 6l1.5-2 4 1.5v3a2 2 0 0 1-2.2 2A17 17 0 0 1 4.5 5.7 2 2 0 0 1 6.6 3.5Z' }),
+        h('path', { d: 'M14.5 3.5a6 6 0 0 1 6 6' }),
+        h('path', { d: 'M14.5 7a2.5 2.5 0 0 1 2.5 2.5' }));
+    }
+
+    // ── 浏览器实时音频桥 ─────────────────────────────────────────
+    // 浏览器采集麦克风 → 降采样为 8 kHz s16le PCM → HTTP POST → Host 编码 PCMU
+    // 发到 RTP；Host 解码的 RTP PCM 经 HTTP 长轮询返回，浏览器用 Web Audio 播放。
+    // 只在用户点击“拨打/接听”后创建，通话结束或组件卸载时 stop() 释放麦克风。
+    function bytesToBase64(bytes) {
+      let binary = '';
+      const chunk = 0x8000;
+      for (let index = 0; index < bytes.length; index += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
+      }
+      return btoa(binary);
+    }
+
+    function base64ToInt16(base64) {
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      return new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2));
+    }
+
+    async function createSoftphoneAudio(callId, handlers = {}) {
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        throw new Error('浏览器不支持麦克风采集。');
+      }
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) {
+        throw new Error('浏览器不支持 Web Audio。');
+      }
+      const audioContext = new AudioCtx();
+      let stream = null;
+      let source = null;
+      let processor = null;
+      let sink = null;
+      let stopped = false;
+      let muted = false;
+      let failed = false;
+      let sending = false;
+      let receiveController = null;
+      const pendingSamples = [];
+      const sendQueue = [];
+      const playbackQueue = [];
+      const ratio = audioContext.sampleRate / 8000;
+      let scheduledUntil = 0;
+      let playbackStarted = false;
+      let prebufferTimer = null;
+      const sendUrl = new URL('api/sip-notify/audio/send', document.baseURI).href;
+      const receiveUrl = new URL(
+        `api/sip-notify/audio/recv?callId=${encodeURIComponent(callId)}`,
+        document.baseURI,
+      ).href;
+
+      const cleanup = () => {
+        if (stopped) {
+          return;
+        }
+        stopped = true;
+        if (prebufferTimer) {
+          clearTimeout(prebufferTimer);
+          prebufferTimer = null;
+        }
+        try {
+          receiveController?.abort();
+        } catch {
+          // 取流请求可能已经结束。
+        }
+        try {
+          if (processor) {
+            processor.onaudioprocess = null;
+          }
+          source?.disconnect();
+          processor?.disconnect();
+          sink?.disconnect();
+        } catch {
+          // 节点可能已随音频上下文关闭。
+        }
+        try {
+          stream?.getTracks().forEach((track) => track.stop());
+        } catch {
+          // 忽略释放麦克风时的异常。
+        }
+        try {
+          void audioContext.close();
+        } catch {
+          // 忽略关闭音频上下文时的异常。
+        }
+      };
+
+      const schedulePlayback = () => {
+        if (stopped || playbackQueue.length === 0) {
+          return;
+        }
+        const now = audioContext.currentTime;
+        if (scheduledUntil < now) {
+          // 欠载后先留 40 ms 重新建立缓冲，避免紧贴当前时间播放造成爆音/毛刺。
+          scheduledUntil = now + 0.04;
+        }
+        while (playbackQueue.length > 0) {
+          const float = playbackQueue.shift();
+          const buffer = audioContext.createBuffer(1, float.length, 8000);
+          buffer.copyToChannel(float, 0);
+          const player = audioContext.createBufferSource();
+          player.buffer = buffer;
+          player.connect(audioContext.destination);
+          player.start(scheduledUntil);
+          scheduledUntil += buffer.duration;
+        }
+      };
+
+      const enqueuePlayback = (base64) => {
+        const samples = base64ToInt16(base64);
+        if (samples.length === 0) {
+          return;
+        }
+        const float = new Float32Array(samples.length);
+        for (let index = 0; index < samples.length; index += 1) {
+          float[index] = samples[index] / 32768;
+        }
+        playbackQueue.push(float);
+        if (playbackStarted) {
+          schedulePlayback();
+          return;
+        }
+        // 先攒约 80 ms 再开播，吸收 HTTP 长轮询与主线程调度的抖动。
+        if (playbackQueue.length >= 4) {
+          playbackStarted = true;
+          schedulePlayback();
+        } else if (!prebufferTimer) {
+          prebufferTimer = setTimeout(() => {
+            prebufferTimer = null;
+            if (!stopped && !playbackStarted && playbackQueue.length > 0) {
+              playbackStarted = true;
+              schedulePlayback();
+            }
+          }, 80);
+        }
+      };
+
+      const flushSend = async () => {
+        if (sending || stopped || failed) {
+          return;
+        }
+        sending = true;
+        try {
+          while (!stopped && !failed && sendQueue.length > 0) {
+            const pcm = sendQueue.shift();
+            let response;
+            try {
+              response = await fetch(sendUrl, {
+                method: 'POST',
+                credentials: 'same-origin',
+                cache: 'no-store',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ callId, pcm }),
+              });
+            } catch (error) {
+              throw new Error(`音频上传失败：${String(error?.message || error)}`);
+            }
+            if (!response.ok) {
+              let message = `HTTP ${response.status}`;
+              try {
+                const body = await response.json();
+                if (body?.error) {
+                  message = String(body.error);
+                }
+              } catch {
+                // 非 JSON 错误响应保留 HTTP 状态码。
+              }
+              throw new Error(message);
+            }
+          }
+        } catch (error) {
+          failed = true;
+          const message = String(error?.message || error);
+          // 对方强制挂断后浏览器可能还会发出最后一帧，按正常结束处理，不弹错误。
+          if (!/通话不存在或已结束/.test(message)) {
+            handlers.onError?.(error);
+          }
+        } finally {
+          sending = false;
+          if (!stopped && !failed && sendQueue.length > 0) {
+            void flushSend();
+          }
+        }
+      };
+
+      const receiveLoop = async () => {
+        while (!stopped) {
+          const controller = new AbortController();
+          receiveController = controller;
+          try {
+            const response = await fetch(receiveUrl, {
+              method: 'GET',
+              credentials: 'same-origin',
+              cache: 'no-store',
+              signal: controller.signal,
+            });
+            if (!response.ok) {
+              let message = `HTTP ${response.status}`;
+              try {
+                const body = await response.json();
+                if (body?.error) {
+                  message = String(body.error);
+                }
+              } catch {
+                // 非 JSON 错误响应保留 HTTP 状态码。
+              }
+              throw new Error(message);
+            }
+            const message = await response.json();
+            if (stopped) {
+              return;
+            }
+            if (message?.ended) {
+              // 对端已挂断：立即释放麦克风和播放资源，等待状态轮询清理通话条。
+              cleanup();
+              return;
+            }
+            const chunks = Array.isArray(message?.chunks)
+              ? message.chunks
+              : (typeof message?.pcm === 'string' && message.pcm ? [message.pcm] : []);
+            for (const chunk of chunks) {
+              if (typeof chunk === 'string' && chunk) {
+                enqueuePlayback(chunk);
+              }
+            }
+          } catch (error) {
+            if (stopped || error?.name === 'AbortError') {
+              return;
+            }
+            if (/通话不存在或已结束/.test(String(error?.message || error))) {
+              cleanup();
+              return;
+            }
+            handlers.onError?.(error);
+            return;
+          }
+        }
+      };
+
+      try {
+        await audioContext.resume?.();
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+        source = audioContext.createMediaStreamSource(stream);
+        processor = audioContext.createScriptProcessor(1024, 1, 1);
+        sink = audioContext.createGain();
+        sink.gain.value = 0;
+        source.connect(processor);
+        processor.connect(sink);
+        sink.connect(audioContext.destination);
+        let accumulator = 0;
+        let count = 0;
+        processor.onaudioprocess = (event) => {
+          if (stopped || muted) {
+            return;
+          }
+          const input = event.inputBuffer.getChannelData(0);
+          for (let index = 0; index < input.length; index += 1) {
+            accumulator += input[index];
+            count += 1;
+            if (count >= ratio) {
+              const sample = accumulator / count;
+              accumulator = 0;
+              count = 0;
+              const clamped = Math.max(-1, Math.min(1, sample));
+              pendingSamples.push(clamped < 0 ? clamped * 32768 : clamped * 32767);
+            }
+          }
+          // 每 160 样本（20 ms）发送一帧，保持与 RTP 20 ms 节拍一致，避免成对突发帧。
+          while (pendingSamples.length >= 160) {
+            const chunk = pendingSamples.splice(0, 160);
+            const pcm = new Int16Array(chunk);
+            sendQueue.push(bytesToBase64(new Uint8Array(pcm.buffer)));
+            if (sendQueue.length > 150) {
+              sendQueue.shift();
+            }
+          }
+          if (sendQueue.length > 0) {
+            void flushSend();
+          }
+        };
+        void receiveLoop();
+        return {
+          callId,
+          stop: cleanup,
+          setMuted: (value) => {
+            muted = value === true;
+          },
+        };
+      } catch (error) {
+        cleanup();
+        throw error;
+      }
+    }
+
+    const PHONE_KEYS = [
+      ['1', ''], ['2', 'ABC'], ['3', 'DEF'],
+      ['4', 'GHI'], ['5', 'JKL'], ['6', 'MNO'],
+      ['7', 'PQRS'], ['8', 'TUV'], ['9', 'WXYZ'],
+      ['*', ''], ['0', '+'], ['#', ''],
+    ];
+
+    // 标准 DTMF 双音频率（低音组 + 高音组）。点击拨号键时用 Web Audio
+    // 直接合成约 160 ms 的短音，作为本机按键反馈；不依赖麦克风权限，也不写入日志。
+    const DIAL_TONE_FREQUENCIES = {
+      '1': [697, 1209],
+      '2': [697, 1336],
+      '3': [697, 1477],
+      '4': [770, 1209],
+      '5': [770, 1336],
+      '6': [770, 1477],
+      '7': [852, 1209],
+      '8': [852, 1336],
+      '9': [852, 1477],
+      '*': [941, 1209],
+      '0': [941, 1336],
+      '#': [941, 1477],
+    };
+    let dialToneContext = null;
+
+    function playDialTone(key) {
+      const frequencies = DIAL_TONE_FREQUENCIES[key];
+      if (!frequencies || typeof window === 'undefined') {
+        return;
+      }
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) {
+        return;
+      }
+      try {
+        if (!dialToneContext || dialToneContext.state === 'closed') {
+          dialToneContext = new AudioCtx();
+        }
+        const context = dialToneContext;
+        if (context.state === 'suspended') {
+          const resumed = context.resume?.();
+          if (resumed && typeof resumed.catch === 'function') {
+            resumed.catch(() => {});
+          }
+        }
+        const now = context.currentTime;
+        const gain = context.createGain();
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(0.08, now + 0.008);
+        gain.gain.setValueAtTime(0.08, now + 0.11);
+        gain.gain.linearRampToValueAtTime(0.0001, now + 0.16);
+        gain.connect(context.destination);
+        let ended = 0;
+        for (const frequency of frequencies) {
+          const oscillator = context.createOscillator();
+          oscillator.type = 'sine';
+          oscillator.frequency.setValueAtTime(frequency, now);
+          oscillator.connect(gain);
+          oscillator.start(now);
+          oscillator.stop(now + 0.17);
+          oscillator.onended = () => {
+            ended += 1;
+            if (ended === frequencies.length) {
+              try {
+                gain.disconnect();
+              } catch {
+                // 音频上下文可能已关闭。
+              }
+            }
+          };
+        }
+      } catch {
+        // 浏览器不支持或拒绝创建 AudioContext 时静默跳过，不影响拨号。
+      }
+    }
+
+    /**
+     * 左侧入口打开的 SIP 软电话面板：拨号盘、来电接听、实时/AI 通话、
+     * 通话记录与 SIP MESSAGE 短信。状态每秒从 Host 轮询，实时音频走 HTTP 上行/长轮询。
+     * @param {{ t?: (key: string) => string }} props 插槽注入的翻译函数。
+     * @returns {object} React 元素。
+     */
+    function CallLogPanel(props) {
+      const t = typeof props.t === 'function'
+        ? props.t
+        : (key) => zh[key] || key;
+      const [data, setData] = useState(null);
+      const [error, setError] = useState('');
+      const [toasts, setToasts] = useState([]);
+      const [tab, setTab] = useState('dial');
+      const [dialNumber, setDialNumber] = useState('');
+      const [dialMode, setDialMode] = useState('softphone');
+      const [dialMessage, setDialMessage] = useState('');
+      const [smsTo, setSmsTo] = useState('');
+      const [smsText, setSmsText] = useState('');
+      const [busyAction, setBusyAction] = useState('');
+      const [muted, setMuted] = useState(false);
+      const audioRef = useRef(null);
+      const requestSeq = useRef(0);
+      const toastSeq = useRef(0);
+      const toastTimers = useRef(new Set());
+      const lastLoadErrorRef = useRef('');
+
+      const stopAudio = () => {
+        if (audioRef.current) {
+          try {
+            audioRef.current.stop();
+          } catch {
+            // 已经关闭的音频会话忽略。
+          }
+          audioRef.current = null;
+        }
+        setMuted(false);
+      };
+
+      const dismissToast = (id) => {
+        setToasts((list) => list.filter((item) => item.id !== id));
+      };
+
+      const pushToast = (text, kind = 'info') => {
+        const id = toastSeq.current + 1;
+        toastSeq.current = id;
+        setToasts((list) => [...list.slice(-3), { id, text: String(text), kind }]);
+        const timer = setTimeout(() => {
+          toastTimers.current.delete(timer);
+          setToasts((list) => list.filter((item) => item.id !== id));
+        }, kind === 'error' ? 7000 : 5000);
+        toastTimers.current.add(timer);
+      };
+
+      const load = async () => {
+        const seq = requestSeq.current + 1;
+        requestSeq.current = seq;
+        try {
+          if (typeof fetch !== 'function' || typeof document === 'undefined') {
+            throw new Error(t('phoneUnavailable'));
+          }
+          const response = await fetch(new URL('api/sip-notify/state', document.baseURI).href, {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+          });
+          if (!response.ok) {
+            let message = `HTTP ${response.status}`;
+            try {
+              const body = await response.json();
+              if (body?.error) {
+                message = String(body.error);
+              }
+            } catch {
+              // 非 JSON 错误响应保留 HTTP 状态码。
+            }
+            throw new Error(message);
+          }
+          const next = await response.json();
+          if (seq !== requestSeq.current) {
+            return;
+          }
+          if (!next || typeof next !== 'object' || !Array.isArray(next.live)) {
+            throw new Error(t('callLogInvalid'));
+          }
+          setData(next);
+          setError('');
+          lastLoadErrorRef.current = '';
+        } catch (err) {
+          if (seq !== requestSeq.current) {
+            return;
+          }
+          const message = String(err?.message || err);
+          setError(message);
+          if (message !== lastLoadErrorRef.current) {
+            lastLoadErrorRef.current = message;
+            pushToast(`${t('callLogError')}${message}`, 'error');
+          }
+        }
+      };
+
+      const postAction = async (body) => {
+        setBusyAction(body.action);
+        try {
+          const response = await fetch(new URL('api/sip-notify/action', document.baseURI).href, {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          let payload = null;
+          try {
+            payload = await response.json();
+          } catch {
+            // 非 JSON 响应使用 HTTP 状态码。
+          }
+          if (!response.ok || payload?.ok === false) {
+            throw new Error(payload?.error || `HTTP ${response.status}`);
+          }
+          await load();
+          return payload;
+        } catch (err) {
+          pushToast(`${t('phoneActionError')}${String(err?.message || err)}`, 'error');
+          throw err;
+        } finally {
+          setBusyAction('');
+        }
+      };
+
+      const startAudio = async (callId) => {
+        stopAudio();
+        try {
+          const session = await createSoftphoneAudio(callId, {
+            onError: (err) => pushToast(`${t('phoneAudioError')}${String(err?.message || err)}`, 'error'),
+          });
+          audioRef.current = session;
+          setMuted(false);
+        } catch (err) {
+          pushToast(`${t('phoneMicError')}${String(err?.message || err)}`, 'error');
+        }
+      };
+
+      useEffect(() => {
+        void load();
+        const timer = setInterval(() => {
+          void load();
+        }, 1000);
+        return () => {
+          clearInterval(timer);
+          requestSeq.current += 1;
+          for (const toastTimer of toastTimers.current) {
+            clearTimeout(toastTimer);
+          }
+          toastTimers.current.clear();
+          stopAudio();
+        };
+      }, []);
+
+      const liveCalls = Array.isArray(data?.live) ? data.live : [];
+      const activeCall = liveCalls.find((call) => call.state === 'active' || call.state === 'answering') || null;
+      const incoming = Array.isArray(data?.incoming) ? data.incoming[0] : null;
+
+      useEffect(() => {
+        if (audioRef.current && (!activeCall || activeCall.callId !== audioRef.current.callId)) {
+          stopAudio();
+        }
+      }, [activeCall?.callId]);
+
+      const contacts = Array.isArray(data?.contacts) ? data.contacts : [];
+      const contactByAlias = new Map(contacts.map((contact) => [contact.alias, contact.number]));
+      const peerAlias = (peer) => contacts.find((contact) => contact.number === peer)?.alias || '';
+      const displayPeer = (peer) => (peerAlias(peer) ? `${peerAlias(peer)} · ${peer}` : peer || '—');
+
+      const messages = Array.isArray(data?.messages) ? data.messages : [];
+      const threadMap = new Map();
+      for (const message of messages) {
+        if (!message?.peer) {
+          continue;
+        }
+        if (!threadMap.has(message.peer)) {
+          threadMap.set(message.peer, []);
+        }
+        threadMap.get(message.peer).push(message);
+      }
+      const threads = [...threadMap.entries()].map(([peer, items]) => {
+        const sorted = items.slice().sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')));
+        return { peer, items: sorted, last: sorted[sorted.length - 1] };
+      }).sort((a, b) => String(b.last?.timestamp || '').localeCompare(String(a.last?.timestamp || '')));
+      const activeThread = threads.find((thread) => thread.peer === smsTo.trim()) || null;
+
+      const handleDial = async () => {
+        if (busyAction || activeCall) {
+          return;
+        }
+        const number = dialNumber.trim();
+        if (!number) {
+          pushToast(t('phoneDialInvalid'), 'error');
+          return;
+        }
+        if (dialMode === 'ai' && !dialMessage.trim()) {
+          pushToast(t('phoneAiMessageRequired'), 'error');
+          return;
+        }
+        try {
+          const result = await postAction({
+            action: 'dial',
+            number,
+            mode: dialMode,
+            message: dialMode === 'ai' ? dialMessage : undefined,
+          });
+          if (dialMode === 'ai') {
+            setDialMessage('');
+            pushToast(result?.transcript ? `${t('phoneReply')}：${result.transcript}` : t('phoneAiDone'), 'success');
+          } else if (result?.call?.callId) {
+            await startAudio(result.call.callId);
+          }
+        } catch {
+          // postAction 已显示错误提示。
+        }
+      };
+
+      const handleAnswer = async (call, mode) => {
+        try {
+          const result = await postAction({ action: 'answer', callId: call.callId, mode });
+          if (mode === 'softphone' && result?.call?.callId) {
+            await startAudio(result.call.callId);
+          }
+        } catch {
+          // postAction 已显示错误提示。
+        }
+      };
+
+      const handleDecline = async (call) => {
+        try {
+          await postAction({ action: 'decline', callId: call.callId });
+        } catch {
+          // postAction 已显示错误提示。
+        }
+      };
+
+      const handleHangup = async (call) => {
+        try {
+          await postAction({ action: 'hangup', callId: call.callId });
+          // 只有 Host 确认挂断后才停止本地音频；失败时保留通话条与声音，
+          // 让用户能看到错误并重试，而不是出现“界面没了但线路还在”的假挂断。
+          stopAudio();
+        } catch {
+          // postAction 已显示错误提示。
+        }
+      };
+
+      const handleSendSms = async () => {
+        const to = smsTo.trim();
+        const text = smsText.trim();
+        if (!to || !text) {
+          pushToast(t('phoneSmsRequired'), 'error');
+          return;
+        }
+        try {
+          await postAction({ action: 'sms', to, text });
+          setSmsText('');
+        } catch {
+          // postAction 已显示错误提示。
+        }
+      };
+
+      const renderDial = () => h('div', { className: 'sip-phone-grid' },
+        h('section', { className: 'sip-phone-card' },
+          h('h4', null, t('phoneDialTab')),
+          h('div', { className: 'sip-phone-number' },
+            h('input', {
+              value: dialNumber,
+              placeholder: t('phoneDialPlaceholder'),
+              'aria-label': t('phoneDialPlaceholder'),
+              disabled: Boolean(busyAction) || Boolean(activeCall),
+              onChange: (event) => setDialNumber(event.target.value.replace(/[^0-9A-Za-z_.+*#-]/g, '').slice(0, 64)),
+            }),
+            h('button', {
+              type: 'button',
+              className: 'sip-phone-secondary-btn',
+              disabled: Boolean(busyAction) || !dialNumber,
+              onClick: () => setDialNumber((value) => value.slice(0, -1)),
+            }, '⌫')),
+          h('div', { className: 'sip-phone-keypad' },
+            PHONE_KEYS.map(([key, letters]) => h('button', {
+              key,
+              type: 'button',
+              className: 'sip-phone-key',
+              disabled: Boolean(busyAction) || Boolean(activeCall),
+              onClick: () => {
+                playDialTone(key);
+                setDialNumber((value) => (value.length < 64 ? value + key : value));
+              },
+            },
+              h('strong', null, key),
+              letters ? h('span', null, letters) : null))),
+          h('div', { className: 'sip-phone-dial-actions' },
+            h('button', {
+              type: 'button',
+              className: 'sip-phone-call-btn',
+              disabled: Boolean(busyAction) || Boolean(activeCall),
+              onClick: () => { void handleDial(); },
+            }, busyAction === 'dial' ? t('phoneCalling') : t('phoneCall')))),
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
+          h('section', { className: 'sip-phone-card' },
+            h('h4', null, `${t('phoneSoftMode')} / ${t('phoneAiMode')}`),
+            h('div', { className: 'sip-phone-segment' },
+              h('button', {
+                type: 'button',
+                className: dialMode === 'softphone' ? 'active' : '',
+                onClick: () => setDialMode('softphone'),
+              }, t('phoneSoftMode')),
+              h('button', {
+                type: 'button',
+                className: dialMode === 'ai' ? 'active' : '',
+                onClick: () => setDialMode('ai'),
+              }, t('phoneAiMode'))),
+            h('p', { className: 'sip-hint', style: { margin: '0 0 10px' } },
+              dialMode === 'ai' ? t('phoneAiHint') : t('phoneSoftHint')),
+            dialMode === 'ai'
+              ? h('textarea', {
+                className: 'sip-phone-textarea',
+                value: dialMessage,
+                placeholder: t('phoneAiMessagePlaceholder'),
+                disabled: Boolean(busyAction),
+                onChange: (event) => setDialMessage(event.target.value),
+              })
+              : null),
+          h('section', { className: 'sip-phone-card' },
+            h('h4', null, t('phoneContacts')),
+            contacts.length > 0
+              ? h('div', { className: 'sip-phone-contacts' },
+                contacts.map((contact) => h('button', {
+                  key: contact.alias,
+                  type: 'button',
+                  className: 'sip-phone-chip',
+                  title: contact.number,
+                  onClick: () => setDialNumber(contact.number),
+                }, `${contact.alias} · ${contact.number}`)))
+              : h('p', { className: 'sip-hint' }, t('phoneNoContacts')))));
+
+      const renderIncoming = (call) => h('div', { className: 'sip-phone-ringing', role: 'alert' },
+        h('div', null,
+          h('div', { className: 'sip-phone-eyebrow' }, t('phoneIncoming')),
+          h('h4', null, call.peerAlias || call.peer),
+          h('p', { className: 'sip-hint', style: { margin: 0 } }, `${t('phoneIncomingFrom')} ${call.peer}`)),
+        h('div', { className: 'sip-phone-ringing-actions' },
+          h('button', {
+            type: 'button',
+            className: 'sip-phone-call-btn',
+            style: { flex: '0 0 auto' },
+            disabled: Boolean(busyAction),
+            onClick: () => { void handleAnswer(call, 'softphone'); },
+          }, t('phoneAnswer')),
+          h('button', {
+            type: 'button',
+            className: 'sip-phone-secondary-btn',
+            disabled: Boolean(busyAction),
+            onClick: () => { void handleAnswer(call, 'ai'); },
+          }, t('phoneAiAnswer')),
+          h('button', {
+            type: 'button',
+            className: 'sip-phone-secondary-btn',
+            disabled: Boolean(busyAction),
+            onClick: () => { void handleDecline(call); },
+          }, t('phoneDecline'))));
+
+      const renderActive = (call) => h('div', { className: 'sip-phone-active' },
+        h('div', { className: 'sip-phone-active-main' },
+          h('span', { className: 'sip-phone-live-dot' }),
+          h('div', null,
+            h('strong', null, call.peerAlias || call.peer),
+            h('div', { className: 'sip-hint', style: { margin: 0 } },
+              call.ai
+                ? t('phoneAiActive')
+                : `${t('phoneActive')}${call.direction === 'inbound' ? ` · ${t('callLogKindInbound')}` : ''}`))),
+        h('div', { className: 'sip-phone-ringing-actions' },
+          !call.ai
+            ? h('button', {
+              type: 'button',
+              className: 'sip-phone-secondary-btn',
+              onClick: () => {
+                setMuted((value) => {
+                  const next = !value;
+                  audioRef.current?.setMuted?.(next);
+                  return next;
+                });
+              },
+            }, muted ? t('phoneUnmute') : t('phoneMuted'))
+            : null,
+          h('button', {
+            type: 'button',
+            className: 'sip-phone-call-btn danger',
+            style: { flex: '0 0 auto' },
+            disabled: Boolean(busyAction),
+            onClick: () => { void handleHangup(call); },
+          }, t('phoneHangup'))));
+
+      const renderCalls = () => {
+        const calls = Array.isArray(data?.calls) ? data.calls : [];
+        if (calls.length === 0) {
+          return h('p', { className: 'sip-message sip-empty' }, t('callLogEmpty'));
+        }
+        return h('div', { className: 'sip-phone-call-list' },
+          calls.map((record, index) => {
+            const ok = record.outcome === 'completed';
+            const alias = record.recipient || '—';
+            const number = contactByAlias.get(alias);
+            return h('article', {
+              key: record.callId || `${record.endedAt || record.startedAt || 'record'}-${index}`,
+              className: 'sip-phone-call-row',
+            },
+              h('div', { className: 'sip-phone-call-head' },
+                h('span', {
+                  className: `sip-call-log-badge ${ok ? 'sip-call-log-ok' : 'sip-call-log-fail'}`,
+                }, ok ? t('callLogCompleted') : t('callLogFailed')),
+                h('strong', null, alias),
+                h('span', { className: 'sip-call-log-kind' }, callLogKindLabel(t, record.kind)),
+                number
+                  ? h('button', {
+                    type: 'button',
+                    className: 'sip-phone-secondary-btn',
+                    style: { marginLeft: 'auto' },
+                    onClick: () => {
+                      setDialNumber(number);
+                      setTab('dial');
+                    },
+                  }, t('phoneCall'))
+                  : null),
+              h('div', { className: 'sip-call-log-meta' },
+                h('span', null, formatCallTime(record.endedAt || record.startedAt)),
+                h('span', null, formatCallDuration(record.durationMs)),
+                record.audioCodec ? h('span', null, record.audioCodec) : null,
+                Number(record.rounds) > 0
+                  ? h('span', null, `${t('callLogRounds')} ${record.rounds}`)
+                  : null),
+              record.error
+                ? h('p', { className: 'sip-call-log-error' }, record.error)
+                : null,
+              record.broadcastText
+                ? h('p', { className: 'sip-call-log-text' },
+                  h('span', { className: 'sip-call-log-label' }, `${t('phoneBroadcast')}：`),
+                  record.broadcastText)
+                : null,
+              record.transcript
+                ? h('p', { className: 'sip-call-log-text' },
+                  h('span', { className: 'sip-call-log-label' }, `${t('phoneReply')}：`),
+                  record.transcript)
+                : null);
+          }));
+      };
+
+      const renderMessages = () => h('div', { className: 'sip-phone-msg-layout' },
+        h('section', { className: 'sip-phone-card' },
+          h('h4', null, t('phoneMessagesTab')),
+          h('button', {
+            type: 'button',
+            className: 'sip-phone-secondary-btn',
+            style: { marginBottom: '10px', width: '100%' },
+            onClick: () => {
+              setSmsTo('');
+              setSmsText('');
+            },
+          }, `+ ${t('phoneSmsNew')}`),
+          threads.length > 0
+            ? h('div', { className: 'sip-phone-thread-list' },
+              threads.map((thread) => h('button', {
+                key: thread.peer,
+                type: 'button',
+                className: `sip-phone-thread${thread.peer === smsTo.trim() ? ' active' : ''}`,
+                onClick: () => setSmsTo(thread.peer),
+              },
+                h('span', { className: 'sip-phone-thread-top' },
+                  h('span', null, peerAlias(thread.peer) || thread.peer),
+                  h('span', { className: 'sip-hint', style: { margin: 0, fontWeight: 400 } },
+                    formatCallTime(thread.last?.timestamp))),
+                h('span', { className: 'sip-phone-thread-snippet' }, thread.last?.text || ''))))
+            : h('p', { className: 'sip-hint' }, t('phoneSmsEmpty'))),
+        h('section', { className: 'sip-phone-card sip-phone-conversation' },
+          h('h4', null, smsTo.trim() ? displayPeer(smsTo.trim()) : t('phoneSmsNew')),
+          h('input', {
+            className: 'sip-phone-input',
+            value: smsTo,
+            placeholder: t('phoneSmsToPlaceholder'),
+            'aria-label': t('phoneSmsToPlaceholder'),
+            onChange: (event) => setSmsTo(event.target.value.replace(/[^0-9A-Za-z_.+*-]/g, '').slice(0, 64)),
+          }),
+          contacts.length > 0
+            ? h('div', { className: 'sip-phone-contacts' },
+              contacts.map((contact) => h('button', {
+                key: contact.alias,
+                type: 'button',
+                className: 'sip-phone-chip',
+                onClick: () => setSmsTo(contact.number),
+              }, contact.alias)))
+            : null,
+          activeThread
+            ? h('div', { className: 'sip-phone-bubbles' },
+              activeThread.items.map((message) => h('div', {
+                key: message.id || `${message.timestamp}-${message.direction}`,
+                className: `sip-phone-bubble ${message.direction === 'out' ? 'out' : 'in'}`,
+              },
+                message.text,
+                h('span', { className: 'sip-phone-bubble-time' }, formatCallTime(message.timestamp)))))
+            : h('p', { className: 'sip-hint' }, smsTo.trim() ? t('phoneSmsThreadEmpty') : t('phoneSmsSelect')),
+          h('div', { className: 'sip-phone-composer' },
+            h('div', { className: 'sip-phone-composer-row' },
+              h('textarea', {
+                className: 'sip-phone-textarea',
+                value: smsText,
+                placeholder: t('phoneSmsPlaceholder'),
+                disabled: Boolean(busyAction),
+                onChange: (event) => setSmsText(event.target.value),
+              }),
+              h('button', {
+                type: 'button',
+                className: 'sip-phone-call-btn',
+                style: { flex: '0 0 auto', padding: '12px 18px' },
+                disabled: Boolean(busyAction),
+                onClick: () => { void handleSendSms(); },
+              }, busyAction === 'sms' ? t('phoneSmsSending') : t('phoneSmsSend'))))));
+
+      const tabButton = (id, label) => h('button', {
+        key: id,
+        type: 'button',
+        className: `sip-phone-tab${tab === id ? ' active' : ''}`,
+        onClick: () => setTab(id),
+      }, label);
+
+      return h('div', { className: 'sip-notify-config sip-phone' },
+        h('style', null, STYLE),
+        h('div', { className: 'sip-phone-hero' },
+          h('div', null,
+            h('div', { className: 'sip-phone-eyebrow' }, t('panel')),
+            h('h3', { className: 'sip-phone-title' }, t('phoneTitle')),
+            h('p', { className: 'sip-section-desc', style: { margin: 0 } }, t('phoneSubtitle'))),
+          h('div', { className: 'sip-phone-hero-actions' },
+            h('span', { className: 'sip-phone-status-dot' }, t('phoneOnline')),
+            h('button', {
+              type: 'button',
+              className: 'sip-phone-secondary-btn',
+              onClick: () => { void load(); },
+            }, t('callLogRefresh')))),
+        h('div', { className: 'sip-phone-tabs' },
+          tabButton('dial', t('phoneDialTab')),
+          tabButton('calls', t('phoneCallsTab')),
+          tabButton('messages', t('phoneMessagesTab'))),
+        incoming ? renderIncoming(incoming) : null,
+        activeCall ? renderActive(activeCall) : null,
+        tab === 'dial' ? renderDial() : tab === 'calls' ? renderCalls() : renderMessages(),
+        !data && !error ? h('p', { className: 'sip-hint' }, t('callLogLoading')) : null,
+        h('div', { className: 'sip-phone-toasts', 'aria-live': 'polite' },
+          toasts.map((toast) => h('div', {
+            key: toast.id,
+            className: `sip-phone-toast ${toast.kind}`,
+            role: toast.kind === 'error' ? 'alert' : 'status',
+          },
+            h('span', { className: 'sip-phone-toast-text' }, toast.text),
+            h('button', {
+              type: 'button',
+              className: 'sip-phone-toast-close',
+              'aria-label': t('phoneToastClose'),
+              onClick: () => dismissToast(toast.id),
+            }, '×')))));
+    }
+
+    const GLOBAL_CALL_STYLE = `
+      .sip-global-layer {
+        position: fixed;
+        inset: 0;
+        z-index: 2147483000;
+        pointer-events: none;
+        font-family: inherit;
+      }
+      .sip-global-backdrop {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: flex-start;
+        justify-content: center;
+        padding: max(72px, calc(var(--dsh-frame-overlay-top, 20px) + 44px)) 16px 24px;
+        background: rgba(0, 0, 0, 0.46);
+        backdrop-filter: blur(3px);
+        pointer-events: auto;
+      }
+      .sip-global-ring {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        width: min(420px, 100%);
+        padding: 26px 24px 22px;
+        border: 1px solid var(--dsw-alias-border-l2, #3a3a3a);
+        border-radius: 22px;
+        background: var(--dsw-alias-bg-layer-1, #1f1f1f);
+        color: var(--dsw-alias-label-primary, #f5f5f5);
+        box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+        text-align: center;
+        animation: sip-global-pop 0.2s ease-out;
+      }
+      .sip-global-ring-icon {
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: 64px;
+        height: 64px;
+        margin-bottom: 4px;
+        border-radius: 50%;
+        background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4f8cff) 16%, transparent);
+        color: var(--dsw-alias-brand-primary, #4f8cff);
+      }
+      .sip-global-ring-icon::after {
+        content: '';
+        position: absolute;
+        inset: -8px;
+        border: 2px solid var(--dsw-alias-brand-primary, #4f8cff);
+        border-radius: 50%;
+        opacity: 0.4;
+        animation: sip-global-pulse 1.4s ease-out infinite;
+      }
+      .sip-global-eyebrow {
+        color: var(--dsw-alias-brand-primary, #4f8cff);
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+      }
+      .sip-global-caller {
+        margin: 0;
+        max-width: 100%;
+        overflow-wrap: anywhere;
+        font-size: 24px;
+        line-height: 1.25;
+      }
+      .sip-global-sub {
+        margin: 0;
+        color: var(--dsw-alias-label-secondary, #a3a3a3);
+        font-size: 13px;
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+      }
+      .sip-global-actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 10px;
+        width: 100%;
+        margin-top: 12px;
+      }
+      .sip-global-btn {
+        appearance: none;
+        padding: 11px 18px;
+        border: 1px solid var(--dsw-alias-border-l2, #3a3a3a);
+        border-radius: 999px;
+        background: transparent;
+        color: var(--dsw-alias-label-primary, #f5f5f5);
+        cursor: pointer;
+        font: inherit;
+        font-size: 14px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .sip-global-btn:hover:not(:disabled) {
+        border-color: var(--dsw-alias-label-secondary, #a3a3a3);
+      }
+      .sip-global-btn:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      .sip-global-btn.primary {
+        border-color: transparent;
+        background: var(--dsw-alias-state-success-primary, #16a34a);
+        color: #ffffff;
+      }
+      .sip-global-btn.danger {
+        border-color: var(--dsw-alias-state-error-primary, #ef4444);
+        color: var(--dsw-alias-state-error-primary, #ef4444);
+      }
+      .sip-global-btn.small {
+        padding: 7px 12px;
+        font-size: 12px;
+      }
+      .sip-global-error {
+        margin: 2px 0 0;
+        color: var(--dsw-alias-state-error-primary, #ef4444);
+        font-size: 12px;
+        line-height: 1.4;
+        overflow-wrap: anywhere;
+      }
+      .sip-global-active {
+        position: fixed;
+        left: 50%;
+        bottom: 24px;
+        z-index: 2147483001;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        max-width: calc(100vw - 24px);
+        padding: 10px 14px;
+        border: 1px solid var(--dsw-alias-border-l2, #3a3a3a);
+        border-radius: 999px;
+        background: var(--dsw-alias-bg-layer-1, #1f1f1f);
+        color: var(--dsw-alias-label-primary, #f5f5f5);
+        box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
+        transform: translateX(-50%);
+        pointer-events: auto;
+      }
+      .sip-global-active-dot {
+        flex-shrink: 0;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--dsw-alias-state-success-primary, #16a34a);
+        box-shadow: 0 0 0 4px color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 18%, transparent);
+      }
+      .sip-global-active-text {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        line-height: 1.25;
+      }
+      .sip-global-active-text strong {
+        max-width: 180px;
+        overflow: hidden;
+        font-size: 13px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .sip-global-active-text span {
+        color: var(--dsw-alias-label-secondary, #a3a3a3);
+        font-size: 11px;
+      }
+      .sip-global-error-toast {
+        position: fixed;
+        left: 50%;
+        bottom: 86px;
+        z-index: 2147483002;
+        max-width: min(420px, calc(100vw - 32px));
+        padding: 9px 14px;
+        border: 1px solid var(--dsw-alias-border-l2, #3a3a3a);
+        border-left: 3px solid var(--dsw-alias-state-error-primary, #ef4444);
+        border-radius: 12px;
+        background: var(--dsw-alias-bg-layer-1, #1f1f1f);
+        color: var(--dsw-alias-label-primary, #f5f5f5);
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+        font-size: 12px;
+        line-height: 1.4;
+        overflow-wrap: anywhere;
+        transform: translateX(-50%);
+        pointer-events: auto;
+      }
+      @keyframes sip-global-pulse {
+        from {
+          transform: scale(0.9);
+          opacity: 0.55;
+        }
+        to {
+          transform: scale(1.25);
+          opacity: 0;
+        }
+      }
+      @keyframes sip-global-pop {
+        from {
+          opacity: 0;
+          transform: translateY(-10px) scale(0.98);
+        }
+        to {
+          opacity: 1;
+          transform: none;
+        }
+      }
+      @media (max-width: 520px) {
+        .sip-global-backdrop {
+          padding-top: 56px;
+        }
+        .sip-global-ring {
+          padding: 22px 16px 18px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .sip-global-ring,
+        .sip-global-ring-icon::after {
+          animation: none;
+        }
+      }
+    `;
+
+    /**
+     * 根作用域的全局来电层：不随当前主面板卸载。任意页面收到 SIP 来电时
+     * 显示顶部接听弹窗并循环响铃；从弹窗接听后保留底部通话条以便挂断/静音。
+     * @param {{ t?: (key: string) => string }} props 插槽注入的翻译函数。
+     * @returns {object|null} React 元素，无来电/无弹窗通话时为 null。
+     */
+    function IncomingCallOverlay(props) {
+      const t = typeof props.t === 'function'
+        ? props.t
+        : (key) => zh[key] || key;
+      const [state, setState] = useState(null);
+      const [busy, setBusy] = useState('');
+      const [actionError, setActionError] = useState('');
+      const [muted, setMuted] = useState(false);
+      const [overlayCallId, setOverlayCallId] = useState('');
+      const audioRef = useRef(null);
+      const ringtoneRef = useRef(null);
+      const stateSeqRef = useRef(0);
+
+      const incoming = Array.isArray(state?.incoming) ? state.incoming[0] : null;
+      const active = Array.isArray(state?.live)
+        ? state.live.find((call) => call.state === 'active' || call.state === 'answering') || null
+        : null;
+      const overlayActive = active && overlayCallId === active.callId ? active : null;
+
+      const stopAudio = () => {
+        if (audioRef.current) {
+          try {
+            audioRef.current.stop();
+          } catch {
+            // 已经关闭的音频会话忽略。
+          }
+          audioRef.current = null;
+        }
+      };
+
+      const loadState = async () => {
+        const seq = stateSeqRef.current + 1;
+        stateSeqRef.current = seq;
+        try {
+          if (typeof fetch !== 'function' || typeof document === 'undefined') {
+            return;
+          }
+          const response = await fetch(new URL('api/sip-notify/state', document.baseURI).href, {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+          });
+          if (!response.ok) {
+            return;
+          }
+          const next = await response.json();
+          if (seq !== stateSeqRef.current) {
+            return;
+          }
+          if (next && typeof next === 'object' && Array.isArray(next.live)) {
+            setState(next);
+          }
+        } catch {
+          // 全局弹窗静默重试；主面板负责展示加载错误。
+        }
+      };
+
+      useEffect(() => {
+        void loadState();
+        const timer = setInterval(() => {
+          void loadState();
+        }, 1000);
+        return () => {
+          clearInterval(timer);
+          stateSeqRef.current += 1;
+          stopAudio();
+          if (ringtoneRef.current) {
+            ringtoneRef.current.stop();
+            ringtoneRef.current = null;
+          }
+        };
+      }, []);
+
+      useEffect(() => {
+        if (!incoming) {
+          return undefined;
+        }
+        if (!ringtoneRef.current) {
+          ringtoneRef.current = createRingtone();
+          ringtoneRef.current.start();
+        }
+        return () => {
+          if (ringtoneRef.current) {
+            ringtoneRef.current.stop();
+            ringtoneRef.current = null;
+          }
+        };
+      }, [incoming?.callId]);
+
+      useEffect(() => {
+        if (audioRef.current && (!active || active.callId !== audioRef.current.callId)) {
+          stopAudio();
+          setMuted(false);
+          setOverlayCallId('');
+        }
+      }, [active?.callId]);
+
+      const postAction = async (body) => {
+        setBusy(body.action);
+        setActionError('');
+        try {
+          if (typeof fetch !== 'function' || typeof document === 'undefined') {
+            throw new Error(t('phoneUnavailable'));
+          }
+          const response = await fetch(new URL('api/sip-notify/action', document.baseURI).href, {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          let payload = null;
+          try {
+            payload = await response.json();
+          } catch {
+            // 非 JSON 响应使用 HTTP 状态码。
+          }
+          if (!response.ok || payload?.ok === false) {
+            throw new Error(payload?.error || `HTTP ${response.status}`);
+          }
+          await loadState();
+          return payload;
+        } catch (err) {
+          setActionError(`${t('phoneActionError')}${String(err?.message || err)}`);
+          throw err;
+        } finally {
+          setBusy('');
+        }
+      };
+
+      const startAudio = async (callId) => {
+        stopAudio();
+        try {
+          const session = await createSoftphoneAudio(callId, {
+            onError: (err) => setActionError(`${t('phoneAudioError')}${String(err?.message || err)}`),
+          });
+          audioRef.current = session;
+          setMuted(false);
+        } catch (err) {
+          setActionError(`${t('phoneMicError')}${String(err?.message || err)}`);
+        }
+      };
+
+      const handleAnswer = async (mode) => {
+        if (!incoming || busy) {
+          return;
+        }
+        try {
+          const result = await postAction({ action: 'answer', callId: incoming.callId, mode });
+          const callId = result?.call?.callId || incoming.callId;
+          setOverlayCallId(callId);
+          if (mode === 'softphone') {
+            await startAudio(callId);
+          }
+        } catch {
+          // postAction 已在弹窗内显示错误。
+        }
+      };
+
+      const handleDecline = async () => {
+        if (!incoming || busy) {
+          return;
+        }
+        try {
+          await postAction({ action: 'decline', callId: incoming.callId });
+        } catch {
+          // postAction 已在弹窗内显示错误。
+        }
+      };
+
+      const handleHangup = async () => {
+        if (!overlayActive || busy) {
+          return;
+        }
+        try {
+          await postAction({ action: 'hangup', callId: overlayActive.callId });
+          stopAudio();
+          setMuted(false);
+          setOverlayCallId('');
+        } catch {
+          // Host 未确认挂断时保留通话条，等状态轮询确认对端结束或用户重试。
+        }
+      };
+
+      const toggleMute = () => {
+        if (!audioRef.current) {
+          return;
+        }
+        const next = !muted;
+        audioRef.current.setMuted(next);
+        setMuted(next);
+      };
+
+      if (!incoming && !overlayActive) {
+        return null;
+      }
+
+      return h('div', { className: 'sip-global-layer' },
+        h('style', null, GLOBAL_CALL_STYLE),
+        incoming
+          ? h('div', { className: 'sip-global-backdrop' },
+            h('section', {
+              className: 'sip-global-ring',
+              role: 'alertdialog',
+              'aria-modal': 'true',
+              'aria-label': t('phoneIncomingTitle'),
+            },
+              h('div', { className: 'sip-global-ring-icon', 'aria-hidden': 'true' },
+                h('svg', {
+                  width: 30,
+                  height: 30,
+                  viewBox: '0 0 24 24',
+                  fill: 'none',
+                  stroke: 'currentColor',
+                  strokeWidth: 1.8,
+                  strokeLinecap: 'round',
+                  strokeLinejoin: 'round',
+                }, h('path', {
+                  d: 'M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.79 19.79 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92z',
+                }))),
+              h('div', { className: 'sip-global-eyebrow' }, t('phoneIncomingTitle')),
+              h('h2', { className: 'sip-global-caller' }, incoming.peerAlias || incoming.peer),
+              h('p', { className: 'sip-global-sub' }, `${t('phoneIncomingFrom')} ${incoming.peer} · ${t('phoneIncomingHint')}`),
+              actionError
+                ? h('p', { className: 'sip-global-error', role: 'alert' }, actionError)
+                : null,
+              h('div', { className: 'sip-global-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'sip-global-btn primary',
+                  disabled: Boolean(busy),
+                  onClick: () => { void handleAnswer('softphone'); },
+                }, t('phoneAnswer')),
+                h('button', {
+                  type: 'button',
+                  className: 'sip-global-btn',
+                  disabled: Boolean(busy),
+                  onClick: () => { void handleAnswer('ai'); },
+                }, t('phoneAiAnswer')),
+                h('button', {
+                  type: 'button',
+                  className: 'sip-global-btn danger',
+                  disabled: Boolean(busy),
+                  onClick: () => { void handleDecline(); },
+                }, t('phoneDecline')))))
+          : null,
+        overlayActive
+          ? h('div', { className: 'sip-global-active', role: 'status' },
+            h('span', { className: 'sip-global-active-dot' }),
+            h('div', { className: 'sip-global-active-text' },
+              h('strong', null, overlayActive.peerAlias || overlayActive.peer),
+              h('span', null, overlayActive.ai ? t('phoneAiActive') : t('phoneActive'))),
+            overlayActive.ai
+              ? null
+              : h('button', {
+                type: 'button',
+                className: 'sip-global-btn small',
+                onClick: toggleMute,
+              }, muted ? t('phoneUnmute') : t('phoneMuted')),
+            h('button', {
+              type: 'button',
+              className: 'sip-global-btn small danger',
+              disabled: Boolean(busy),
+              onClick: () => { void handleHangup(); },
+            }, t('phoneHangup')))
+          : null,
+        actionError && !incoming
+          ? h('div', { className: 'sip-global-error-toast', role: 'alert' }, actionError)
+          : null);
+    }
+
+    // 客户端插件入口：注册双语文案、配置表单、左侧入口与拨打记录面板。
     return {
       inject: ['slots', 'locale'],
       /**
-       * 向 DSH 客户端注册 locale 词典与 `plugins.row.config` 表单插槽。
-       * 两项注册都包在 ctx.effect 中，插件卸载/重载时由 DSH 执行清理，避免重复注入。
+       * 向 DSH 客户端注册 locale 词典、`plugins.row.config` 表单插槽，
+       * 以及 `sidebar.panellist` / `main` 的 SIP 通话入口与记录面板。
+       * 所有注册都包在 ctx.effect 中，插件卸载/重载时由 DSH 执行清理。
        * @param {object} ctx DSH 客户端插件上下文（需要 slots、locale、effect）。
        * @returns {void}
        */
       apply(ctx) {
+        const t = typeof ctx.locale.bind === 'function'
+          ? ctx.locale.bind(NS)
+          : (key) => zh[key] || key;
         // 词典与插槽均通过 ctx.effect 注册，卸载时自动撤销对应注册。
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'sip-notify: locale');
         ctx.effect(() => ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
@@ -1357,6 +4039,25 @@ window.__ModuleLoader__.load({
           key: ROW_KEY,
           locale: NS,
         }, SipNotifyConfigForm)), 'sip-notify: config page');
+        ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: 'sip-notify',
+          order: 20,
+          locale: NS,
+          label: () => t('panel'),
+        }, SipCallPanelIcon)), 'sip-notify: sidebar entry');
+        ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: 'sip-notify',
+          locale: NS,
+        }, CallLogPanel)), 'sip-notify: call log page');
+        // 根作用域来电层：挂到 shell.overlay 后切换任何主面板都不会卸载，
+        // 来电时可在当前界面直接接听/拒接并听到响铃。
+        ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'sip-notify.incoming',
+          locale: NS,
+        }, IncomingCallOverlay)), 'sip-notify: incoming call overlay');
       },
     };
   },

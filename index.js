@@ -2,7 +2,7 @@
 //
 // 输入/输出与副作用：DSH 调用 apply(ctx, rawConfig)；本模块导出 Config schema
 // （供 DSH 配置系统复用）、插件名 name、必需服务声明 inject 与 apply()。
-// apply() 没有返回值，副作用是创建 SipNotifier / DialogueService、接入凭据
+// apply() 没有返回值，副作用是创建 CallLogger / SipNotifier / DialogueService、接入凭据
 // provider、按条件注册 approval/request 前置监听器与三个内置技能、始终注册
 // 三个工具，并通过 ctx.effect() 在卸载/重载时释放监听、技能与 SIP 资源。
 //
@@ -14,15 +14,30 @@
 //   委托 next()。ctx.on 与 skills 是可选基础设施，缺失不影响工具注册。
 // - 三个工具始终注册，即使 decision/completion 开关默认关闭；拒绝发生在工具或
 //   服务执行、拨号之前。所有外呼共享同一个 SipNotifier 忙标志与 SIP 栈。
-// - 运行状态只在内存中：本插件不做持久化、排队、重拨或跨重启恢复；日志通道
-//   自身失败绝不影响通知主流程。
+// - 运行状态只在内存中：本插件不做持久化、排队、重拨或跨重启恢复；呼叫日志
+//   默认开启，只追加呼叫元数据（callLogEnabled=false 可关闭）。日志通道自身
+//   失败绝不影响通知主流程。
 //
 // 相关模块：lib/config.js + lib/config-schema.js 负责配置；lib/sip/ 负责 SIP
 // 注册、呼叫与 SRTP；lib/media/ 负责音频；lib/speech/ 适配 DSH 语音服务；
-// lib/dialogue/ 编排确认与完成通知；lib/tools/notify.js 定义普通通知工具；
+// lib/dialogue/ 编排确认与完成通知；lib/call-log.js 追加呼叫元数据；
+// lib/tools/notify.js 定义普通通知工具；
 // lib/approval/phone-bridge.js 是审批电话兜底；lib/runtime-skills.js 提供提示词。
 
 import { createApprovalPhoneHandler } from './lib/approval/phone-bridge.js';
+import {
+  CALL_LOG_ROUTE,
+  CallLogger,
+  createCallLogHandler,
+} from './lib/call-log.js';
+import { MEDIA_WS_PATH } from './lib/phone/media-bridge.js';
+import {
+  createPhoneAudioReceiveHandler,
+  createPhoneAudioSendHandler,
+  createPhoneActionHandler,
+  createPhoneStateHandler,
+  SipPhoneService,
+} from './lib/phone/service.js';
 import { normalizeConfig } from './lib/config.js';
 import { Config } from './lib/config-schema.js';
 import { DialogueService } from './lib/dialogue/service.js';
@@ -80,15 +95,83 @@ export function apply(ctx, rawConfig = {}) {
     }
   };
 
-  // ── 核心运行时：SIP 通知器 + 电话对话服务 ──────────────────────
-  const notifier = new SipNotifier({ getConfig, log });
+  // ── 核心运行时：呼叫日志 + SIP 通知器 + 电话对话服务 ────────────
+  // 日志器独立于 SIP 栈：每次写入前重新读取 callLogEnabled/callLogFile，关闭时跳过。
+  const callLogger = new CallLogger({ getConfig, log });
+  const notifier = new SipNotifier({ getConfig, log, callLogger });
   // 凭据服务按需通过 ctx.get('credentials') 查询，不在装配阶段读取或缓存；
   // 宿主没有 ctx.get 时返回 undefined，SipNotifier 会回退到其它密码来源。
   notifier.setCredentialsProvider(() => (
     typeof ctx.get === 'function' ? ctx.get('credentials') : undefined
   ));
-  // 卸载/重载时由清理函数停掉 SIP 栈、注册续期定时器与监听。
-  ctx.effect(() => () => notifier.dispose());
+  const phone = new SipPhoneService({ ctx, getConfig, notifier, callLogger, log });
+  // 左侧面板通过 Host 的精确 Fetch 路由读取日志/状态并发送动作；路由由
+  // Connection 只放行 owner Peer。DSH 的插件 apply 可能早于 webServer/
+  // connection 服务就绪，所以用 ctx.inject 等可选服务出现后再注册；没有 Web
+  // 载体或旧版 Cordis 不支持 inject 时，退回直接检查（测试也走这条路径）。
+  const registerFetchRoutes = (scope) => {
+    const connection = (typeof scope.get === 'function' ? scope.get('connection') : undefined)
+      ?? scope.connection;
+    if (!connection?.fetch || typeof connection.fetch.register !== 'function') {
+      return;
+    }
+    scope.effect(() => connection.fetch.register({
+      path: CALL_LOG_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: createCallLogHandler(callLogger),
+    }), 'sip-notify: call log route');
+    scope.effect(() => connection.fetch.register({
+      path: '/api/sip-notify/state',
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: createPhoneStateHandler(phone),
+    }), 'sip-notify: phone state route');
+    scope.effect(() => connection.fetch.register({
+      path: '/api/sip-notify/action',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: createPhoneActionHandler(phone),
+    }), 'sip-notify: phone action route');
+    scope.effect(() => connection.fetch.register({
+      path: '/api/sip-notify/audio/send',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: createPhoneAudioSendHandler(phone),
+    }), 'sip-notify: phone audio send route');
+    scope.effect(() => connection.fetch.register({
+      path: '/api/sip-notify/audio/recv',
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: createPhoneAudioReceiveHandler(phone),
+    }), 'sip-notify: phone audio receive route');
+  };
+  // 实时软电话音频走 WebSocket 升级路由；WebServer 默认 required 认证只放行
+  // 已登录的 owner Peer。
+  const registerUpgradeRoute = (scope) => {
+    const webServer = (typeof scope.get === 'function' ? scope.get('webServer') : undefined)
+      ?? scope.webServer;
+    if (!webServer || typeof webServer.registerUpgrade !== 'function') {
+      return;
+    }
+    scope.effect(() => webServer.registerUpgrade({
+      path: MEDIA_WS_PATH,
+      handler: (req, socket, head) => phone.handleMediaUpgrade(req, socket, head),
+    }), 'sip-notify: media websocket route');
+  };
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['connection'], registerFetchRoutes);
+    ctx.inject(['webServer'], registerUpgradeRoute);
+  } else {
+    registerFetchRoutes(ctx);
+    registerUpgradeRoute(ctx);
+  }
+  // 卸载/重载时先结束实时通话/关闭音频桥，再停掉 SIP 栈，最后等待日志队列落盘。
+  ctx.effect(() => async () => {
+    await phone.dispose();
+    await notifier.dispose();
+    await callLogger.dispose();
+  });
 
   const dialogue = new DialogueService({ ctx, getConfig, notifier, log });
 

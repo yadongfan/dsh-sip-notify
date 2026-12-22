@@ -4,8 +4,8 @@
 
 ## 1. 信任边界
 
-- 插件运行在 DSH Host 进程内，与当前 profile 有相同的文件与网络权限。它能读取 DSH 配置、通过 `ctx.get('credentials')` 读取指定凭据、按绝对路径读取密码文件与 TLS 证书/私钥。
-- **通知对象白名单**是电话号码的唯一边界：`recipient` 只接受 `recipients` 中登记的别名，`approvalRecipient` 与 `defaultRecipient` 也必须指向已登记别名；原始电话号码会被拒绝。模型的工具参数无法直接指定 URI 或主机。
+- 插件运行在 DSH Host 进程内，与当前 profile 有相同的文件与网络权限。它能读取 DSH 配置、通过 `ctx.get('credentials')` 读取指定凭据、按绝对路径读取密码文件与 TLS 证书/私钥，并默认向呼叫日志路径追加呼叫/短信元数据与 AI 语音转写。
+- **模型工具的通知对象白名单**是模型侧电话号码的唯一边界：`recipient` 只接受 `recipients` 中登记的别名，`approvalRecipient` 与 `defaultRecipient` 也必须指向已登记别名；模型传入原始电话号码会被拒绝，也无法直接指定 URI 或主机。左侧软电话面板由已认证的 owner 操作，拨号盘可输入合法 SIP 用户部分（最长 64 字符）或选择联系人；该输入仍只用于拼接配置的服务器地址，不能指定任意主机。
 - SIP 服务器返回的 SDP、RTP、SIP 响应和语音转写都按不可信输入处理：分别经过 SDP 字段校验、payload type 过滤、SRTP 校验、JSON 严格解析与置信度阈值。
 - 电话确认与审批电话不做声纹识别、来电人身份验证或二次密码确认。信任的落点是配置的收件电话号码和 DSH 会话/桌面审批；能接听该号码并说出“同意”的人会被按相应授权规则对待。对高风险操作应结合业务复核。
 - 客户端表单只把输入通过 `form.mutate()` 交给 DSH 配置接口，不直接读写文件，也不通过 Agent 对话传递 SIP 密码。
@@ -21,11 +21,11 @@
 ## 3. 传输与媒体
 
 - **TLS**：`transport: tls` 使用 Node TLS，`tlsVerify` 默认为 `true`，会校验证书链与主机名；`tlsCaFile` 用于私有/自签 CA，`tlsServerName` 指定 SNI 与证书主机名校验名；`tlsCertFile` / `tlsKeyFile` 用于双向 TLS。`tlsVerify: false` 会失去对中间人攻击的防护，只应在受控排障时临时使用。
-- **仅为出向客户端**：TLS 传输不开放入站监听，也不接受入站呼叫；需要入站通知时应使用其它方案。
+- **入站传输**：SIP 栈在配置的 `localPort` 上监听 UDP/TCP 并处理入站 INVITE 与 MESSAGE；TLS 仍只作为出向客户端，不开放入站 TLS 监听。入站请求在 `server` 为 IP 字面量时只接受来自该地址的报文，否则交由 SIP 服务器/网络边界控制。实时软电话与 AI 接听支持 PCMU、PCMA 与 Opus，其余编码回 488；对端 offer `RTP/SAVP(F)` 时支持 SDES-SRTP（仅 `AES_CM_128_HMAC_SHA1_80`，密钥经 SIP 信令交换，未开启重放保护），不支持 DTLS-SRTP/AES-GCM，缺少兼容 crypto 行时回 488。
 - **SDES-SRTP**：仅允许与 TLS 同时启用（`transport: tls` + `srtp: true`），使用 `RTP/SAVP` 与 `AES_CM_128_HMAC_SHA1_80`。SDES 密钥通过受 TLS 保护的 SIP 信令交换，因此不能把 `srtp` 与明文 UDP/TCP 组合使用（配置规范化会拒绝）。媒体层使用 `rtp-packet` 的 `SrtpSession` 做加密认证与解密；当前实现以 `replayProtection: false` 构造会话，**未开启 SRTP 重放保护**，也不支持 DTLS-SRTP 或 AES-GCM。它只能保护 RTP 负载的机密性与完整性，不能替代端到端的语音身份认证。
 - **SIP 认证**：REGISTER 与 INVITE 使用 Digest 认证；SIP 服务器/OEM 可能要求特定 realm、From 域、外呼前缀或主叫号码。插件按配置发送，不会自动信任或绕过服务器返回的认证挑战。
 - **明文选项**：`transport: udp` 或 `tcp` 时信令与媒体都是明文；`transport: tls` 但 `srtp: false` 时只有信令加密、RTP 仍为明文。需要信令与媒体都加密时请同时启用 TLS 和 SRTP。
-- **网络暴露面**：本机会绑定 SIP 本地端口以及 `rtpPortMin`–`rtpPortMax` 的 UDP 端口。请只在必要的网络接口/防火墙范围内放行，并为 `publicAddress` 填写真实可达地址。`server` 不支持 IPv6 字面量。
+- **网络暴露面**：本机会绑定 SIP 本地端口以及 `rtpPortMin`–`rtpPortMax` 的 UDP 端口，并可能接受来自 SIP 服务器的入站 INVITE/MESSAGE。请只在必要的网络接口/防火墙范围内放行，并为 `publicAddress` 填写真实可达地址。浏览器实时音频通过 Host 的 `/api/sip-notify/audio/send`、`/api/sip-notify/audio/recv` 或可选 `/api/sip-notify/media` WebSocket 路由传输，复用 DSH owner Peer 认证；音频不落盘。`server` 不支持 IPv6 字面量。
 
 ## 4. 审批授权语义
 
@@ -39,9 +39,11 @@
 ## 5. 语音与模型数据
 
 - 文本转语音：普通通知的 `message`、确认/审批口播稿、完成通知的 `message` 会交给 DSH 配置的 `textToSpeech` 提供方；其中可能包含用户提供的业务内容、通知对象别名和审批原因文本（`displayReason`/`reason`）。
-- 语音识别：对方回复的音频（16 kHz WAV）会交给 DSH 配置的 `speechToText` 提供方，转写结果用于返回或分类判定。插件本身不保存音频文件。
+- 语音识别：对方回复的音频（16 kHz WAV）会交给 DSH 配置的 `speechToText` 提供方，转写结果用于返回、分类判定或 AI 通话展示。插件本身不保存音频文件；AI 接听与 AI 外呼会把播报/问候原文（`broadcastText`）与对方回复转写（`transcript`）写入呼叫日志，普通通知与确认电话不写入。
 - LLM 分类：只发送问题/场景文本、选项 `id`/`label`/`description`、按时间顺序的转写；不发送电话号码、SIP 密码、TLS 密钥、原始音频或 SIP 头。模型路由使用配置的 `decisionModelProvider`/`decisionModel`，为空时跟随当前会话或 DSH 默认模型；实际数据处理受对应模型提供方策略约束。
 - 所有工具返回只保存在当前工具调用和 DSH 会话记录中，由 DSH 的会话持久化策略决定是否写入会话历史；插件不创建数据库、录音文件或重试队列。工具输出包含转写文本和决定，用户分享会话记录时请留意这些内容。
+- **呼叫日志（默认开启）**：实际呼叫结束追加 `event: "call"` 元数据（类型、结果、时间与耗时、收件人别名或对方 SIP 用户、callId、编码与 RTP/轮次统计、失败错误文本；AI 通话另含转写）；短信收发追加 `event: "sms"`（方向、对端用户、短信正文、时间与状态）。不记录口播正文、原始音频、完整号码、密码、TLS 配置或 SIP 认证头。默认写入 `$DSH_HOME/logs/sip-notify-calls.jsonl`（通常为 `~/.dsh/logs/sip-notify-calls.jsonl`）；可用 `callLogEnabled: false` 关闭，或用 `callLogFile` 指定其他绝对路径。父目录不存在时会创建；新文件在支持权限位的平台以 `0600` 创建。请确保该路径只有受权人员可读，并自行管理日志保留与轮转；写入失败只记诊断日志，不影响呼叫。
+- **软电话路由**：左侧面板通过 Host 的精确 Fetch 路由 `GET /api/sip-notify/calls`、`GET /api/sip-notify/state`、`POST /api/sip-notify/action`、`POST /api/sip-notify/audio/send`、`GET /api/sip-notify/audio/recv` 读取记录/状态、执行拨号/接听/拒接/挂断/短信动作并传输实时音频；WebSocket `/api/sip-notify/media` 保留为可选通道。Connection/WebServer 要求已认证的 owner Peer，非 owner 会被拒绝。客户端只能传 `limit`（上限 500）等动作参数，文件路径固定取自 Host 的 `callLogFile` 配置，不能读取任意文件。Host 只读取日志尾部最多 512 KiB 并跳过损坏行；面板展示呼叫记录、短信会话与 AI 转写，但不播放或保存历史音频。
 - 依赖供应链：`package-lock.json` 锁定直接与传递依赖的版本和完整性哈希，`npm ci` 按锁文件安装；`vendor/vexyl-sip/` 是随仓库分发的修改版第三方代码，修改内容见该目录的 `README.md`。发布前建议审阅 lockfile 与 vendored 代码变更，不在 CI 中执行不可信的安装脚本。
 
 ## 6. 漏洞报告与排查

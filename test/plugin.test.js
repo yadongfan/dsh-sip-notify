@@ -6,9 +6,15 @@
 // - 关闭审批电话桥时监听器立即委托 next()，桌面结果原样返回且只调用一次；
 // - 通过 ctx.effect 收集注册返回的清理器，为卸载/清理路径保留验证抓手。
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import http from 'node:http';
 import test from 'node:test';
+import { WebSocket } from 'ws';
 
 import { apply, Config } from '../index.js';
+import { normalizeConfig } from '../lib/config.js';
+import { CallMediaBridge } from '../lib/phone/media-bridge.js';
+import { SipPhoneService } from '../lib/phone/service.js';
 
 // 创建最小 Host 上下文并收集注册副作用：
 // tools/skills 记录注册定义，approvalListeners 只记录 approval/request 监听器，
@@ -74,6 +80,7 @@ test('the Host schema exposes the new switches and defaults them off', () => {
   assert.equal(defaults.approvalPhoneDelayMs, 15000);
   assert.equal(defaults.decisionModelProvider, '');
   assert.equal(defaults.decisionModel, '');
+  assert.equal(defaults.callLogEnabled, true);
 
   // 显式开启与覆盖值应原样读出，避免 schema 把开关锁死或钳制到错误范围。
   const configured = Config({
@@ -162,4 +169,153 @@ test('disabled approval phone bridge delegates to the next answerer', async () =
   });
   assert.equal(outcome, 'rejected');
   assert.equal(calls, 1);
+});
+
+// 有 Web 载体时 Host 在 Connection 的精确 Fetch 路由上注册只读日志接口；
+// 该路由只允许 owner Peer 访问（由 Connection 负责），无 connection 服务的测试
+// 或非 Web 装配中跳过注册，不影响 SIP 呼叫。
+test('the Host registers the call log, phone state, and action routes when connection.fetch is available', async () => {
+  const { ctx } = makePluginContext();
+  const routes = [];
+  const upgrades = [];
+  ctx.get = (name) => {
+    if (name === 'connection') {
+      return {
+        fetch: {
+          register(route) {
+            routes.push(route);
+            return () => {};
+          },
+        },
+      };
+    }
+    if (name === 'webServer') {
+      return {
+        registerUpgrade(route) {
+          upgrades.push(route);
+          return () => {};
+        },
+      };
+    }
+    return undefined;
+  };
+  // 关闭日志以便路由测试返回确定的 enabled:false，不读取真实默认日志文件。
+  apply(ctx, { callLogEnabled: false });
+  assert.equal(routes.length, 5);
+  assert.equal(routes[0].path, '/api/sip-notify/calls');
+  assert.deepEqual(routes[0].methods, ['GET']);
+  assert.equal(routes[0].requestBody, 'buffered');
+  const response = await routes[0].fetch(new Request('http://localhost/api/sip-notify/calls'));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { enabled: false, records: [], truncated: false });
+  assert.equal(routes[1].path, '/api/sip-notify/state');
+  assert.deepEqual(routes[1].methods, ['GET']);
+  const stateResponse = await routes[1].fetch(new Request('http://localhost/api/sip-notify/state'));
+  assert.equal(stateResponse.status, 200);
+  const state = await stateResponse.json();
+  assert.equal(state.ok, true);
+  assert.deepEqual(state.live, []);
+  assert.deepEqual(state.messages, []);
+  assert.equal(state.features.inbound, true);
+  assert.equal(state.features.sms, true);
+  assert.equal(routes[2].path, '/api/sip-notify/action');
+  assert.deepEqual(routes[2].methods, ['POST']);
+  assert.equal(routes[3].path, '/api/sip-notify/audio/send');
+  assert.deepEqual(routes[3].methods, ['POST']);
+  assert.equal(routes[4].path, '/api/sip-notify/audio/recv');
+  assert.deepEqual(routes[4].methods, ['GET']);
+  assert.equal(upgrades.length, 1);
+  assert.equal(upgrades[0].path, '/api/sip-notify/media');
+  assert.equal(typeof upgrades[0].handler, 'function');
+});
+
+// WebSocket 音频桥：浏览器 PCM 转交 notifier.sendCallAudio；notifier 的 call-audio
+// 事件再广播回页面；只传 PCM 数据，不落盘。
+test('the media bridge forwards PCM audio in both directions', async () => {
+  const notifier = new EventEmitter();
+  const sent = [];
+  notifier.sendCallAudio = (callId, pcm) => {
+    sent.push({ callId, pcm });
+    return true;
+  };
+  const bridge = new CallMediaBridge({ notifier, log: () => {} });
+  const server = http.createServer((_req, res) => {
+    res.writeHead(404);
+    res.end();
+  });
+  server.on('upgrade', (req, socket, head) => bridge.handleUpgrade(req, socket, head));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/api/sip-notify/media`);
+  try {
+    await new Promise((resolve, reject) => {
+      ws.once('open', resolve);
+      ws.once('error', reject);
+    });
+    const outgoing = Buffer.from([1, 2, 3, 4]);
+    ws.send(JSON.stringify({ type: 'audio', callId: 'c1', pcm: outgoing.toString('base64') }));
+    for (let index = 0; index < 20 && sent.length === 0; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].callId, 'c1');
+    assert.deepEqual(sent[0].pcm, outgoing);
+    const incoming = new Promise((resolve) => {
+      ws.once('message', (data) => resolve(JSON.parse(data.toString())));
+    });
+    bridge.broadcastAudio('c1', Buffer.from([5, 6, 7, 8]));
+    const message = await incoming;
+    assert.equal(message.type, 'audio');
+    assert.equal(message.callId, 'c1');
+    assert.deepEqual(Buffer.from(message.pcm, 'base64'), Buffer.from([5, 6, 7, 8]));
+    // HTTP 长轮询队列同样拿到 call-audio 事件；sendPcm 则转交 notifier。
+    notifier.emit('call-audio', { callId: 'c2', pcm: Buffer.from([9, 8, 7, 6]) });
+    assert.deepEqual(await bridge.receive('c2', 100), Buffer.from([9, 8, 7, 6]));
+    assert.equal(bridge.sendPcm('c1', Buffer.from([1, 2])), true);
+    assert.equal(sent.length, 2);
+  } finally {
+    ws.close();
+    await new Promise((resolve) => server.close(resolve));
+    bridge.close();
+  }
+});
+
+// 403 常由服务器侧注册绑定失效引起：软电话服务应重新 REGISTER 并只重试一次。
+test('phone service re-registers once and retries a 403 call rejection', async () => {
+  const notifier = new EventEmitter();
+  let attempts = 0;
+  let refreshes = 0;
+  notifier.getLiveCalls = () => [];
+  notifier.getLiveDialog = () => null;
+  notifier.startLiveCall = async () => {
+    attempts += 1;
+    if (attempts === 1) {
+      throw new Error('拨号失败：SIP 呼叫失败：403 Forbidden');
+    }
+    return { callId: 'c-retry', state: 'active', peer: '121', direction: 'outbound' };
+  };
+  notifier.refreshRegistration = async () => {
+    refreshes += 1;
+  };
+  const config = normalizeConfig({
+    server: '127.0.0.1',
+    username: 'notify',
+    password: 'test-password',
+    register: true,
+    recipients: { 测试员: '121' },
+  });
+  const phone = new SipPhoneService({
+    ctx: {},
+    getConfig: () => config,
+    notifier,
+    log: () => {},
+  });
+  try {
+    const result = await phone.dial({ number: '121', mode: 'softphone' });
+    assert.equal(attempts, 2);
+    assert.equal(refreshes, 1);
+    assert.equal(result.call.callId, 'c-retry');
+  } finally {
+    await phone.dispose();
+  }
 });

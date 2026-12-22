@@ -1,6 +1,6 @@
-# DSH SIP 语音通知
+# DSH SIP 通话与语音通知
 
-把 SIP 电话接入 DeepSeek Harness 的 Host + Client 插件：复用 DSH 的 `textToSpeech` 把文字合成语音，经 SIP/RTP 呼出；需要时采集对方回复，交给 DSH `speechToText` 转写，或用 DSH `llm` 对带选项的电话确认做归类。支持 SIP over UDP/TCP/TLS、SDES-SRTP 和可视化配置。
+把 SIP 电话接入 DeepSeek Harness 的 Host + Client 插件：复用 DSH 的 `textToSpeech` 把文字合成语音，经 SIP/RTP 呼出；需要时采集对方回复，交给 DSH `speechToText` 转写，或用 DSH `llm` 对带选项的电话确认做归类。左侧面板提供拨号盘、来电接听/拒接、浏览器实时双向语音、AI 语音接听/播报、通话记录和基于 SIP MESSAGE 的短信会话。支持 SIP over UDP/TCP/TLS、SDES-SRTP 和可视化配置。
 
 | 能力 | 入口 | 默认状态 |
 |---|---|---|
@@ -8,8 +8,10 @@
 | 带选项的电话确认，同一通电话最多两轮 | 工具 `sip_ask_decision`、技能 `/sip-phone-confirm` | 需开启 `decisionEnabled` |
 | 任务完成后的单向简报 | 工具 `sip_notify_completion`、技能 `/sip-phone-complete` | 需开启 `completionNotifyEnabled` |
 | 权限审批电话兜底（含 Auto review 的待用户授权请求） | `approval/request` 监听器 | 需开启 `approvalPhoneEnabled` |
+| 软电话拨号、来电接听、实时双向语音、AI 语音接听/播报 | 左侧 **SIP 通话** 面板 | 默认启用（`inboundEnabled`/`smsEnabled`） |
+| SIP MESSAGE 短信收发与本地会话记录 | 左侧 **SIP 通话** → **短信** | 默认启用，需要 SIP 服务器支持 MESSAGE |
 
-所有功能共用配置中的通知对象别名、SIP 连接和同一个并发闸门：同一时刻只允许一通外呼。插件不保存通知、决定、授权或录音，运行状态都在内存中。
+所有电话功能共用配置中的 SIP 连接和同一个并发闸门：同一时刻只允许一通电话（来电/实时外呼/通知类外呼互斥）。插件不保存通知正文、决定、授权或录音；呼叫日志默认开启，向 `$DSH_HOME/logs/sip-notify-calls.jsonl`（通常为 `~/.dsh/logs/sip-notify-calls.jsonl`）追加呼叫元数据、短信记录（含短信正文）和 AI 通话转写，可用 `callLogEnabled: false` 关闭。
 
 ## 文档导航
 
@@ -72,7 +74,7 @@ npm ci
 
 ### 可视化表单
 
-配置页由 `client.js` 通过 `plugins.row.config` 插槽注册，表单字段与 Host 的 `Config` schema 对应，分为“SIP 服务器与账号”“TLS 与加密媒体”“通知对象”“电话确认、任务完成通知与自动审查”“高级选项”等区域。保存使用 DSH 配置接口并带 revision 冲突检查；Host 侧还会再次做规范化校验，因此表单校验和 Host 规则不一致的草稿不会被静默写入。
+配置页由 `client.js` 通过 `plugins.row.config` 插槽注册，表单字段与 Host 的 `Config` schema 对应，分为“SIP 服务器与账号”“TLS 与加密媒体”“通知对象”“电话确认、任务完成通知与自动审查”“高级选项”等区域。保存使用 DSH 配置接口并带 revision 冲突检查；Host 侧还会再次做规范化校验，因此表单校验和 Host 规则不一致的草稿不会被静默写入。客户端还通过 `sidebar.panellist` 与 `main` 插槽在左侧导航注册“SIP 通话”入口，点击后显示拨打记录面板。
 
 - 直接填写的 SIP 密码会以明文保存在 DSH profile 的插件配置中。不想落在这里时，留空 `password`，改用 DSH 凭据或密码文件。
 - 配置是根级 volatile 引用，每次操作都会重新读取。通知对象、文案、模板、开关和超时在下次操作时生效；`server`、端口、传输方式、TLS 身份、RTP 端口范围等建栈参数变化后，下一个操作会先停掉旧 SIP 栈再重建，正在进行的通话不受影响。关闭 `register` 后也不再续期注册。
@@ -95,13 +97,20 @@ npm ci
 | `recipients` | `{}` | “别名 → SIP 号码/分机号”映射；号码是 SIP 用户部分，不是完整 URI；别名为 1–60 个字符 |
 | `defaultRecipient` | 空 | 工具省略 `recipient` 时使用；只有一个通知对象时自动取它 |
 | `register` | `true` | 是否先发 REGISTER（由插件自行实现）再 INVITE；设为 `false` 时直接对 INVITE 做 Digest 认证 |
-| `registerExpiresSeconds` | `300` | REGISTER 有效期，30–3600 秒；成功后约按 80% 周期续期（最短 5 秒） |
+| `registerExpiresSeconds` | `300` | REGISTER 有效期，30–3600 秒；成功后约按 80% 周期续期（不低于 100 毫秒） |
 | `registerTimeoutMs` | `10000` | 单次 REGISTER 超时，1000–60000 ms |
 | `ringTimeoutMs` | `30000` | 呼叫等待应答上限，2000–120000 ms；超时发 CANCEL |
 | `ttsTimeoutMs` | `45000` | 单次语音合成超时，1000–120000 ms |
 | `speakDelayMs` | `250` | 接通后到开始播放前的等待，0–5000 ms |
 | `hangupDelayMs` | `250` | 播放/收音结束后到发 BYE 前的等待，0–5000 ms |
 | `hangupWaitMs` | `1500` | 等待 BYE 应答的时间，100–5000 ms；超时后本地强制清理对话 |
+| `callLogEnabled` | `true` | 是否记录呼叫/短信日志；设为 `false` 后不写入任何记录（面板仍可实时显示本次会话的通话与收到的短信） |
+| `callLogFile` | 空（使用默认路径） | 呼叫/短信记录 JSONL 文件的绝对路径；留空使用 `$DSH_HOME/logs/sip-notify-calls.jsonl`（未设置 `DSH_HOME` 时为 `~/.dsh/logs/sip-notify-calls.jsonl`）。追加呼叫元数据、短信记录（含正文）和 AI 通话转写；不记录原始音频；写入失败不影响通话/短信 |
+| `inboundEnabled` | `true` | 是否接听入站 SIP 来电；关闭后对来电返回忙线/拒绝 |
+| `inboundGreeting` | `您好，这里是 DeepSeek 语音助理，请讲。` | AI 接听时先朗读的问候语，最多 300 字 |
+| `smsEnabled` | `true` | 是否启用 SIP MESSAGE 短信收发；需要 SIP 服务器支持 MESSAGE |
+| `smsMaxChars` | `1000` | 单条短信最大字符数，1–2000；超长在发送前拒绝 |
+| `smsTimeoutMs` | `10000` | 单条 SIP MESSAGE 等待最终响应的超时，1000–60000 ms |
 | `localPort` | `5070` | 本机 SIP 端口；同一台机器只应运行一个占用该端口的实例 |
 | `publicAddress` | 空（自动探测） | 写进 SDP/Contact 的本机地址；多网卡、NAT 或服务器不在同网段时应显式填写 |
 | `rtpPortMin` / `rtpPortMax` | `16000` / `16100` | 本机 RTP UDP 端口范围，1024–65535；至少相差 1（至少两个端口） |
@@ -137,6 +146,35 @@ npm ci
 4. 启动 DSH 时继承的同名环境变量。
 
 不要把真实密码、私钥或 profile 配置提交到仓库。仓库的 `.gitignore` 已排除 `secrets/`、`*.local.json`、`node_modules/` 和测试临时目录。
+
+### 呼叫日志
+
+呼叫日志默认开启。每次实际通话（普通通知、电话确认、完成通知、审批电话、手动外呼、来电）结束后追加一行 `event: "call"` JSON Lines；短信收发追加 `event: "sms"`。默认文件是 `$DSH_HOME/logs/sip-notify-calls.jsonl`（通常为 `~/.dsh/logs/sip-notify-calls.jsonl`），也可在高级选项把 `callLogFile` 设为其他绝对路径：
+
+```json
+{"event":"call","kind":"notify","outcome":"completed","ok":true,"recipient":"店长","startedAt":"2026-12-23T00:00:00.000Z","endedAt":"2026-12-23T00:00:03.200Z","durationMs":3200,"callId":"...","answeredAt":"...","audioCodec":"Opus","audioCodecId":"opus","audioMs":3000,"rtpPacketsSent":150,"rounds":0,"replyAudioMs":0,"speechDetected":false,"listenEndedReason":null}
+{"event":"sms","id":"...","direction":"in","peer":"1001","text":"明天几点开会？","timestamp":"2026-12-23T00:00:05.000Z","status":"received"}
+```
+
+- 呼叫记录包含类型、结果、起止时间与耗时、收件人**别名**或对方 SIP 用户、callId、编码、音频/RTP/轮次统计，以及失败时的错误文本（最多 500 字符）。AI 接听与 AI 外呼额外写入 `ai: true`、`broadcastText`（问候语/播报原文）和 `transcript`（对方回复）；普通通知与确认电话不写入口播正文或转写。短信记录包含方向、对端 SIP 用户、短信正文、时间与状态。不记录原始音频、完整电话号码、密码、TLS 配置或 SIP 认证头。
+- 日志器每次写入前重新读取 `callLogEnabled` 与 `callLogFile`；`callLogEnabled: false` 时完全不写，`callLogFile` 留空使用默认路径，父目录不存在时会创建，新文件在支持权限位的平台以 `0600` 创建。同一实例的写入串行追加，避免并发行交错。
+- 写入失败只通过插件诊断日志告警，不影响呼叫结果或忙标志；卸载插件时会等待已入队的记录写完。日志不做自动轮转，长期运行请自行管理文件大小与访问权限。
+
+左侧导航的 **SIP 通话** 入口打开软电话面板：每秒通过 `GET /api/sip-notify/state` 读取实时通话、来电、联系人、短信会话与最近 100 条呼叫记录；通过 `POST /api/sip-notify/action` 执行拨号/接听/拒接/挂断/发送短信；实时音频通过同源 HTTP 路由传输：上行 `POST /api/sip-notify/audio/send`，下行 `GET /api/sip-notify/audio/recv?callId=...`（长轮询）。接口只允许已认证的 owner Peer 访问，日志文件路径始终取自 Host 配置，客户端不能指定任意文件。读取只取文件尾部约 512 KiB（最多 500 条），不会因为日志很大而整文件载入。
+
+### SIP 软电话、来电接听与短信
+
+左侧 **SIP 通话** 面板包含三个页签，布局铺满主内容区并直接使用 DSH 主题变量（跟随明暗/品牌皮肤）：
+
+- **拨号**：圆形拨号盘（0–9、*、#、退格）、号码输入框、联系人快捷选择。支持两种模式：
+  - **实时通话**：点击拨打后由浏览器采集麦克风（`getUserMedia` + Web Audio），降采样为 8 kHz PCM16，每 20 ms 一帧经 HTTP 音频接口送入 Host 编码为 PCMU RTP；对方 RTP 解码后按批（最多 5 帧）长轮询回传，浏览器预缓冲后播放以吸收调度抖动。接通后若浏览器尚未送出音频（或用户静音），Host 每 20 ms 发送静音 PCMU 帧维持 NAT 映射，并触发 121 这类收到 RTP 后才播音的自动台。需要页面运行在允许麦克风的上下文（localhost/HTTPS）并由用户授权。
+  - **AI 语音播报**：输入要朗读的文本，Host 用 DSH `textToSpeech` 合成并播放；开启 `recognizeSpeech` 时采集对方回复并用 `speechToText` 转写，结果显示在面板提示中。
+- **通话记录**：展示最近 100 条呼叫记录（成功/失败、类型、收件人、时间、耗时、编码、错误，以及 AI 通话的“播报内容”和“对方回复”）；联系人号码可一键回拨。
+- **短信**：按对端 SIP 用户分组会话；支持选择联系人或输入号码、发送 SIP MESSAGE、展示收发气泡与时间。短信只通过 SIP MESSAGE 传输，**不会自动变成运营商 SMS**，需要 SIP 服务器/线路商支持并桥接。
+
+来电处理：SIP 服务器把 INVITE 路由到本机 `localPort` 后，客户端根作用域的 `shell.overlay` 会在**任意页面**弹出顶部接听界面，并用 Web Audio 合成循环响铃（440+480 Hz）；可直接 **接听**（浏览器实时音频）、**AI 接听**（播放 `inboundGreeting`、采集回复并转写后自动挂断）或 **拒接**。从全局弹窗接听后底部保留通话条，可静音或挂断；左侧 SIP 面板顶部仍显示振铃条。同一时刻只允许一通电话；正在通话或振铃时新的来电返回 486 Busy Here，新的外呼/通知工具报忙。
+
+当前语音边界：实时软电话**外呼**固定使用 PCMU；入站实时/AI 接听按对端 SDP 选择 **PCMU、PCMA 或 Opus**（只提供 G.722 等时回 488）。普通通知/确认/审批与 AI 外呼仍支持 Opus/G.722/PCMU。入站支持 SDES-SRTP（AES_CM_128_HMAC_SHA1_80），不支持入站 TLS、DTLS-SRTP 与多路并发通话。
 
 ## 工具与返回
 
@@ -232,21 +270,21 @@ npm ci
 
 ## 网络、编解码与兼容性
 
-- **信令**：支持 SIP over UDP、TCP 和 TLS 1.2+；对 REGISTER 和 INVITE 使用 Digest 认证；无人接听超过 `ringTimeoutMs` 后先发 CANCEL，再清理本地状态。TLS 仅作为出向客户端，不开放入站 TLS 监听。
+- **信令**：支持 SIP over UDP、TCP 和 TLS 1.2+；对 REGISTER、INVITE 和出站 MESSAGE 使用 Digest 认证；无人接听超过 `ringTimeoutMs` 后先发 CANCEL，再清理本地状态。UDP/TCP 栈在 `localPort` 上接受入站 INVITE/MESSAGE；TLS 仅作为出向客户端，不开放入站 TLS 监听。
 - **TLS 证书**：默认校验证书和主机名。自签证书用 `tlsCaFile`；`tlsServerName` 用于服务器地址是 IP、证书签给域名的情况；`tlsVerify: false` 只建议临时排障。
 - **SDES-SRTP**：仅在 `transport: tls` 且 `srtp: true` 时提供 `RTP/SAVP` 与 `a=crypto`，使用 `AES_CM_128_HMAC_SHA1_80`；对出向 RTP 加密认证，对入向 RTP 用对方应答中的密钥解密。不支持 DTLS-SRTP、AES-GCM，当前未开启 SRTP 重放保护。
-- **编解码优先级**：SDP 同时 offer **Opus 24 kHz > G.722 16 kHz > G.711 μ-law PCMU 8 kHz**，按对方应答中出现的第一个我方支持的 payload type 选择。Opus 用 `opusscript`；G.722 通过系统 `ffmpeg` 的 `g722` 编解码器；PCMU 作为通用兜底。
+- **编解码优先级**：通知/确认/审批与 AI 外呼的 SDP 同时 offer **Opus 24 kHz > G.722 16 kHz > G.711 μ-law PCMU 8 kHz**，按对方应答中出现的第一个我方支持的 payload type 选择。实时软电话外呼只 offer **PCMU**；入站实时/AI 接听优先选择对方提供的 **PCMU**，其次 **PCMA**，对方只提供 Opus 时协商 **Opus**（48 kHz RTP / 24 kHz 编码），其余编码回 488。入站若对端 offer `RTP/SAVP` 或 `RTP/SAVPF` 且带兼容的 `a=crypto`，自动协商 SDES-SRTP（AES_CM_128_HMAC_SHA1_80）；DTLS-SRTP（`UDP/TLS/RTP/SAVPF` + fingerprint）仍不支持并回 488。Opus 用 `opusscript`；G.722 通过系统 `ffmpeg` 的 `g722` 编解码器；PCMU/PCMA 使用 vendored G.711 编解码器。
 - **音频前处理**：按目标 codec 的采样率做 Kaiser 窗抗混叠低通 FIR 重采样，再去直流、按有效语音 RMS 归一化并限制峰值，减少混叠和过载失真。RTP 音频按绝对单调时钟每 20 ms 排程一帧，每个 talkspurt 的首包设置 RTP marker。
 - **回复识别**：Opus/PCMU 边收边解码，连续语音达到 120 ms 后判定“在说话”，尾部静音超过 `silenceTimeoutMs` 即结束；G.722 没有进程内实时解码器，会收满 `listenTimeoutMs` 或到对方挂断后再整段解码，并按整段 RMS 判定 `speechDetected`。最终统一转为 16 kHz 单声道 WAV 交给 DSH `speechToText`。
-- **网络可达性**：本机需要能访问 `server:port`（按传输方式使用 UDP/TCP/TLS）；SIP 服务器需要能访问 `publicAddress:localPort`（UDP/TCP 信令）以及 `rtpPortMin`–`rtpPortMax` 内的 UDP 媒体端口。多网卡、NAT 或跨网段时请显式设置 `publicAddress`。
-- **不支持**：IPv6 字面量 `server`、入站呼叫、短信/即时通讯通知、重拨队列、持久化/跨重启恢复、PCMA、G.722.1、DTLS-SRTP、GCM、入站 TLS；SIP 中继对 From、域、认证 realm、外呼前缀或主叫号码有额外要求时，需要按线路商要求适配。
+- **网络可达性**：本机需要能访问 `server:port`（按传输方式使用 UDP/TCP/TLS）；SIP 服务器需要能访问 `publicAddress:localPort`（UDP/TCP 信令）以及 `rtpPortMin`–`rtpPortMax` 内的 UDP 媒体端口。多网卡、NAT 或跨网段时请显式设置 `publicAddress`。入站来电/短信在 `server` 为 IP 字面量时只接受来自该地址的请求；使用主机名时需由网络边界控制来源。
+- **不支持**：IPv6 字面量 `server`、入站 TLS、入站 G.722-only 协商、G.722.1、DTLS-SRTP、AES-GCM SRTP、多路并发通话、运营商 SMS 网关（仅 SIP MESSAGE）、MMS/即时通讯、重拨队列、除呼叫/短信日志外的持久化/跨重启恢复、日志轮转；SIP 中继对 From、域、认证 realm、外呼前缀或主叫号码有额外要求时，需要按线路商要求适配。
 
 ## 安全边界与限制
 
 - 普通通知 `sip_notify` 与任务完成通知都是单向播报，不会等待或自动执行业务动作；带选项确认只返回决定给 Agent，插件不替 Agent 执行后续操作。
 - 电话确认不是普通 DSH `ask_user_question` 的自动替代；权限审批电话只覆盖通过 `approval/request` 发起的审批请求。
 - 语音转写是不可信输入，分类器提示词要求只做选项归类并输出 JSON，但这不能完全消除模型误判或提示注入的影响；高风险操作应结合业务规则和人工判断。
-- 不持久化、不排队、不自动重试；同一时刻只允许一通外呼。识别和判定失败不会丢失已播放结果，也不会被当作同意/授权。
+- 不持久化通话/决策状态、不排队、不自动重拨电话；同一时刻只允许一通电话。呼叫日志默认开启，追加呼叫元数据、短信记录（含正文）与 AI 通话转写，不保存原始音频；可用 `callLogEnabled: false` 关闭。浏览器实时音频只经已认证的 owner HTTP 音频接口传输，不落盘。注册续期失败会在进程存活期间按退避重试，下一次操作也会在注册过期或栈重建后重新 REGISTER。识别和判定失败不会丢失已播放结果，也不会被当作同意/授权。
 
 更多细节见 [安全说明](docs/SECURITY.md)。
 
@@ -258,10 +296,10 @@ npm run check   # 用 scripts/check-syntax.mjs 对所有 .js/.mjs 跑 node --che
 npm test        # 依次运行 4 组离线测试
 ```
 
-- `test/notify.test.js`：Host/SIP 主链路，音频重采样与抗混叠、响度、RTP 节拍、WAV、配置/密码/schema、volatile 配置、SIP 栈重建、注册/认证/超时取消、TLS + SRTP、Opus/G.722/PCMU、回复识别与同一通电话两轮对话、TLS 错误处理。
+- `test/notify.test.js`：Host/SIP 主链路，音频重采样与抗混叠、响度、RTP 节拍、WAV、配置/密码/schema、volatile 配置、SIP 栈重建、注册/认证/超时取消、注册过期补注册、旧栈迟到响应防护、续期退避与清理、呼叫日志追加/路径切换/失败隔离/脱敏、日志尾部读取与 HTTP 路由、TLS + SRTP、Opus/G.722/PCMU、回复识别与同一通电话两轮对话、TLS 错误处理、入站 INVITE 振铃/接听、实时外呼 PCMU RTP、SIP MESSAGE 收发与中文编码。
 - `test/dialogue.test.js`：对话配置、选项归一化、模板与长度限制、LLM 分类解析与模型路由、两轮澄清、失败/静音/不明确不放行、完成通知、审批电话映射、宽限期与取消/忙线桥接。
-- `test/plugin.test.js`：三个开关默认关闭、工具/技能/前置审批监听器注册、关闭时拒绝、审批桥委托。
-- `test/client.test.js`：客户端注册与中英词典、表单分区与读写、保存全部字段、传输联动、只读/加载状态、客户端默认值与 Host `DIALOGUE_DEFAULTS` 一致性。
+- `test/plugin.test.js`：三个开关默认关闭、工具/技能/前置审批监听器注册、关闭时拒绝、审批桥委托、呼叫日志/状态/动作路由注册。
+- `test/client.test.js`：客户端注册与中英词典、表单分区与读写、保存全部字段、传输联动、只读/加载状态、客户端默认值与 Host `DIALOGUE_DEFAULTS` 一致性、左侧入口、拨号盘、来电控制、全局 `shell.overlay` 来电弹窗、Toast、AI 记录展示、通话记录与短信会话渲染。
 
 测试使用仓库内的本地模拟 SIP 服务器（`test/mock-sip-server.js`）和自签测试证书，不访问真实线路。未安装带 G.722 编码器的 ffmpeg 时，对应测试会自动跳过。真实 SIP 线路的兼容性仍需按你的线路商做一次人工联调验证。
 
@@ -274,6 +312,7 @@ lib/config*.js          配置 schema、规范化、收件人白名单和文本�
 lib/tools/notify.js     普通通知工具 sip_notify
 lib/dialogue/           口播模板、参数校验、LLM 归类、确认/完成通知编排
 lib/approval/           权限审批电话桥
+lib/phone/              软电话状态/动作服务与音频桥（HTTP 长轮询；保留可选 WebSocket 路由）
 lib/speech/             DSH textToSpeech / speechToText 适配
 lib/sip/                SIP 注册/呼叫、SRTP、TLS 与无状态工具
 lib/media/              重采样、编解码、RTP 节拍、回复采集、ffmpeg 适配

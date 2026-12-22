@@ -27,13 +27,16 @@
 - `lib/sip/`：SIP 注册/呼叫/Digest/CANCEL、栈生命周期、TLS 与 SDES-SRTP；不知道选项或模型。
 - `lib/media/`：Kaiser 窗 FIR 重采样、响度整形、Opus/G.722/PCMU、20 ms RTP 节拍和回复采集；不接触 DSH 服务。
 - `lib/speech/`：DSH `textToSpeech` / `speechToText` 适配；`lib/dialogue/`：口播模板、输入校验、LLM 归类、确认与完成通知编排；`lib/approval/phone-bridge.js`：审批请求的电话兜底。
+- `lib/call-log.js`：默认开启的呼叫/短信记录日志器，把呼叫元数据、短信记录（含正文）与 AI 通话的播报原文/转写追加为 JSONL（可用 `callLogEnabled: false` 关闭）；提供 `readRecent()`、`readMessages()` 与只读 Fetch 路由处理函数供左侧软电话面板使用；不记录普通通知/确认电话的口播正文、原始音频、密码或完整号码，写入失败不影响通话或短信。
+- `lib/phone/service.js` 与 `lib/phone/media-bridge.js`：`SipPhoneService` 聚合面板状态与拨号/接听/拒接/挂断/短信动作，AI 接听复用 DSH TTS/STT；`CallMediaBridge` 提供 HTTP 音频上行/长轮询下行（`/api/sip-notify/audio/send|recv`），并在已认证的 owner WebSocket 上保留可选实时通道，音频不落盘。
 - `lib/tools/notify.js` 与 `lib/dialogue/tools.js`：只做工具层校验和结果渲染；`lib/runtime-skills.js`：三个内置技能提示词。
-- `client.js` 必须保持单文件 UMD 工厂，由 DSH 客户端模块加载器加载；不能拆成 ESM 或导入 Host 模块。它持有 `zh`/`en` 词典和 `DIALOGUE_DEFAULTS`/数值范围的副本，由 `test/client.test.js` 防止与 Host 漂移。
+- `client.js` 必须保持单文件 UMD 工厂，由 DSH 客户端模块加载器加载；不能拆成 ESM 或导入 Host 模块。它持有 `zh`/`en` 词典和 `DIALOGUE_DEFAULTS`/数值范围的副本，由 `test/client.test.js` 防止与 Host 漂移。除配置页、`sidebar.panellist`、`main` 面板外，还注册根作用域 `shell.overlay` 全局来电弹窗与 Web Audio 响铃；切换主面板时不能丢失来电提醒。
 - `vendor/vexyl-sip/` 是 `@vexyl.ai/sip` 1.0.4 的 CommonJS 修改副本（经 `createRequire` 加载），不是普通 npm 依赖。本地改动用 `dsh-sip-notify patch` 标记，尽量局部化；升级时保留并重贴补丁、更新版本说明和 `THIRD_PARTY_NOTICES.md`，再跑完整测试。
 
 ## 必须保持的行为约定
 
-- 运行状态只在内存中：不做持久化、排队、重拨或跨重启恢复。除用户配置的绝对路径（`passwordFile`、`tlsCaFile`、`tlsCertFile`、`tlsKeyFile`）外，运行时不要读写仓库内文件。
+- 运行状态只在内存中：不做排队、重拨或跨重启恢复。呼叫日志默认开启，只向 `$DSH_HOME/logs/sip-notify-calls.jsonl`（或用户配置的 `callLogFile` 绝对路径）追加呼叫元数据、短信记录（含正文）与 AI 通话的播报原文/转写，可用 `callLogEnabled: false` 关闭；除此之外，运行时只读取用户配置的绝对路径（`passwordFile`、`tlsCaFile`、`tlsCertFile`、`tlsKeyFile`），不要读写仓库内文件。
+- SIP 软电话与短信默认启用（`inboundEnabled`、`smsEnabled`）；实时软电话外呼固定 PCMU，入站实时/AI 接听按远端 SDP 协商 PCMU、PCMA 或 Opus（其余编码回 488），支持 SDES-SRTP（AES_CM_128_HMAC_SHA1_80），不支持入站 TLS/DTLS-SRTP；通知/确认/审批与 AI 外呼支持 Opus/G.722/PCMU；入站仅支持 UDP/TCP；短信只走 SIP MESSAGE，不是运营商 SMS 网关。浏览器实时音频通过受认证的 owner HTTP 音频接口（或可选 WebSocket）传输，不保存音频文件。
 - 所有工具共用同一并发闸门，同一时刻只允许一通外呼；忙时直接报错或按审批桥约定让位，不并发拨号、不排队重试。
 - `decisionEnabled`、`completionNotifyEnabled`、`approvalPhoneEnabled` 默认全部关闭。关闭时工具仍注册给模型但在执行/拨号前拒绝；关闭审批电话时监听器立即委托 `next()`。
 - 只有分类器返回明确选项且置信度达阈值，才是 `confirmed` 或 `allowed-once`。`unclear`、静音、识别失败、模型失败、未接通、忙线和任何技术错误都不能当成同意或授权。只有部分审批结果会映射为 `allowed-once` / `rejected` / `cancelled`；其余一律 fail-closed 为 `unavailable`。

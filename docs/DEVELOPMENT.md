@@ -20,22 +20,23 @@ npm run check
 
 | 文件 | 覆盖内容 |
 |---|---|
-| `test/notify.test.js` | 音频重采样/抗混叠/响度/WAV、RTP 20 ms 绝对节拍、配置与密码校验、`Config` schema、volatile 配置重读、连接参数变化重建 SIP 栈、SIP 注册认证、直接 INVITE、无人接听取消、TLS + SRTP、Opus/G.722/PCMU 双向媒体、回复识别、同一通电话两轮对话、SNI 与 TLS 失败处理 |
+| `test/notify.test.js` | 音频重采样/抗混叠/响度/WAV、RTP 20 ms 绝对节拍、配置与密码校验、`Config` schema、volatile 配置重读、连接参数变化重建 SIP 栈、SIP 注册认证、注册过期补注册、旧栈迟到响应防护、续期退避与清理、呼叫日志 JSONL 追加/路径切换/失败隔离/卸载清理/元数据脱敏、日志尾部读取与只读 HTTP 路由、直接 INVITE、无人接听取消、TLS + SRTP、Opus/G.722/PCMU 双向媒体、回复识别、同一通电话两轮对话、SNI 与 TLS 失败处理、入站 INVITE 振铃/接听、实时外呼 PCMU RTP、SIP MESSAGE 收发与中文编码 |
 | `test/dialogue.test.js` | 对话默认值/校验、选项归一化、模板变量与字数、LLM 分类解析与路由、两轮澄清、不明确/静音/ASR/模型失败、完成通知、审批电话结果映射、宽限期、取消与忙线桥接 |
-| `test/plugin.test.js` | 三个开关默认关闭、三个工具/三个技能/前置审批监听器注册、关闭时拒绝、关闭时委托 |
-| `test/client.test.js` | 客户端注册与双语词典、表单渲染、只读/加载/不可用状态、保存全部字段、传输联动与校验、客户端/ Host 默认值一致 |
-| `test/mock-sip-server.js` | 测试用 SIP 服务（非测试文件），独立实现 Digest 与 SRTP 对端校验，支持注入回复音频 |
+| `test/plugin.test.js` | 三个开关默认关闭、三个工具/三个技能/前置审批监听器注册、关闭时拒绝、关闭时委托、呼叫日志/状态/动作路由注册 |
+| `test/client.test.js` | 客户端注册与双语词典、配置表单渲染、只读/加载/不可用状态、保存全部字段、传输联动与校验、客户端/ Host 默认值一致、左侧入口、拨号盘、来电控制、通话记录与短信会话渲染 |
+| `test/mock-sip-server.js` | 测试用 SIP 服务（非测试文件），独立实现 Digest、SRTP 与 MESSAGE 对端校验，支持注入回复音频 |
 
 测试会启动本地端口并使用随机化的 SIP/RTP 端口。若并行运行多个测试进程，可能发生端口冲突，建议串行执行 `npm test`。测试临时目录固定为 `test/.tmp-*` 并已被 `.gitignore` 排除。
 
 ## 代码约定
 
 - ESM（`package.json` 的 `"type": "module"`），Node 内置模块加 `node:` 前缀；`vendor/vexyl-sip` 保持 CommonJS，由 `createRequire` 引入。
+- 浏览器实时音频默认使用 HTTP 上行 + 长轮询（`lib/phone/media-bridge.js`）与 Web Audio；`ws` 仅保留为可选 WebSocket 通道。修改音频协议时同步 `client.js` 的 `createSoftphoneAudio()` 与 `CallMediaBridge`。
 - Host 与 Client 代码注释使用中文，并保持“为什么这样做”的说明，而不是复述代码。
 - 自身代码使用 2 空格缩进、单引号、分号、尾随逗号；`vendor/` 沿用上游风格。源文件统一 LF 换行（见 `.gitattributes` / `.editorconfig`）。
 - `lib/` 按职责分层：`lib/dialogue/` 不处理 SIP，`lib/sip/` 不处理选项/模型，`lib/media/` 不接触 DSH 服务，`lib/tools/` 只做工具层校验和结果渲染；新增功能优先放在已有分层中，不要把业务逻辑堆回 `index.js`。
 - `client.js` 必须保持单文件 UMD 工厂：DSH 通过 `window.__ModuleLoader__.load()` 加载它，不能拆成浏览器端 ESM 依赖。
-- 运行时不要读写仓库内文件；只有 `passwordFile`、`tlsCaFile`、`tlsCertFile`、`tlsKeyFile` 按用户配置的绝对路径读取。
+- 运行时不要读写仓库内文件；只有 `passwordFile`、`tlsCaFile`、`tlsCertFile`、`tlsKeyFile` 按用户配置的绝对路径读取；呼叫日志默认开启，只向默认路径（`$DSH_HOME/logs/sip-notify-calls.jsonl`）或用户配置的 `callLogFile` 绝对路径追加呼叫元数据，`callLogEnabled: false` 时完全不写，不得记录正文、转写、原始音频或完整号码。
 - 所有外部输入（模型参数、配置、SIP 对端数据、语音转写、LLM 输出）都要在边界处做形状/范围校验；新增错误路径时确保不放行、不遗留忙标志、不泄漏资源。
 
 ## 修改配置项

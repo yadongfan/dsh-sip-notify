@@ -143,8 +143,9 @@ class FakeNotifier {
 
   // 模拟同一通电话内“播放→收音→onReply”循环：只有回调返回 nextSource 才继续下一轮，
   // 最后汇总各轮统计与应答元数据；failConverse 在进入循环前抛出以模拟拨号失败。
-  async converse(target, source, signal, { maxRounds, onReply }) {
-    this.converseCalls.push({ target, source, signal, maxRounds });
+  async converse(target, source, signal, options) {
+    const { maxRounds, onReply, kind } = options;
+    this.converseCalls.push({ target, source, signal, maxRounds, kind });
     if (this.failConverse) {
       throw this.failConverse;
     }
@@ -409,6 +410,7 @@ test('DialogueService confirms on the first clear answer after one question', as
   assert.equal(harness.notifier.converseCalls.length, 1);
   // 最多两轮由业务层通过 maxRounds 传入；整个流程只复用这一个 converse 调用。
   assert.equal(harness.notifier.converseCalls[0].maxRounds, 2);
+  assert.equal(harness.notifier.converseCalls[0].kind, 'decision');
   // 首轮与澄清问句都在拨号前合成，因此即使首轮即确认也有两条 TTS 文本。
   assert.equal(harness.tts.texts.length, 2);
   assert.match(harness.tts.texts[0], /请回答：同意，或者不同意/);
@@ -536,6 +538,7 @@ test('DialogueService completion notice is one-way and uses the short result', a
   assert.equal(result.message, '客户，任务已完成。已处理完成，共 4 项。');
   assert.equal(harness.notifier.notifyCalls.length, 1);
   assert.equal(harness.notifier.notifyCalls[0].options.capture, false);
+  assert.equal(harness.notifier.notifyCalls[0].options.kind, 'completion');
   assert.match(harness.tts.texts[0], /任务已完成/);
 });
 
@@ -553,6 +556,7 @@ test('DialogueService maps approval-phone replies to one-shot allow/reject outco
   });
   assert.equal(outcome, 'allowed-once');
   assert.equal(allow.notifier.converseCalls.length, 1);
+  assert.equal(allow.notifier.converseCalls[0].kind, 'approval');
   assert.match(allow.tts.texts[0], /删除临时文件/);
 
   const reject = makeHarness({

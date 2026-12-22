@@ -167,6 +167,7 @@ export async function startMockSipServer(options = {}) {
     lastOfferMedia: null,
     answerCodec: answerCodecDef.id,
     errors: [],
+    messages: [],
     transport,
     srtp: useSrtp,
   };
@@ -434,6 +435,18 @@ export async function startMockSipServer(options = {}) {
       }
       stats.registrations += 1;
       instance.send(response);
+      return;
+    }
+
+    if (request.method === 'MESSAGE') {
+      // SIP MESSAGE 是无对话的独立请求：记录正文并回 200 OK，供短信发送测试断言。
+      stats.messages.push({
+        headers: request.headers,
+        content: Buffer.isBuffer(request.content)
+          ? request.content.toString('utf8')
+          : Buffer.from(String(request.content ?? ''), 'binary').toString('utf8'),
+      });
+      instance.send(sip.makeResponse(request, 200, 'OK'));
       return;
     }
 
