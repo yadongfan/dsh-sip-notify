@@ -98,6 +98,8 @@ window.__ModuleLoader__.load({
       phoneIncoming: '来电',
       phoneIncomingTitle: 'SIP 来电',
       phoneIncomingHint: '正在等待接听',
+      phoneSettings: 'SIP 设置',
+      phoneSettingsUnavailable: '未找到 SIP 设置入口，请到插件页面打开。',
       phoneIncomingFrom: '来电来自',
       phoneActive: '通话中',
       phoneAiActive: 'AI 接听中…',
@@ -300,6 +302,8 @@ window.__ModuleLoader__.load({
       phoneIncoming: 'Incoming call',
       phoneIncomingTitle: 'Incoming SIP call',
       phoneIncomingHint: 'Waiting for you to answer',
+      phoneSettings: 'SIP settings',
+      phoneSettingsUnavailable: 'SIP settings are unavailable; open them from the Plugins page.',
       phoneIncomingFrom: 'Call from',
       phoneActive: 'In call',
       phoneAiActive: 'AI answering…',
@@ -1858,6 +1862,30 @@ window.__ModuleLoader__.load({
         gap: 12px;
         max-width: 100%;
         min-width: 0;
+      }
+      .sip-phone .sip-phone-icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        width: 36px;
+        height: 36px;
+        padding: 0;
+        border: 1px solid var(--sip-line);
+        border-radius: 10px;
+        background: transparent;
+        color: var(--sip-text);
+        cursor: pointer;
+        transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      }
+      .sip-phone .sip-phone-icon-btn:hover {
+        border-color: var(--sip-line-strong);
+        background: var(--sip-amber-soft);
+        color: var(--sip-amber);
+      }
+      .sip-phone .sip-phone-icon-btn:focus-visible {
+        outline: 2px solid var(--sip-amber);
+        outline-offset: 2px;
       }
       .sip-phone-status-dot {
         display: inline-flex;
@@ -3497,7 +3525,33 @@ window.__ModuleLoader__.load({
               type: 'button',
               className: 'sip-phone-secondary-btn',
               onClick: () => { void load(); },
-            }, t('callLogRefresh')))),
+            }, t('callLogRefresh')),
+            h('button', {
+              type: 'button',
+              className: 'sip-phone-icon-btn',
+              title: t('phoneSettings'),
+              'aria-label': t('phoneSettings'),
+              onClick: () => {
+                const opened = typeof props.openSettings === 'function' ? props.openSettings() : false;
+                if (!opened) {
+                  pushToast(t('phoneSettingsUnavailable'), 'error');
+                }
+              },
+            }, h('svg', {
+              width: 18,
+              height: 18,
+              viewBox: '0 0 24 24',
+              fill: 'none',
+              stroke: 'currentColor',
+              strokeWidth: 1.8,
+              strokeLinecap: 'round',
+              strokeLinejoin: 'round',
+              'aria-hidden': 'true',
+            },
+              h('circle', { cx: 12, cy: 12, r: 3 }),
+              h('path', {
+                d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z',
+              }))))),
         h('div', { className: 'sip-phone-tabs' },
           tabButton('dial', t('phoneDialTab')),
           tabButton('calls', t('phoneCallsTab')),
@@ -4032,6 +4086,34 @@ window.__ModuleLoader__.load({
         const t = typeof ctx.locale.bind === 'function'
           ? ctx.locale.bind(NS)
           : (key) => zh[key] || key;
+        // 设置图标通过 DSH 的 pluginNavigation 打开本插件配置页；服务由
+        // 插件管理器提供，可能晚于本插件就绪，所以用稳定包装函数延迟解析。
+        let openSettingsHandler = null;
+        const openSettings = () => {
+          if (typeof openSettingsHandler !== 'function') {
+            return false;
+          }
+          openSettingsHandler();
+          return true;
+        };
+        if (typeof ctx.inject === 'function') {
+          ctx.inject(['pluginNavigation'], (scope) => {
+            const navigation = scope.pluginNavigation
+              || (typeof scope.get === 'function' ? scope.get('pluginNavigation') : null);
+            if (!navigation) {
+              return;
+            }
+            openSettingsHandler = () => {
+              if (typeof navigation.openBundle === 'function') {
+                navigation.openBundle('@local/dsh-sip-notify');
+                return;
+              }
+              if (typeof navigation.openItem === 'function') {
+                navigation.openItem('sip-notify');
+              }
+            };
+          });
+        }
         // 词典与插槽均通过 ctx.effect 注册，卸载时自动撤销对应注册。
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'sip-notify: locale');
         ctx.effect(() => ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
@@ -4050,6 +4132,7 @@ window.__ModuleLoader__.load({
           name: 'main',
           key: 'sip-notify',
           locale: NS,
+          inject: () => ({ openSettings }),
         }, CallLogPanel)), 'sip-notify: call log page');
         // 根作用域来电层：挂到 shell.overlay 后切换任何主面板都不会卸载，
         // 来电时可在当前界面直接接听/拒接并听到响铃。

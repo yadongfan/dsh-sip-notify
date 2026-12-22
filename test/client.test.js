@@ -1038,3 +1038,64 @@ test('the shell overlay answers a call and sends hangup from the active bar', as
     }
   }
 });
+
+// 刷新旁边提供设置图标：点击调用注入的导航入口；入口不可用时用 Toast 提示。
+test('the dial panel exposes a settings icon that opens plugin settings', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    ok: true,
+    live: [],
+    incoming: [],
+    contacts: [],
+    messages: [],
+    features: { inbound: true, sms: true },
+    calls: [],
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  let opened = 0;
+  let renderer;
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, {
+        t,
+        openSettings: () => {
+          opened += 1;
+          return true;
+        },
+      }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const settings = renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-icon-btn')
+    ));
+    assert.ok(settings);
+    assert.equal(settings.props['aria-label'], 'SIP 设置');
+    assert.equal(settings.props.title, 'SIP 设置');
+    await TestRenderer.act(async () => {
+      settings.props.onClick();
+    });
+    assert.equal(opened, 1);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
