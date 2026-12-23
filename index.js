@@ -172,6 +172,10 @@ export function apply(ctx, rawConfig = {}) {
     await notifier.dispose();
     await callLogger.dispose();
   });
+  // 装配完成后立即预热 SIP 栈并 REGISTER：空闲时也保持号码在服务器上可被叫，
+  // 不能等到第一次外呼才注册（否则启动后来电会一直显示号码不存在）。start()
+  // 自带失败退避与 dispose 清理，不会阻塞插件装配或产生未处理拒绝。
+  void notifier.start();
 
   const dialogue = new DialogueService({ ctx, getConfig, notifier, log });
 

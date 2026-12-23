@@ -846,3 +846,85 @@ test('approval phone bridge returns cancelled on abort and fails closed when the
   assert.equal(await busy({}, async () => 'unavailable'), 'unavailable');
   assert.equal(askCalls, 0);
 });
+
+// 电话给出终态后，交给下游（DSH 转发到浏览器审批 UI）的请求 signal 必须被中止，
+// 桌面待审批提示才会自动消失；原始执行 signal 不能被中止（工具调用还要继续）。
+// 电话未定论（unavailable）时不得撤回桌面提示，继续等桌面回答。
+test('approval phone bridge withdraws a pending desktop prompt after a phone decision', async () => {
+  const external = new AbortController();
+  const handler = createApprovalPhoneHandler({
+    // 开启审批电话并设极短宽限期，桌面一直无人回答，最终由电话给出终态。
+    getConfig: () => ({ approvalPhoneEnabled: true, approvalPhoneDelayMs: 1 }),
+    // 模拟电话明确同意：这是终态，应结束请求并撤回桌面提示。
+    askApproval: async () => 'allowed-once',
+    // 无其它外呼，排除忙线分支干扰。
+    isBusy: () => false,
+  });
+  const request = { signal: external.signal };
+  let forwardedSignal;
+  let desktopWithdrawn = false;
+  // 模拟 DSH 的远端转发监听器：它捕获 request.signal 并一直等它中止，
+  // 相当于浏览器上的审批弹窗尚未被用户点击。
+  const pendingDesktop = () => new Promise((_resolve, reject) => {
+    forwardedSignal = request.signal;
+    const withdraw = () => {
+      desktopWithdrawn = true;
+      reject(new Error('desktop approval withdrawn'));
+    };
+    if (forwardedSignal.aborted) {
+      withdraw();
+      return;
+    }
+    forwardedSignal.addEventListener('abort', withdraw, { once: true });
+  });
+  const outcome = await handler(request, pendingDesktop);
+  assert.equal(outcome, 'allowed-once');
+  assert.ok(forwardedSignal, 'downstream listener must receive request.signal');
+  assert.notEqual(forwardedSignal, external.signal, 'downstream gets a bridge-controlled derived signal');
+  assert.equal(forwardedSignal.aborted, true, 'pending desktop approval is withdrawn after the phone decides');
+  assert.equal(desktopWithdrawn, true);
+  assert.equal(external.signal.aborted, false, 'the tool execution signal must stay live');
+
+  // 电话未取得明确结果时不能关闭桌面提示：继续等桌面作答，桌面拒绝后终止。
+  const external2 = new AbortController();
+  let releaseDesktop;
+  const desktopAnswer = new Promise((resolve) => { releaseDesktop = resolve; });
+  let forwarded2;
+  const handler2 = createApprovalPhoneHandler({
+    // 开启审批电话并设极短宽限期，让电话先返回 unavailable。
+    getConfig: () => ({ approvalPhoneEnabled: true, approvalPhoneDelayMs: 1 }),
+    // 模拟电话不明确/失败：不是终态，不能抢先用 unavailable 结束请求。
+    askApproval: async () => 'unavailable',
+    // 无其它外呼，排除忙线分支干扰。
+    isBusy: () => false,
+  });
+  const request2 = { signal: external2.signal };
+  const pending = handler2(request2, () => {
+    forwarded2 = request2.signal;
+    return desktopAnswer;
+  });
+  await wait(20);
+  assert.equal(forwarded2.aborted, false, 'an unclear phone attempt must leave the desktop prompt open');
+  releaseDesktop('rejected');
+  assert.equal(await pending, 'rejected');
+  assert.equal(forwarded2.aborted, true);
+  assert.equal(external2.signal.aborted, false, 'desktop rejection must not abort the tool execution signal');
+
+  // 关闭审批电话时完全不改写请求：下游拿到原始 signal。
+  const original = new AbortController();
+  const disabledRequest = { signal: original.signal };
+  const disabled = createApprovalPhoneHandler({
+    // 关闭审批电话：直接委托 next()，不参与撤回逻辑。
+    getConfig: () => ({ approvalPhoneEnabled: false, approvalPhoneDelayMs: 0 }),
+    // 若逻辑错误地调用电话路径会返回允许，用于证明关闭时不拨号。
+    askApproval: async () => 'allowed-once',
+    // 关闭分支与忙标志无关。
+    isBusy: () => false,
+  });
+  let forwarded;
+  assert.equal(await disabled(disabledRequest, async () => {
+    forwarded = disabledRequest.signal;
+    return 'rejected';
+  }), 'rejected');
+  assert.equal(forwarded, original.signal, 'disabled bridge must not replace request.signal');
+});

@@ -9,7 +9,7 @@ provided. Nothing in this file changes those licenses.
 ## Vendored code
 
 `vendor/vexyl-sip/` is a modified copy of `@vexyl.ai/sip` 1.0.4 (MIT License,
-copyright its contributors). The original license text is kept in
+copyright its contributors; local package metadata version `1.0.4-dsh.4`). The original license text is kept in
 `vendor/vexyl-sip/LICENSE`. Local modifications are described in
 `vendor/vexyl-sip/README.md` and are marked with `dsh-sip-notify patch`
 comments where practical. In summary, the local copy adds:
@@ -19,6 +19,9 @@ comments where practical. In summary, the local copy adds:
 - multi-codec SDP offer construction;
 - inbound codec and SDES-SRTP negotiation in SDP answers (PCMU/PCMA/Opus);
 - RTP timestamp advancement using the negotiated codec's RTP clock.
+- configurable outbound stream idle handling / TCP keepalive, plus outbound
+  stream-close callbacks with the original target host for registration flow
+  tracking.
 
 The vendored code is used for SIP signalling, digest authentication, SDP/RTP
 packet handling, and the G.711 PCMU codec.
@@ -51,6 +54,12 @@ the React packages are Copyright Meta Platforms, Inc. and affiliates).
   FFmpeg builds are LGPL-2.1-or-later (some builds include GPL components); the
   license of your installed build applies. If FFmpeg or its G.722 encoder is
   not available, G.722 is omitted from the SDP offer.
-- **DSH services** (`textToSpeech`, `speechToText`, `llm`) and the configured
-  SIP server/PBX are provided by the user's environment; their terms and data
-  handling policies apply separately.
+- **Xiaomi MiMo TTS** is an optional external service invoked only when the
+  user selects `ttsProvider: xiaomi` and supplies their own API key. The plugin
+  sends the target speech text (and optional style instruction, voice design
+  description, or Base64 voice sample) to `https://api.xiaomimimo.com`; its
+  terms and data handling policies apply separately. No Xiaomi code is
+  redistributed or bundled.
+- **DSH services** (`textToSpeech` when `ttsProvider` is `dsh`,
+  `speechToText`, `llm`) and the configured SIP server/PBX are provided by the
+  user's environment; their terms and data handling policies apply separately.

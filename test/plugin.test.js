@@ -218,6 +218,11 @@ test('the Host registers the call log, phone state, and action routes when conne
   assert.deepEqual(state.messages, []);
   assert.equal(state.features.inbound, true);
   assert.equal(state.features.sms, true);
+  // 状态接口同时给出真实注册快照，供面板区分就绪/未连接/注册中；
+  // 该用例为未配置服务器，所以应明确报告未配置而非假“就绪”。
+  assert.equal(state.registration.configured, false);
+  assert.equal(state.registration.registered, false);
+  assert.equal(state.registration.stackActive, false);
   assert.equal(routes[2].path, '/api/sip-notify/action');
   assert.deepEqual(routes[2].methods, ['POST']);
   assert.equal(routes[3].path, '/api/sip-notify/audio/send');
@@ -315,6 +320,78 @@ test('phone service re-registers once and retries a 403 call rejection', async (
     assert.equal(attempts, 2);
     assert.equal(refreshes, 1);
     assert.equal(result.call.callId, 'c-retry');
+  } finally {
+    await phone.dispose();
+  }
+});
+
+// 未接来电提示只保存在运行期内存：state 暴露未确认列表，ack-missed 可逐条或全部清除，
+// 同一通 callId 重复事件不会重复提示；即使日志关闭也要能提示。
+test('phone service exposes and acknowledges runtime missed calls', async () => {
+  const notifier = new EventEmitter();
+  notifier.getLiveCalls = () => [];
+  notifier.getRegistrationState = () => ({
+    configured: true,
+    registerRequired: true,
+    registered: true,
+    stackActive: true,
+    expiresAt: null,
+  });
+  const config = normalizeConfig({
+    server: '127.0.0.1',
+    username: 'notify',
+    password: 'test-password',
+    recipients: { 店长: '1001', 值班: '1002' },
+  });
+  const phone = new SipPhoneService({
+    ctx: {},
+    getConfig: () => config,
+    notifier,
+    log: () => {},
+  });
+  try {
+    assert.deepEqual((await phone.state()).missed, []);
+    notifier.emit('missed-call', {
+      callId: 'missed-1',
+      peer: '1001',
+      peerAlias: '店长',
+      startedAt: '2026-12-23T00:00:00.000Z',
+      endedAt: '2026-12-23T00:00:05.000Z',
+      reason: 'ring-timeout',
+    });
+    notifier.emit('missed-call', {
+      callId: 'missed-1',
+      peer: '1001',
+      peerAlias: '店长',
+      startedAt: '2026-12-23T00:00:00.000Z',
+      endedAt: '2026-12-23T00:00:05.000Z',
+      reason: 'ring-timeout',
+    });
+    notifier.emit('missed-call', {
+      callId: 'missed-2',
+      peer: '1002',
+      peerAlias: '值班',
+      startedAt: '2026-12-23T00:01:00.000Z',
+      endedAt: '2026-12-23T00:01:04.000Z',
+      reason: 'cancelled',
+    });
+    const state = await phone.state();
+    assert.equal(state.missed.length, 2);
+    assert.deepEqual(state.missed.map((item) => item.callId), ['missed-1', 'missed-2']);
+    assert.equal(state.missed[0].peerAlias, '店长');
+    assert.equal(state.missed[1].reason, 'cancelled');
+
+    assert.deepEqual(await phone.action({ action: 'ack-missed', callId: 'missed-1' }), {
+      ok: true,
+      missed: 1,
+    });
+    assert.deepEqual((await phone.state()).missed.map((item) => item.callId), ['missed-2']);
+    assert.deepEqual(await phone.action({ action: 'ack-missed' }), { ok: true, missed: 0 });
+    assert.deepEqual((await phone.state()).missed, []);
+    await assert.rejects(
+      () => phone.action({ action: 'ack-missed', callId: 42 }),
+      /通话标识无效/,
+    );
   } finally {
     await phone.dispose();
   }

@@ -18,14 +18,14 @@
 - 三个功能各有独立开关 `decisionEnabled`、`completionNotifyEnabled`、`approvalPhoneEnabled`，默认全部关闭。关闭时对应工具仍注册给模型，但执行前立即拒绝且不拨号；审批电话开关关闭时 handler 直接委托 `next()`。
 - 确认电话和完成通知相互独立：确认后任务可能还要继续，插件不会自动追加完成通知；完成通知只由 Agent 显式调用。
 - 权限审批电话只是**审批应答器**：不实现或替代审查模型，不修改 DSH 的 `ask`/`never` 策略，不把审查器的拒绝或审查失败变成用户确认，也不产生“始终允许”或持久化授权。
-- 一通电话只问一件简短的事，不朗读长上下文、URL 或完整对话；超过口播字数上限时拒绝，不做静默截断。
-- 所有电话共用 `SipNotifier` 的同一个忙标志和 SIP 栈：同一时刻只允许一通外呼，不排队、不重试、不持久化通话或决策状态（默认仅追加呼叫元数据，可用 `callLogEnabled: false` 关闭）。
+- 一通电话只问一件简短的事，不朗读长上下文、URL 或完整对话；问题/原因/结果超长或以英文为主时先由模型概述/翻译，仍超过口播字数上限则拒绝，不做静默截断。
+- 所有电话共用 `SipNotifier` 的同一个忙标志和 SIP 栈：同一时刻只允许一通电话（含来电/实时外呼/通知类外呼互斥），不排队、不做业务重拨、不持久化通话或决策状态（默认追加呼叫元数据、短信记录与 AI 通话转写，可用 `callLogEnabled: false` 关闭；仅开启 `register` 的呼叫被 403 拒绝时重新注册后重试一次）。
 
 ## 2. 通用电话对话流程
 
 `DialogueService._runChoice()` 为一通确认/审批电话编排以下流程，`SipNotifier.converse()` 只负责“一次拨号、多轮播放/收音”，不知道选项、提示词或模型：
 
-1. **参数与开关校验**：调用方已按工具声明校验开关、`question`/`options` 或审批请求；归一化文本、选项 ID 和口播模板，并检查最终口播稿长度。任何一项失败都在语音合成和拨号前抛错或返回 `unavailable`。
+1. **参数与开关校验**：调用方已按工具声明校验开关、`question`/`options` 或审批请求；归一化文本、选项 ID 和口播模板。问题/结果/审批原因超长或以英文为主时先由模型概述/翻译，再检查最终口播稿长度；模型概述失败时沿用原文，仍放不下的确认/完成通知在语音合成和拨号前抛错，审批电话回退原文裁剪或通用问句。
 2. **预检**：依次确认 DSH `llm` 服务存在、判定模型 route 可解析、provider 已注册（服务支持时）、`speechToText` 可用、SIP 配置完整且当前不忙、密码可读取。预检不通过不消耗 TTS。
 3. **合成问题**：先合成首轮问句；`decisionMaxTurns > 1` 时同时预先合成澄清问句，这样第二轮不需要在通话中重新等 TTS。两个模板都会在 `buildDecisionSpeech()` 中渲染并做长度校验，但 `decisionMaxTurns: 1` 时只合成首轮。
 4. **一次拨号**：调用 `notifier.converse(target, openingSource, signal, { maxRounds, onReply })`，在同一通 SIP 对话内最多进行 `decisionMaxTurns`（1–2）轮“播放 → 收音”。
@@ -57,7 +57,7 @@
 - `recipient` 可省略，回退 `defaultRecipient`；必须是 `recipients` 中已登记的别名，原始电话号码会被拒绝。`question` 必填，经过空白归一化后不能为空。
 - `options` 可省略，默认是 `id: approve, label: 同意` 与 `id: reject, label: 不同意`。提供时必须是 2–6 项：工具 schema 只接受对象，对象至少带 `label`（也兼容内部归一化时的 `text` 字段）；`id` 可省略，按位置生成 `option_1`、`option_2`……；`description` 只传给分类模型，不朗读。
 - 选项 `id` 必须匹配 `^[A-Za-z][A-Za-z0-9_-]{0,31}$`，不能是保留值 `unclear`，且同一组内 `id` 与 `label` 都不能重复；`label` 不能超过 60 个字符。
-- 实际口播时，选项用“A，或者 B”或“A、B，或者 C”连接，整段首轮问句与澄清问句分别受 `shortSpeechMaxChars` 限制。超长时在拨号前抛出错误，并提示先缩短文案。
+- 实际口播时，选项用“A，或者 B”或“A、B，或者 C”连接，整段首轮问句与澄清问句分别受 `shortSpeechMaxChars` 限制。问题或问题成品超长、或以英文为主时，先让与判定同一路由的模型概述/翻译成预算内的中文（对外返回的 `question` 仍保留原始值）；概述失败时沿用原文，成品仍超长就在合成、拨号前抛出错误并提示先缩短文案，仍放得下的短英文照原文播报。
 
 ### 3.2 判定与返回值
 
@@ -78,7 +78,7 @@
 ```
 
 - `result` 必须是来自真实任务结果的一两句摘要；`recipient` 规则同确认电话。
-- 插件按 `completionMessageTemplate`（默认 `{{recipient}}，任务已完成。{{result}}`）生成最终口播稿，并检查 `shortSpeechMaxChars`。`result` 和 `recipient` 都会做空白归一化。
+- 插件按 `completionMessageTemplate`（默认 `{{recipient}}，任务已完成。{{result}}`）生成最终口播稿，并检查 `shortSpeechMaxChars`。`result` 和 `recipient` 都会做空白归一化；`result` 超长或以英文为主时先由同一模型路由概述/翻译成预算内的中文（对外返回的 `result` 仍保留原始值），概述失败时沿用原文，成品仍超长则在合成、拨号前抛错。
 - 它只做一次单向播放：`SipNotifier.notify()` 以 `capture: false` 调用，不接听、不识别、不判定。成功后返回 `ok: true`、`status: "played"`、`recipient`、`result`、`message`（最终口播稿）和通话概要；`assertConfigured`/TTS/SIP 阶段失败返回 `ok: false`、`status: "error"` 与 `error`。开关或参数/模板校验失败在进入 try 前抛出。
 - 它只由 Agent 在任务真正完成后调用，不会在确认电话结束后自动拨打，也不会触发其它电话。
 
@@ -99,7 +99,7 @@ DSH 已提供审批请求机制；实验性 Auto review 在工具执行前用模
 
 1. 读取配置失败或 `approvalPhoneEnabled !== true`：直接 `return next()`，不拨号。
 2. 请求的 `signal.aborted` 已为真：返回 `cancelled`。
-3. 开启时建立内部 `AbortController`，同步调用 `next()` 并注册宽限期定时器 `approvalPhoneDelayMs`；桌面结果与定时器并行等待。
+3. 开启时建立内部 `AbortController`，并把交给下游的 `request.signal` 替换为跟随原始信号、可由本桥主动中止的派生信号（不中止原始执行 signal）；同步调用 `next()` 并注册宽限期定时器 `approvalPhoneDelayMs`；桌面结果与定时器并行等待。
 4. 桌面/其它应答者返回**终态**（`allowed-once`、`rejected`、`cancelled`）时立即结束并中止电话尝试，不再拨打。桌面返回 `unavailable`（或未知值归一为 `unavailable`）不算终态：宽限期内继续等到定时器到期。
 5. 宽限期结束：
    - 请求已中止 → `cancelled`；
@@ -107,7 +107,7 @@ DSH 已提供审批请求机制；实验性 Auto review 在工具执行前用模
    - 否则调用 `DialogueService.askApproval(request, signal)`，复用第 2 节的识别 + 分类流程。
 6. `askApproval()` 先用 `approvalRecipient`（为空回退 `defaultRecipient`）和 `buildApprovalSpeech()` 准备问句；配置、收件人或模板错误在拨号前返回 `unavailable`。问句只使用审批请求提供的 `toolName`、`displayReason` / `reason`，DSH 当前审批请求不携带完整工具参数，模板不能编造参数细节。原因按模板已超出 `shortSpeechMaxChars` 或以英文为主时，先调用与电话判定相同的 DSH `llm` 服务把它概述（必要时翻译）成预算内的简短中文，再交给 `buildApprovalSpeech()`；概述失败、超时或输出为空只回退原文裁剪，不改变审批结果映射。
 7. 电话判定使用独立选项 `allow: 同意` 与 `deny: 不同意`。明确允许 → `allowed-once`；明确拒绝 → `rejected`；不明确、识别/模型失败、通信失败、配置错误 → `unavailable`；请求中止 → `cancelled`。未知回调值一律归为 `unavailable`。
-8. 任一 `finish(outcome)` 都会清除定时器、移除 abort 监听并中止内部控制器；`finished` 标志保证迟到结果不会覆盖已经返回的结果。电话返回终态后，迟到的桌面结果不生效；电话返回 `unavailable` 时，若桌面尚未结束则继续等待桌面，若桌面此前已结束则结束为桌面结果（`unavailable`）。
+8. 任一 `finish(outcome)` 都会清除定时器、移除原始 signal 上的 abort 监听、中止内部控制器，并中止派生 signal，让 DSH 网关向浏览器发出取消帧、自动撤下仍在等待的桌面审批提示；原始执行 signal 不会被中止，工具调用照常继续。`finished` 标志保证迟到结果不会覆盖已经返回的结果。电话返回终态后，迟到的桌面结果不生效；电话返回 `unavailable` 时不会调用 `finish()`，若桌面尚未结束则继续等待桌面（桌面提示保留），若桌面此前已结束则结束为桌面结果（`unavailable`）。关闭审批电话时完全不改写请求对象。
 9. 电话“同意”仅映射到当前这一个审批请求的一次性 `allowed-once`；不会写入配置、不产生“始终允许”，也不改变会话审批策略。
 
 ### 5.3 结果含义
@@ -176,9 +176,10 @@ DSH 已提供审批请求机制；实验性 Auto review 在工具执行前用模
 | 开关默认关闭；关闭时工具在拨号前拒绝；审批桥委托 `next()` | `plugin.test.js`：`disabled decision and completion tools fail before any call path is entered`、`disabled approval phone bridge delegates to the next answerer` |
 | 一轮明确即 `confirmed`；不明确时同一通电话澄清一轮；两轮仍不明确返回 `unclear` | `dialogue.test.js`：`DialogueService confirms on the first clear answer after one question`、`asks one clarifying round ...`、`never treats two unclear answers or silence as approval` |
 | 识别或模型失败不当作同意，且不被误归于 `unclear` 流程 | `dialogue.test.js`：`DialogueService reports recognition and model failures without approving` |
-| 超长口播稿在合成/拨号前拒绝（模型概述失败时） | `dialogue.test.js`：`DialogueService rejects overlong speech before any synthesis or call`、`decision and completion speech summarize or translate long or English content` |
+| 超长口播稿在合成/拨号前拒绝（模型概述失败时） | `dialogue.test.js`：`DialogueService rejects overlong speech before any synthesis or call` |
+| 长/英文确认问题与完成结果概述/翻译，审批原因概述及模型失败回退 | `dialogue.test.js`：`decision and completion speech summarize or translate long or English content`、`approval phone summarizes or translates long reasons with the DSH model` |
 | 完成通知单向、只播一句结果 | `dialogue.test.js`：`DialogueService completion notice is one-way and uses the short result` |
-| 审批电话映射、宽限期、电话失败后继续等桌面、取消与忙线 | `dialogue.test.js`：`DialogueService maps approval-phone replies ...`、`approval phone bridge ...` 四条 |
+| 审批电话映射、宽限期、电话失败后继续等桌面、取消与忙线、终态后撤回桌面提示且不中止工具执行 signal | `dialogue.test.js`：`DialogueService maps approval-phone replies ...`、`approval phone bridge ...` 五条（含 `withdraws a pending desktop prompt after a phone decision`） |
 | 选项校验、模板变量校验、配置默认值 | `dialogue.test.js` 前三条与 `notify.test.js` 配置/schema 测试 |
 | 同一通 SIP 电话内的两轮播放/收听 | `notify.test.js`：`SipNotifier.converse runs two play/capture rounds inside one SIP dialog` |
 

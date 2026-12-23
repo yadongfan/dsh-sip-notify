@@ -38,6 +38,7 @@ import dgram from 'node:dgram';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -61,6 +62,13 @@ import {
 import { isG722Available } from '../lib/media/ffmpeg.js';
 import { sendPacedAudio } from '../lib/media/rtp-pacer.js';
 import { SipNotifier } from '../lib/sip/client.js';
+import { synthesizeAudioSource } from '../lib/speech/dsh-speech.js';
+import {
+  parseWavPcm16,
+  XIAOMI_TTS_ENDPOINT,
+  XIAOMI_TTS_MODELS,
+  XIAOMI_TTS_VOICES,
+} from '../lib/speech/xiaomi-tts.js';
 import { readTlsClientOptions } from '../lib/sip/utils.js';
 import { enableSrtp, SRTP_SUITE } from '../lib/sip/srtp.js';
 import { startMockSipServer } from './mock-sip-server.js';
@@ -148,6 +156,35 @@ function makeFakeTts(sampleRate = 16000, seconds = 0.3) {
     },
   };
   return tts;
+}
+
+// 构造最小 16-bit PCM WAV，供小米 TTS 适配层的解码与立体声下混测试使用。
+function makeTestWav(pcm, sampleRate = 24000, channels = 1) {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVE', 8, 'ascii');
+  header.write('fmt ', 12, 'ascii');
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * channels * 2, 28);
+  header.writeUInt16LE(channels * 2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36, 'ascii');
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+// 构造返回指定 WAV 的假 fetch：记录请求 URL/init，便于断言请求头、消息角色与音频参数。
+function makeWavResponseFetch(wav, calls) {
+  return async (url, init) => {
+    calls.push({ url, init, body: JSON.parse(init.body) });
+    return new Response(JSON.stringify({
+      choices: [{ message: { audio: { data: wav.toString('base64') } } }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
 }
 
 // 构造最小 DSH speechToText 假服务：记录 resolve/transcribe 调用，并返回可断言的固定转写。
@@ -427,6 +464,10 @@ test('the DSH Config schema exposes editable SIP, TLS, SRTP and password fields'
   assert.equal(defaults.silenceTimeoutMs, 1500);
   assert.equal(defaults.callLogEnabled, true);
   assert.equal(defaults.callLogFile, '');
+  assert.equal(defaults.ttsProvider, 'dsh');
+  assert.equal(defaults.xiaomiTtsApiKey, '');
+  assert.equal(defaults.xiaomiTtsModel, 'mimo-v2.5-tts');
+  assert.equal(defaults.xiaomiTtsVoice, 'mimo_default');
   assert.deepEqual(defaults.recipients, {});
   // 显式字段经 schema get() 原样可读（直填密码、SRTP 开关与收件人字典都不被默认值覆盖）。
   const configured = Config({
@@ -444,6 +485,232 @@ test('the DSH Config schema exposes editable SIP, TLS, SRTP and password fields'
   // schema 的 port=0 表示自动：normalizeConfig 按传输方式补 5061（TLS）或 5060（UDP/TCP）。
   assert.equal(normalizeConfig(Config({ transport: 'tls' })).port, 5061);
   assert.equal(normalizeConfig(Config({ transport: 'udp' })).port, 5060);
+});
+
+// 小米 TTS 配置：默认不启用，显式选择 xiaomi 后模型/音色/Key/风格描述透传；
+// 非法规格在 normalizeConfig 阶段就被拒绝，避免到合成/拨号时才暴露。
+test('xiaomi TTS config normalizes and validates provider, model, voice and sample path', () => {
+  const defaults = normalizeConfig({});
+  assert.equal(defaults.ttsProvider, 'dsh');
+  assert.equal(defaults.xiaomiTtsModel, 'mimo-v2.5-tts');
+  assert.equal(defaults.xiaomiTtsVoice, 'mimo_default');
+  assert.equal(defaults.xiaomiTtsApiKey, '');
+
+  const configured = normalizeConfig({
+    ttsProvider: 'xiaomi',
+    xiaomiTtsApiKey: '  test-mimo-key  ',
+    xiaomiTtsModel: 'mimo-v2.5-tts-voicedesign',
+    xiaomiTtsVoice: '冰糖',
+    xiaomiTtsInstruction: ' 温柔一点 ',
+    xiaomiTtsVoiceDesign: ' 温柔的女声 ',
+    xiaomiTtsVoiceSampleFile: 'C:\\voices\\sample.wav',
+  });
+  assert.equal(configured.ttsProvider, 'xiaomi');
+  assert.equal(configured.xiaomiTtsApiKey, 'test-mimo-key');
+  assert.equal(configured.xiaomiTtsModel, 'mimo-v2.5-tts-voicedesign');
+  assert.equal(configured.xiaomiTtsVoice, '冰糖');
+  assert.equal(configured.xiaomiTtsInstruction, '温柔一点');
+  assert.equal(configured.xiaomiTtsVoiceDesign, '温柔的女声');
+  assert.equal(configured.xiaomiTtsVoiceSampleFile, 'C:\\voices\\sample.wav');
+
+  assert.throws(() => normalizeConfig({ ttsProvider: 'other' }), /ttsProvider 只支持/);
+  assert.throws(() => normalizeConfig({ xiaomiTtsModel: 'unknown' }), /xiaomiTtsModel 只支持/);
+  assert.throws(() => normalizeConfig({ xiaomiTtsVoice: 'unknown' }), /xiaomiTtsVoice 只支持/);
+  assert.throws(() => normalizeConfig({ xiaomiTtsVoiceSampleFile: 'relative.wav' }), /必须是绝对路径/);
+  assert.throws(() => normalizeConfig({ xiaomiTtsVoiceSampleFile: 'C:\\voices\\sample.ogg' }), /只支持 \.mp3 或 \.wav/);
+  assert.throws(() => normalizeConfig({ xiaomiTtsInstruction: '好'.repeat(1001) }), /最长 1000 字/);
+  assert.throws(() => normalizeConfig({ xiaomiTtsVoiceDesign: '好'.repeat(1001) }), /最长 1000 字/);
+  assert.throws(() => normalizeConfig({ xiaomiTtsApiKey: 123 }), /必须是字符串/);
+});
+
+// 小米 TTS 预置音色：synthesizeAudioSource 在 ttsProvider=xiaomi 时绕过 DSH 的
+// textToSpeech（ctx 里没有 TTS 也能工作），按文档发送 api-key 头与 user/assistant 消息，
+// 并把返回的 WAV 解码为单声道 PCM16LE 与采样率。
+test('xiaomi TTS routes preset-voice synthesis without DSH TTS and parses WAV', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const pcm = tonePcm(24000, 0.05);
+  const wav = makeTestWav(pcm, 24000, 1);
+  globalThis.fetch = makeWavResponseFetch(wav, calls);
+  try {
+    const config = normalizeConfig({
+      ttsProvider: 'xiaomi',
+      xiaomiTtsApiKey: 'test-mimo-key',
+      xiaomiTtsVoice: '冰糖',
+      xiaomiTtsInstruction: '温柔一点，语速略慢',
+    });
+    // ctx 故意不提供 textToSpeech：证明小米分支不依赖 DSH 的 TTS 服务。
+    const source = await synthesizeAudioSource({}, config, '你好，世界');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, XIAOMI_TTS_ENDPOINT);
+    assert.equal(calls[0].init.method, 'POST');
+    assert.equal(calls[0].init.headers['api-key'], 'test-mimo-key');
+    assert.deepEqual(calls[0].body, {
+      model: 'mimo-v2.5-tts',
+      messages: [
+        { role: 'user', content: '温柔一点，语速略慢' },
+        { role: 'assistant', content: '你好，世界' },
+      ],
+      audio: { format: 'wav', voice: '冰糖' },
+    });
+    assert.equal(source.sampleRate, 24000);
+    assert.deepEqual(source.rawPcm, pcm);
+    assert.ok(calls[0].init.signal instanceof AbortSignal);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+// 小米 TTS 音色设计：user 消息承载音色描述，audio 不带 voice；空描述在请求前拒绝。
+test('xiaomi TTS voice design sends the description as user content and requires it', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const pcm = tonePcm(16000, 0.04);
+  globalThis.fetch = makeWavResponseFetch(makeTestWav(pcm, 16000, 1), calls);
+  try {
+    const config = normalizeConfig({
+      ttsProvider: 'xiaomi',
+      xiaomiTtsApiKey: 'test-mimo-key',
+      xiaomiTtsModel: 'mimo-v2.5-tts-voicedesign',
+      xiaomiTtsVoiceDesign: '一位年迈的老先生，语速缓慢而沉稳',
+    });
+    const source = await synthesizeAudioSource({}, config, '从前有座山');
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].body.messages, [
+      { role: 'user', content: '一位年迈的老先生，语速缓慢而沉稳' },
+      { role: 'assistant', content: '从前有座山' },
+    ]);
+    assert.deepEqual(calls[0].body.audio, { format: 'wav' });
+    assert.equal(source.sampleRate, 16000);
+    assert.deepEqual(source.rawPcm, pcm);
+
+    await assert.rejects(
+      synthesizeAudioSource({}, normalizeConfig({
+        ttsProvider: 'xiaomi',
+        xiaomiTtsApiKey: 'test-mimo-key',
+        xiaomiTtsModel: 'mimo-v2.5-tts-voicedesign',
+      }), '你好'),
+      /需要填写音色描述/,
+    );
+    assert.equal(calls.length, 1, 'missing description must fail before fetch');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+// 小米 TTS 音色复刻：从配置的绝对路径读取 .mp3 样本并编码成 data URL；
+// 样本文件不存在/Key 缺失都在合成前给出可读错误。
+test('xiaomi TTS voice clone reads an absolute mp3 sample and fails closed without key', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-xiaomi-'));
+  const sampleFile = path.join(tmpDir, 'voice.mp3');
+  await fs.writeFile(sampleFile, Buffer.from('fake-mp3-bytes'));
+  globalThis.fetch = makeWavResponseFetch(makeTestWav(tonePcm(24000, 0.03), 24000, 1), calls);
+  try {
+    const config = normalizeConfig({
+      ttsProvider: 'xiaomi',
+      xiaomiTtsApiKey: 'test-mimo-key',
+      xiaomiTtsModel: 'mimo-v2.5-tts-voiceclone',
+      xiaomiTtsVoiceSampleFile: sampleFile,
+    });
+    await synthesizeAudioSource({}, config, '复刻测试');
+    assert.equal(calls.length, 1);
+    assert.equal(
+      calls[0].body.audio.voice,
+      `data:audio/mpeg;base64,${Buffer.from('fake-mp3-bytes').toString('base64')}`,
+    );
+    assert.deepEqual(calls[0].body.messages, [{ role: 'assistant', content: '复刻测试' }]);
+
+    // 未填 API Key 时在任何网络请求前失败，错误信息不包含凭据占位或上游细节。
+    const noKey = normalizeConfig({
+      ttsProvider: 'xiaomi',
+      xiaomiTtsModel: 'mimo-v2.5-tts',
+    });
+    await assert.rejects(
+      synthesizeAudioSource({}, noKey, '你好'),
+      /未填写 API Key/,
+    );
+    assert.equal(calls.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// 小米 TTS 错误与音频解码边界：HTTP 错误带状态与错误摘要；畸形 WAV/空音频拒绝；
+// 外部取消信号能中止进行中的请求。
+test('xiaomi TTS surfaces HTTP errors, rejects invalid WAV, and honors cancellation', async () => {
+  const originalFetch = globalThis.fetch;
+  const config = normalizeConfig({
+    ttsProvider: 'xiaomi',
+    xiaomiTtsApiKey: 'test-mimo-key',
+    ttsTimeoutMs: 1000,
+  });
+  try {
+    globalThis.fetch = async () => new Response(
+      JSON.stringify({ error: { message: 'invalid api key' } }),
+      { status: 401, headers: { 'Content-Type': 'application/json' } },
+    );
+    await assert.rejects(
+      synthesizeAudioSource({}, config, '你好'),
+      /HTTP 401.*invalid api key/,
+    );
+
+    globalThis.fetch = async () => new Response(
+      JSON.stringify({ choices: [{ message: { audio: { data: Buffer.from('not-a-wav').toString('base64') } } }] }),
+      { status: 200 },
+    );
+    await assert.rejects(
+      synthesizeAudioSource({}, config, '你好'),
+      /不是有效的 WAV/,
+    );
+
+    globalThis.fetch = async () => new Response(
+      JSON.stringify({ choices: [{ message: {} }] }),
+      { status: 200 },
+    );
+    await assert.rejects(
+      synthesizeAudioSource({}, config, '你好'),
+      /没有返回音频/,
+    );
+
+    const controller = new AbortController();
+    globalThis.fetch = async (_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    });
+    const pending = synthesizeAudioSource({}, { ...config, ttsTimeoutMs: 60000 }, '你好', controller.signal);
+    controller.abort();
+    await assert.rejects(pending, /超时或被取消/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+// WAV 解码边界：立体声按声道平均下混为单声道；非 PCM/非 WAV 拒绝；
+// 额外 RIFF 块会被跳过，sampleRate 保持原值。
+test('WAV parsing downmixes stereo PCM16 and ignores extra chunks', () => {
+  const stereo = Buffer.alloc(8);
+  stereo.writeInt16LE(1000, 0);
+  stereo.writeInt16LE(3000, 2);
+  stereo.writeInt16LE(-2000, 4);
+  stereo.writeInt16LE(2000, 6);
+  const wav = makeTestWav(stereo, 24000, 2);
+  // 在 fmt 与 data 之间插入一个 LIST 块，验证块遍历能跳过元数据。
+  const withExtra = Buffer.concat([
+    wav.subarray(0, 36),
+    Buffer.from('LIST', 'ascii'), Buffer.from([4, 0, 0, 0]), Buffer.from('INFO', 'ascii'),
+    wav.subarray(36),
+  ]);
+  // RIFF 总长随之变化；解析器按缓冲末尾截断即可，不需要重写长度。
+  const parsed = parseWavPcm16(withExtra);
+  assert.equal(parsed.sampleRate, 24000);
+  assert.equal(parsed.rawPcm.length, 4);
+  assert.equal(parsed.rawPcm.readInt16LE(0), 2000);
+  assert.equal(parsed.rawPcm.readInt16LE(2), 0);
+  assert.throws(() => parseWavPcm16(Buffer.from('not-a-wav')), /不是有效的 WAV/);
+  assert.throws(() => parseWavPcm16(makeTestWav(Buffer.alloc(4), 24000, 1).fill(0, 20, 22)), /不是 16-bit PCM/);
+  assert.ok(XIAOMI_TTS_MODELS.length === 3 && XIAOMI_TTS_VOICES.includes('冰糖'));
 });
 
 // volatile 配置重读：每次访问 getConfig 都读取根引用的最新内容并重新规范化，
@@ -717,6 +984,56 @@ test('failed registration refresh retries with backoff and is cancelled by dispo
   }
 });
 
+// 启动预热：start() 不等第一次外呼就调用 _ensureReady() 建栈并注册；失败时
+// 安排退避重试且不向调用方抛错，成功清掉待重试定时器，dispose 取消未触发重试。
+test('start warms up the SIP stack eagerly, retries failures with backoff, and stops on dispose', async () => {
+  const config = normalizeConfig({
+    server: '127.0.0.1',
+    port: 5060,
+    username: 'notify',
+    password: TEST_PASSWORD,
+    recipients: { 测试员: '1001' },
+    defaultRecipient: '测试员',
+  });
+  const warnings = [];
+  const notifier = new SipNotifier({ config, log: (message) => warnings.push(message) });
+  let readyCalls = 0;
+  let fail = true;
+  // 只替换准备流程本身，保留启动重试与定时器清理的真实逻辑。
+  notifier._ensureReady = async () => {
+    readyCalls += 1;
+    if (fail) {
+      throw new Error('network down');
+    }
+  };
+  try {
+    await notifier.start();
+    assert.equal(readyCalls, 1);
+    assert.ok(notifier._startupTimer, 'a failed startup attempt should schedule a retry');
+    assert.ok(warnings.some((message) => message.includes('SIP 启动注册失败')));
+
+    // 再次失败仍只排期不抛错，尝试序号递增。
+    await notifier._runStartupAttempt(2);
+    assert.ok(notifier._startupTimer);
+    assert.equal(notifier._startupAttempt, 2);
+
+    // 成功尝试清掉待执行的退避定时器并回到稳定状态。
+    fail = false;
+    await notifier._runStartupAttempt(3);
+    assert.equal(notifier._startupTimer, null);
+    assert.equal(notifier._startupAttempt, 0);
+    assert.equal(readyCalls, 3);
+
+    // 再次失败后 dispose 必须取消尚未触发的重试。
+    fail = true;
+    await notifier._runStartupAttempt(1);
+    assert.ok(notifier._startupTimer);
+  } finally {
+    await notifier.dispose();
+  }
+  assert.equal(notifier._startupTimer, null);
+});
+
 // 过期注册不能因为 registered 标记还在就被复用：模拟休眠后定时器未触发的状态，
 // 下一次呼叫前必须先重新 REGISTER，再发 INVITE。
 test('an expired registration is renewed before the next call', async () => {
@@ -728,6 +1045,8 @@ test('an expired registration is renewed before the next call', async () => {
     const target = { alias: '测试员', number: '1001' };
     await notifier.notify(target, pcm);
     assert.equal(server.stats.registrations, 1);
+    // 注册开启时出站流不按空闲销毁，避免 120s 断流早于 240s 注册续期。
+    assert.equal(notifier._stack.options.streamIdleTimeoutMs, 0);
 
     // 模拟进程休眠导致续期定时器没有触发：注册对象还在，但 expiresAt 已过期。
     notifier._clearRegisterTimer();
@@ -738,6 +1057,200 @@ test('an expired registration is renewed before the next call', async () => {
     await notifier.dispose();
     await server.close();
     delete process.env[TEST_PASSWORD_REF];
+  }
+});
+
+// 服务器出站流关闭后，本地注册必须立即作废并触发重新 REGISTER；去往对端 Contact 的
+// 直连流、旧栈迟到事件与端口不匹配的连接关闭不能误伤当前注册。否则下一次呼叫会
+// 在本地“注册仍有效”的假象下新建连接，被服务器直接以 403 拒绝。
+test('closed SIP server transport invalidates registration and immediately re-registers', async () => {
+  const config = normalizeConfig({
+    server: '127.0.0.1',
+    port: 5060,
+    username: 'notify',
+    password: TEST_PASSWORD,
+    recipients: { 测试员: '1001' },
+    defaultRecipient: '测试员',
+  });
+  const notifier = new SipNotifier({ config, log: () => {} });
+  const stack = { active: true, stop: async () => {} };
+  let reconnects = 0;
+  try {
+    notifier._localAddress = '127.0.0.1';
+    notifier._password = TEST_PASSWORD;
+    notifier._stack = stack;
+    notifier._stackSignatureValue = notifier._stackSignature(TEST_PASSWORD);
+    notifier._registration = {
+      registered: true,
+      expiresAt: Date.now() + 300000,
+      stack,
+    };
+    // 仅替代网络准备，保留 _handleTransportClose 的真实作废/预热调度逻辑。
+    notifier._ensureReady = async () => {
+      reconnects += 1;
+    };
+
+    // 去往其他地址/端口（例如直连对端 Contact 的入站 BYE）断流与当前服务器注册无关。
+    notifier._handleTransportClose(stack, { host: '127.0.0.2', address: '127.0.0.2', port: 5060 });
+    notifier._handleTransportClose(stack, { host: '127.0.0.1', address: '127.0.0.1', port: 5062 });
+    assert.equal(notifier._registration?.stack, stack);
+    // 旧栈的迟到关闭事件不能清掉当前栈注册。
+    notifier._handleTransportClose({ active: true }, { host: '127.0.0.1', address: '127.0.0.1', port: 5060 });
+    assert.equal(notifier._registration?.stack, stack);
+    assert.equal(reconnects, 0);
+
+    // 当前服务器连接真正关闭：清掉注册并立刻后台重新 REGISTER。
+    notifier._handleTransportClose(stack, { host: '127.0.0.1', address: '127.0.0.1', port: 5060 });
+    assert.equal(notifier._registration, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(reconnects, 1);
+  } finally {
+    await notifier.dispose();
+  }
+});
+
+// 语音外呼遇到 403 时重新 REGISTER 后只重试一次；第二次仍失败必须原样报错，
+// 不能把技术失败当成接通，也不能无限重拨目标号码。
+test('voice calls re-register and retry exactly once after a 403 rejection', async () => {
+  const config = normalizeConfig({
+    server: '127.0.0.1',
+    port: 5060,
+    username: 'notify',
+    password: TEST_PASSWORD,
+    recipients: { 测试员: '1001' },
+    defaultRecipient: '测试员',
+  });
+  const logs = [];
+  const notifier = new SipNotifier({ config, log: (message) => logs.push(message) });
+  let ensureCalls = 0;
+  let placeCalls = 0;
+  notifier._ensureReady = async () => {
+    ensureCalls += 1;
+  };
+  const pcm = pcm16To8k(tonePcm(16000, 0.05), 16000);
+  const target = { alias: '测试员', number: '1001' };
+  try {
+    notifier._placeCall = async () => {
+      placeCalls += 1;
+      if (placeCalls === 1) {
+        throw new Error('SIP 呼叫失败：403 Forbidden');
+      }
+      return { callId: 'retry-ok', audioMs: 50 };
+    };
+    const result = await notifier.notify(target, pcm);
+    assert.equal(result.callId, 'retry-ok');
+    assert.equal(placeCalls, 2);
+    assert.equal(ensureCalls, 2);
+    assert.ok(logs.some((line) => line.includes('403')));
+
+    // 连续两次 403 只允许一次重试，第二次错误原样向上抛出。
+    ensureCalls = 0;
+    placeCalls = 0;
+    notifier._placeCall = async () => {
+      placeCalls += 1;
+      throw new Error('SIP 呼叫失败：403 Forbidden');
+    };
+    await assert.rejects(
+      () => notifier.notify(target, pcm),
+      /403 Forbidden/,
+    );
+    assert.equal(placeCalls, 2);
+    assert.equal(ensureCalls, 2);
+    assert.equal(notifier.busy, false);
+  } finally {
+    await notifier.dispose();
+  }
+});
+
+// 关闭 REGISTER 时无需长期保活出站流，应继续按 120s 空闲回收，避免连接永久悬挂。
+test('register=false keeps the default idle timeout for outbound streams', async () => {
+  process.env[TEST_PASSWORD_REF] = TEST_PASSWORD;
+  const server = await startMockSipServer({ answerDelayMs: 10 });
+  const notifier = new SipNotifier({
+    config: testConfig(server, { register: false, rtpPortMin: 44000, rtpPortMax: 44020 }),
+    log: () => {},
+  });
+  try {
+    const pcm = pcm16To8k(tonePcm(16000, 0.05), 16000);
+    await notifier.notify({ alias: '测试员', number: '1001' }, pcm);
+    assert.equal(notifier._stack.options.streamIdleTimeoutMs, 120000);
+  } finally {
+    await notifier.dispose();
+    await server.close();
+    delete process.env[TEST_PASSWORD_REF];
+  }
+});
+
+// vendored TCP/TLS 出站连接被对端关闭时要向上报关闭事件，带上目标主机名、
+// 解析地址与端口，宿主才能识别为 SIP 服务器断流并立即作废/补注册。
+test('vendored TCP transport reports outbound stream closure with the target host', async () => {
+  const accepted = [];
+  const server = net.createServer((socket) => {
+    accepted.push(socket);
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const serverPort = server.address().port;
+  // sip.create 的 TCP 模式会监听一个本地端口；临时探测一个空闲端口再关闭。
+  const listenPort = await new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const port = probe.address().port;
+      probe.close(() => resolve(port));
+    });
+  });
+  let resolveClosed;
+  const closedPromise = new Promise((resolve) => {
+    resolveClosed = resolve;
+  });
+  const instance = sip.create({
+    address: '127.0.0.1',
+    port: listenPort,
+    udp: false,
+    tcp: true,
+    streamIdleTimeoutMs: 0,
+    onTransportClose(info) {
+      resolveClosed?.(info);
+    },
+  }, () => {});
+  try {
+    const callId = `close-${Date.now()}`;
+    instance.send({
+      method: 'OPTIONS',
+      uri: `sip:127.0.0.1:${serverPort};transport=tcp`,
+      headers: {
+        to: { uri: `sip:127.0.0.1:${serverPort}` },
+        from: { uri: 'sip:probe@127.0.0.1', params: { tag: 'probe' } },
+        'call-id': callId,
+        cseq: { method: 'OPTIONS', seq: 1 },
+        'max-forwards': 70,
+      },
+    });
+    for (let index = 0; index < 100 && accepted.length === 0; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(accepted.length, 1);
+    accepted[0].destroy();
+    const info = await Promise.race([
+      closedPromise,
+      new Promise((_, reject) => setTimeout(
+        () => reject(new Error('出站 TCP 连接关闭未上报 onTransportClose')),
+        1000,
+      )),
+    ]);
+    assert.equal(info.protocol, 'TCP');
+    assert.equal(info.host, '127.0.0.1');
+    assert.equal(info.address, '127.0.0.1');
+    assert.equal(info.port, serverPort);
+  } finally {
+    for (const socket of accepted) {
+      socket.destroy();
+    }
+    instance.destroy();
+    await new Promise((resolve) => server.close(resolve));
   }
 });
 
@@ -1909,6 +2422,87 @@ test('SIP INVITE rings the UI and answers with PCMU media', async () => {
   }
 });
 
+// 启动预热端到端：插件装配后无需先外呼就会 REGISTER，并且服务器按注册 Contact
+// 路由来的 INVITE 能直接振铃；不能等到第一次外呼才建立号码绑定（否则显示号码不存在）。
+test('plugin startup registers and accepts an inbound INVITE before any outbound call', async () => {
+  process.env[TEST_PASSWORD_REF] = TEST_PASSWORD;
+  const server = await startMockSipServer();
+  const localPort = 61500 + Math.floor(Math.random() * 300);
+  const rtpBase = 53000 + Math.floor(Math.random() * 100) * 2;
+  const { cleanups } = registerFakePlugin({
+    server: '127.0.0.1',
+    port: server.sipPort,
+    localPort,
+    username: server.username,
+    passwordRef: TEST_PASSWORD_REF,
+    recipients: { 测试员: '1001' },
+    defaultRecipient: '测试员',
+    register: true,
+    ringTimeoutMs: 3000,
+    hangupWaitMs: 300,
+    rtpPortMin: rtpBase,
+    rtpPortMax: rtpBase + 20,
+  }, makeFakeTts());
+  const socket = dgram.createSocket('udp4');
+  await new Promise((resolve, reject) => {
+    socket.once('error', reject);
+    socket.bind(0, '127.0.0.1', resolve);
+  });
+  const responses = [];
+  socket.on('message', (data) => {
+    responses.push(data.toString());
+  });
+  try {
+    for (let index = 0; index < 150 && server.stats.registrations === 0; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(server.stats.registrations, 1, 'plugin startup should REGISTER without an outbound call');
+    assert.equal(server.stats.invites, 0, 'startup warm-up must not send an outbound INVITE');
+    // 真实呼叫时由 SIP 服务器按 REGISTER 的 Contact 绑定路由；这里从记录的 Contact
+    // 取出本机地址与端口，模拟其他客户端经服务器打进来电。
+    const contact = sip.parseUri(server.stats.lastRegisterHeaders.contact[0].uri);
+    assert.equal(contact.host, '127.0.0.1');
+    assert.equal(Number(contact.port), localPort);
+    const sdp = [
+      'v=0',
+      'o=- 1 1 IN IP4 127.0.0.1',
+      's=test',
+      'c=IN IP4 127.0.0.1',
+      't=0 0',
+      'm=audio 40000 RTP/AVP 0',
+      'a=rtpmap:0 PCMU/8000',
+      'a=sendrecv',
+      '',
+    ].join('\r\n');
+    const raw = [
+      `INVITE sip:notify@127.0.0.1:${localPort} SIP/2.0`,
+      `Via: SIP/2.0/UDP 127.0.0.1:${socket.address().port};branch=z9hG4bK${crypto.randomBytes(4).toString('hex')}`,
+      'From: <sip:1001@127.0.0.1>;tag=inbound-after-startup',
+      'To: <sip:notify@127.0.0.1>',
+      `Call-ID: invite-${crypto.randomUUID()}@127.0.0.1`,
+      'CSeq: 1 INVITE',
+      `Contact: <sip:1001@127.0.0.1:${socket.address().port}>`,
+      'Max-Forwards: 70',
+      'Content-Type: application/sdp',
+      `Content-Length: ${Buffer.byteLength(sdp)}`,
+      '',
+      sdp,
+    ].join('\r\n');
+    socket.send(raw, Number(contact.port), contact.host);
+    for (let index = 0; index < 100 && !responses.some((item) => item.startsWith('SIP/2.0 180')); index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(responses.some((item) => item.startsWith('SIP/2.0 180')), 'inbound INVITE should ring after startup registration');
+  } finally {
+    socket.close();
+    for (const cleanup of cleanups) {
+      await cleanup();
+    }
+    await server.close();
+    delete process.env[TEST_PASSWORD_REF];
+  }
+});
+
 // 实时外呼：通过现有栈发起 PCMU 呼叫，接通后浏览器 PCM 可编码为 RTP 发到对端并挂断。
 test('live outbound call sends browser PCM as PCMU RTP and hangs up cleanly', async () => {
   const server = await startMockSipServer({ answerDelayMs: 10 });
@@ -2320,5 +2914,209 @@ test('inbound PCMA with SDES-SRTP is negotiated, answered with crypto, and decry
     socket.close();
     rtpSocket.close();
     await notifier.dispose();
+  }
+});
+
+// 未接通的实时通话同样是一条真实呼叫：拒接、振铃超时、对端取消都要写日志，
+// 其中未接来电（超时/对端取消）还要发出 missed-call 供面板提示。
+test('unanswered inbound live calls are logged as declined or missed', async () => {
+  const localPort = 62000 + Math.floor(Math.random() * 500);
+  const rtpBase = 54000 + Math.floor(Math.random() * 100) * 2;
+  const records = [];
+  const missedEvents = [];
+  const notifier = new SipNotifier({
+    config: normalizeConfig({
+      server: '127.0.0.1',
+      port: 5099,
+      localPort,
+      username: 'notify',
+      password: 'test-password',
+      register: false,
+      recipients: { 测试员: '1001' },
+      ringTimeoutMs: 2000,
+      hangupWaitMs: 500,
+      rtpPortMin: rtpBase,
+      rtpPortMax: rtpBase + 20,
+    }),
+    callLogger: {
+      record(entry) {
+        records.push(entry);
+        return Promise.resolve();
+      },
+    },
+    log: () => {},
+  });
+  notifier.on('missed-call', (entry) => missedEvents.push(entry));
+  const socket = dgram.createSocket('udp4');
+  await new Promise((resolve, reject) => {
+    socket.once('error', reject);
+    socket.bind(0, '127.0.0.1', resolve);
+  });
+  const responses = [];
+  socket.on('message', (data) => {
+    const text = data.toString();
+    responses.push(text);
+    if (text.startsWith('BYE ')) {
+      try {
+        const request = sip.parse(text);
+        socket.send(sip.stringify(sip.makeResponse(request, 200, 'OK')), localPort, '127.0.0.1');
+      } catch {
+        // 测试对端尽力应答 BYE。
+      }
+    }
+  });
+  const sourcePort = socket.address().port;
+  const sdp = [
+    'v=0',
+    'o=- 1 1 IN IP4 127.0.0.1',
+    's=test',
+    'c=IN IP4 127.0.0.1',
+    't=0 0',
+    'm=audio 40000 RTP/AVP 0',
+    'a=rtpmap:0 PCMU/8000',
+    'a=sendrecv',
+    '',
+  ].join('\r\n');
+  const invite = (callId, tag, branch) => [
+    `INVITE sip:notify@127.0.0.1:${localPort} SIP/2.0`,
+    `Via: SIP/2.0/UDP 127.0.0.1:${sourcePort};branch=${branch}`,
+    `From: <sip:1001@127.0.0.1>;tag=${tag}`,
+    'To: <sip:notify@127.0.0.1>',
+    `Call-ID: ${callId}`,
+    'CSeq: 1 INVITE',
+    `Contact: <sip:1001@127.0.0.1:${sourcePort}>`,
+    'Max-Forwards: 70',
+    'Content-Type: application/sdp',
+    `Content-Length: ${Buffer.byteLength(sdp)}`,
+    '',
+    sdp,
+  ].join('\r\n');
+  const cancel = (callId, tag, branch) => [
+    `CANCEL sip:notify@127.0.0.1:${localPort} SIP/2.0`,
+    `Via: SIP/2.0/UDP 127.0.0.1:${sourcePort};branch=${branch}`,
+    `From: <sip:1001@127.0.0.1>;tag=${tag}`,
+    'To: <sip:notify@127.0.0.1>',
+    `Call-ID: ${callId}`,
+    'CSeq: 1 CANCEL',
+    'Max-Forwards: 70',
+    'Content-Length: 0',
+    '',
+    '',
+  ].join('\r\n');
+  const waitForMissed = async (predicate, timeoutMs = 1000) => {
+    for (let index = 0; index < timeoutMs / 20 && !predicate(); index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  try {
+    await notifier._ensureReady();
+    const ringing = [];
+    notifier.on('live-call', (call) => {
+      if (call.direction === 'inbound' && call.state === 'ringing') {
+        ringing.push(call);
+      }
+    });
+
+    // 1) 本地拒接：603 Decline，日志记为 declined 且不触发未接提示。
+    const declineId = `decline-${crypto.randomUUID()}@127.0.0.1`;
+    socket.send(invite(declineId, 'tag-decline', 'z9hG4bKdecline'), localPort, '127.0.0.1');
+    await waitForMissed(() => ringing.some((call) => call.callId === declineId));
+    const declined = ringing.find((call) => call.callId === declineId);
+    assert.ok(declined);
+    await notifier.hangupLiveCall(declineId);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].kind, 'inbound');
+    assert.equal(records[0].outcome, 'declined');
+    assert.equal(records[0].ok, false);
+    assert.equal(records[0].recipient, '测试员');
+    assert.equal(records[0].endedReason, 'declined');
+    assert.equal(missedEvents.length, 0);
+    for (let index = 0; index < 50 && !responses.some((item) => item.startsWith('SIP/2.0 603')); index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(responses.some((item) => item.startsWith('SIP/2.0 603')));
+
+    // 2) 振铃超时：本地回 480 并记为 missed，发出未接来电事件。
+    const timeoutId = `timeout-${crypto.randomUUID()}@127.0.0.1`;
+    socket.send(invite(timeoutId, 'tag-timeout', 'z9hG4bKtimeout'), localPort, '127.0.0.1');
+    await waitForMissed(() => ringing.some((call) => call.callId === timeoutId));
+    await waitForMissed(() => records.length >= 2, 3000);
+    assert.equal(records.length, 2);
+    assert.equal(records[1].outcome, 'missed');
+    assert.equal(records[1].endedReason, 'ring-timeout');
+    assert.equal(records[1].ok, false);
+    assert.equal(missedEvents.length, 1);
+    assert.equal(missedEvents[0].callId, timeoutId);
+    assert.equal(missedEvents[0].peer, '1001');
+    assert.equal(missedEvents[0].peerAlias, '测试员');
+
+    // 3) 主叫在接听前 CANCEL：同样属于未接来电。
+    const cancelId = `cancel-${crypto.randomUUID()}@127.0.0.1`;
+    socket.send(invite(cancelId, 'tag-cancel', 'z9hG4bKcancel'), localPort, '127.0.0.1');
+    await waitForMissed(() => ringing.some((call) => call.callId === cancelId));
+    socket.send(cancel(cancelId, 'tag-cancel', 'z9hG4bKcancel'), localPort, '127.0.0.1');
+    await waitForMissed(() => records.length >= 3);
+    assert.equal(records.length, 3);
+    assert.equal(records[2].outcome, 'missed');
+    assert.equal(records[2].endedReason, 'cancelled');
+    assert.equal(missedEvents.length, 2);
+    assert.equal(missedEvents[1].callId, cancelId);
+  } finally {
+    socket.close();
+    await notifier.dispose();
+  }
+});
+
+// 未接通的外呼在本地挂断/取消后也要落一条 cancelled，而不是整通消失；
+// 已挂断的对话不能因为迟到的 487 再记第二条记录。
+test('cancelled outbound live calls are logged once without losing the outcome', async () => {
+  const server = await startMockSipServer({ answer: false });
+  const rtpBase = 55000 + Math.floor(Math.random() * 100) * 2;
+  const records = [];
+  const notifier = new SipNotifier({
+    config: normalizeConfig({
+      server: '127.0.0.1',
+      port: server.sipPort,
+      localPort: 63000 + Math.floor(Math.random() * 500),
+      username: 'notify',
+      password: 'test-password',
+      register: false,
+      recipients: { 测试员: '1001' },
+      ringTimeoutMs: 5000,
+      hangupWaitMs: 300,
+      rtpPortMin: rtpBase,
+      rtpPortMax: rtpBase + 20,
+    }),
+    callLogger: {
+      record(entry) {
+        records.push(entry);
+        return Promise.resolve();
+      },
+    },
+    log: () => {},
+  });
+  try {
+    const settled = notifier.startLiveCall({ target: { number: '1001', alias: '测试员' } })
+      .then((value) => ({ ok: true, value }), (error) => ({ ok: false, error }));
+    let dialing = null;
+    for (let index = 0; index < 100 && !dialing; index += 1) {
+      dialing = notifier.getLiveCalls().find((call) => call.direction === 'outbound') || null;
+      if (!dialing) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
+    assert.ok(dialing, 'outbound call should be tracked while dialing');
+    assert.equal(await notifier.hangupLiveCall(dialing.callId), true);
+    const outcome = await settled;
+    assert.equal(outcome.ok, false);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].kind, 'dial');
+    assert.equal(records[0].outcome, 'cancelled');
+    assert.equal(records[0].endedReason, 'cancelled');
+    assert.equal(records[0].ok, false);
+    assert.equal(notifier.getLiveCalls().length, 0);
+  } finally {
+    await notifier.dispose();
+    await server.close();
   }
 });

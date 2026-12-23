@@ -1,19 +1,32 @@
-// DSH Web 客户端插件：在 Plugins 页面渲染配置表单，并在左侧提供 SIP 通话入口。
+// DSH Web 客户端插件：在 Plugins 页面、原生设置弹层和软电话面板内渲染同一套
+// 分类 SIP 设置表单，并在左侧提供 SIP 通话入口。
 //
 // 功能：读写 Host 侧 `sip-notify` 的根级配置，覆盖 SIP 服务器/账号/传输、
 // TLS/SRTP、通知对象白名单，以及语音识别回复、电话确认、任务完成通知、
 // 审批电话兜底的开关、默认值、范围与口播模板。SIP 密码只在本机设置页
 // 保存，不经过 Agent 对话。左侧 `sidebar.panellist` 的“SIP 通话”入口打开
-// `main` 的拨打记录面板，面板通过 Host 的只读路由读取呼叫日志元数据。
+// `main` 的软电话面板，面板通过 Host 的只读路由读取通话与短信状态；右上角
+// 齿轮直接切到面板内嵌的 SIP 设置视图（不依赖插件页导航），原生设置弹层的
+// “SIP 设置”分区与插件行配置页也共用同一个表单宿主。根作用域
+// `shell.overlay` 除了全局来电接听与未接提示，还会在收到新入站短信时弹出通知；
+// 点击通知会切到“SIP 通话”面板并选中对应会话（`smsPanelBridge` + `ctx.layout`）。
+// 软电话面板用 `smsReadStore` 在联系人快捷按钮/短信标签/会话列表显示未读角标，
+// 未读入站气泡带“未读”高亮；会话可见停留后标已读，存档在 localStorage。
+// 左侧 `sidebar.panellist.trailing` 入口角标在存在未接来电或未读入站短信时
+// 显示小红点，由全局轮询同步的状态驱动（不依赖软电话面板是否已打开）。
 //
 // DSH 加载方式：客户端插件以单文件 UMD 工厂形式由 DSH 客户端模块加载器
 // 通过 `window.__ModuleLoader__.load` 加载；`factory(require)` 只向 DSH 取
 // `react`，不导入 Host 模块，也不能拆成 ESM 或额外源码文件。导出对象用
 // `inject: ['slots', 'locale']` 声明依赖，由 `apply(ctx)` 借 `ctx.effect`
-// 把表单挂到 `plugins.row.config` 插槽并注册双语文案（locale 命名空间 NS），
-// 样式通过组件内联 `<style>` 注入。
+// 把表单挂到 `plugins.row.config` / `settings.section` 插槽并注册双语文案
+// （locale 命名空间 NS），样式通过组件内联 `<style>` 注入；可选的 `configForms`
+// 服务只能经 `ctx.inject(['configForms'])`（或 `ctx.get`）取得，再通过可订阅的
+// `configFormsBridge` 交给面板内嵌设置视图。未声明 inject 时直接读 `ctx.configForms`
+// 会被 Cordis 拒绝（`cannot get property "configForms" without inject`）。
 //
-// 数据流：Host 把表单对象经 props.form 传入。`form.state` 是当前配置快照
+// 数据流：Host（插件行配置页）把表单对象经 props.form 传入；`SipNotifyConfigHost`
+// 则从共享 `configForms.get('sip-notify')` 读取快照并订阅变化。`form.state` 是当前配置快照
 // （status 为 loading/ready/unavailable，另有 value、revision、writable）；
 // 组件只在快照 ready 且有 value 时用 `makeDraft` 生成可编辑草稿，用户输入
 // 只改本地 draft，不直接改 form。保存时先用 `validateDraft` 做本地校验，
@@ -23,7 +36,8 @@
 // 过期时拒绝提交，防止覆盖别处（或其他页面）刚保存的修改。
 //
 // 分区：多语言词典（zh/en）→ 对话功能默认值与校验元数据 → 表单草稿与
-// 校验/保存操作生成 → 基础表单控件 → SipNotifyConfigForm 主组件 → 样式
+// 校验/保存操作生成 → 基础表单控件 → SipNotifyConfigForm 主组件（按 CONFIG_TABS
+// 分七个页签）→ SipNotifyConfigHost 共享宿主 → 样式
 // STYLE → 客户端入口 apply。`zh` 与 `en` 的键必须一一对应；
 // `DIALOGUE_DEFAULTS`、`STRING_FIELDS`、`NUMERIC_LIMITS` 是 Host 配置默认值
 // 与数值范围的副本，改动时须同步 Host（客户端校验只是早期提示，不是权威
@@ -49,23 +63,39 @@ window.__ModuleLoader__.load({
     // locale 注册命名空间，以及 `plugins.row.config` 插槽键（包名 + 插件行 id）。
     const NS = 'sipNotifyConfig';
     const ROW_KEY = '@local/dsh-sip-notify#sip-notify';
+    // Host 配置命名空间 / 设置分区 id；插件页、原生设置弹层和软电话面板共用同一份配置。
+    const CONFIG_ENTRY_ID = 'sip-notify';
+    // 设置页分类：字段较多，按使用频率拆分；语音合成与识别各自独立成页，避免混在通话配置里。
+    const CONFIG_TABS = [
+      { id: 'connection', labelKey: 'settingsTabConnection', icon: 'connection' },
+      { id: 'recipients', labelKey: 'settingsTabRecipients', icon: 'recipients' },
+      { id: 'calls', labelKey: 'settingsTabCalls', icon: 'calls' },
+      { id: 'tts', labelKey: 'settingsTabTts', icon: 'tts' },
+      { id: 'stt', labelKey: 'settingsTabStt', icon: 'stt' },
+      { id: 'dialogue', labelKey: 'settingsTabDialogue', icon: 'dialogue' },
+      { id: 'advanced', labelKey: 'settingsTabAdvanced', icon: 'advanced' },
+    ];
 
     // ── 多语言文案（中文 / 英文）────────────────────────────────
     // 中文界面文案同时是缺省词典，也是 Host 未注入翻译函数时的回退来源。
     const zh = {
-      summary: '配置 SIP 服务器、通知对象、电话确认、任务完成通知与自动审查。',
-      description: '在这里配置 SIP 服务器、账号、TLS/SRTP 加密、通知对象，以及电话确认/完成通知/权限审查的电话确认。保存后生效。',
+      summary: '配置 SIP 服务器、通知对象、语音合成/识别、软电话与短信、电话确认、任务完成通知、审批电话与呼叫日志。',
+      description: '在这里配置 SIP 服务器、账号、TLS/SRTP 加密、通知对象、语音合成与识别、软电话与短信，以及电话确认/完成通知/权限审查的电话确认。保存后生效。',
       panel: 'SIP 通话',
       callLogTitle: '拨打记录',
-      callLogDescription: '显示每次实际外呼的元数据；不包含口播正文、转写或音频。',
+      callLogDescription: '显示呼叫与短信记录：包含呼叫元数据、实时通话挂断诊断、短信正文，以及 AI 通话的播报原文和对方回复；不包含原始音频。',
       callLogRefresh: '刷新',
       callLogLoading: '正在读取拨打记录…',
       callLogError: '读取拨打记录失败：',
-      callLogDisabled: '呼叫日志已关闭。请在插件配置的高级选项开启“启用呼叫日志”；callLogFile 可留空使用默认路径。',
+      callLogDisabled: '呼叫日志已关闭。请在“SIP 设置 → 高级 → 呼叫日志”开启“启用呼叫日志”；callLogFile 可留空使用默认路径。',
       callLogEmpty: '还没有拨打记录。',
       callLogTruncated: '仅显示最近的一部分记录。',
       callLogCompleted: '已完成',
       callLogFailed: '失败',
+      callLogMissed: '未接来电',
+      callLogDeclined: '已拒接',
+      callLogCancelled: '已取消',
+      callLogNoAnswer: '无人接听',
       callLogKindNotify: '普通通知',
       callLogKindDecision: '电话确认',
       callLogKindCompletion: '完成通知',
@@ -80,10 +110,14 @@ window.__ModuleLoader__.load({
       phoneTitle: 'SIP 通话',
       phoneSubtitle: '拨号、接听、短信与通话记录',
       phoneOnline: '就绪',
+      phoneUnconfigured: '未配置',
+      phoneOffline: '未连接',
+      phoneRegistering: '注册中',
       phoneDialTab: '拨号',
       phoneCallsTab: '通话记录',
       phoneMessagesTab: '短信',
       phoneDialPlaceholder: '输入号码或分机号',
+      phoneBackspace: '删除最后一位',
       phoneCall: '拨打',
       phoneCalling: '正在呼叫…',
       phoneHangup: '挂断',
@@ -99,8 +133,39 @@ window.__ModuleLoader__.load({
       phoneIncomingTitle: 'SIP 来电',
       phoneIncomingHint: '正在等待接听',
       phoneSettings: 'SIP 设置',
-      phoneSettingsUnavailable: '未找到 SIP 设置入口，请到插件页面打开。',
+      phoneSettingsUnavailable: '当前无法读取 SIP 配置，请到插件页面打开设置。',
+      settingsHeading: 'SIP 设置',
+      settingsSubtitle: '配置连接、通知对象、电话与 AI 应答',
+      settingsTabLabel: '设置分类',
+      settingsTabConnection: '连接与账号',
+      settingsTabRecipients: '通知对象',
+      settingsTabCalls: '通话与短信',
+      settingsTabTts: '语音合成',
+      settingsTabStt: '语音识别',
+      settingsTabDialogue: 'AI 电话',
+      settingsTabAdvanced: '高级',
+      settingsBackToPhone: '返回软电话',
+      settingsOpenPluginPage: '在插件页面打开',
+      settingsUnsaved: '有未保存的更改',
+      settingsAllSaved: '所有更改已保存',
+      settingsShowPassword: '显示',
+      settingsHidePassword: '隐藏',
+      settingsShowPasswordAria: '显示密码',
+      settingsHidePasswordAria: '隐藏密码',
+      settingsGroupTls: '证书与校验',
+      settingsGroupIncoming: 'SIP 来电',
+      settingsGroupSms: 'SIP 短信（MESSAGE）',
+      settingsGroupSpeech: '语音识别回复',
+      settingsGroupModel: '判定模型与阈值',
+      settingsGroupTemplates: '口播模板',
+      settingsGroupCredentials: '密码来源',
+      settingsGroupCallLog: '呼叫日志',
+      settingsGroupNetwork: '网络与端口',
+      settingsGroupTimeouts: '超时与节奏',
       phoneIncomingFrom: '来电来自',
+      phoneMissedTitle: '未接来电',
+      phoneMissedOthers: '通其他未接来电',
+      phoneMissedDismiss: '知道了',
       phoneActive: '通话中',
       phoneAiActive: 'AI 接听中…',
       phoneMuted: '静音',
@@ -114,6 +179,12 @@ window.__ModuleLoader__.load({
       phoneSmsSelect: '选择一个会话，或输入号码开始新短信',
       phoneSmsThreadEmpty: '这个会话还没有消息',
       phoneSmsRequired: '请输入收件人和短信内容。',
+      phoneSmsNoticeTitle: '新短信',
+      phoneSmsNoticeHint: '点击打开会话',
+      phoneSmsNoticeDismiss: '关闭短信通知',
+      phoneSmsUnread: '条未读',
+      phoneSmsUnreadTag: '未读',
+      phoneBadgeUnseen: '有未接来电或未读短信',
       phoneDialInvalid: '请输入号码或选择联系人。',
       phoneAiMessageRequired: '请输入要朗读的文本。',
       phoneAiDone: 'AI 语音播报已完成。',
@@ -180,6 +251,35 @@ window.__ModuleLoader__.load({
       registerExpiresSeconds: 'REGISTER 有效期（秒）',
       registerTimeoutMs: 'REGISTER 超时（毫秒）',
       ttsTimeoutMs: '语音合成超时（毫秒）',
+      ttsProvider: '语音合成引擎',
+      ttsProviderHint: '默认使用 DSH 的语音合成；选择小米 MiMo TTS 后，播报改走小米接口，语音识别仍使用 DSH。',
+      ttsProviderDsh: 'DSH 内置语音合成',
+      ttsProviderXiaomi: '小米 MiMo TTS（填写 API Key）',
+      settingsGroupTts: '语音合成',
+      xiaomiTtsApiKey: '小米 API Key',
+      xiaomiTtsApiKeyHint: '在小米 MiMo 平台获取并填入；会明文保存在 DSH 配置中，请勿提交到仓库。',
+      xiaomiTtsModel: '小米 TTS 模型',
+      xiaomiTtsModelPreset: 'MiMo-V2.5-TTS（预置音色）',
+      xiaomiTtsModelVoiceDesign: 'MiMo-V2.5-TTS-voicedesign（文本设计音色）',
+      xiaomiTtsModelVoiceClone: 'MiMo-V2.5-TTS-voiceclone（音频复刻音色）',
+      xiaomiTtsVoice: '预置音色',
+      xiaomiTtsVoiceHint: '仅预置音色模型使用；mimo_default 的默认音色因部署集群而异。',
+      xiaomiTtsInstruction: '发音风格指令（可选）',
+      xiaomiTtsInstructionHint: '用自然语言描述语速、情绪或场景，例如“温柔、语速略慢，像在讲故事”。',
+      xiaomiTtsVoiceDesign: '音色设计描述',
+      xiaomiTtsVoiceDesignHint: '1–4 句描述年龄、音色、情绪与语速；文本设计音色模型必填。',
+      xiaomiTtsVoiceSampleFile: '音色复刻样本文件',
+      xiaomiTtsVoiceSampleFileHint: '绝对路径，仅支持 .mp3 / .wav，Base64 后不能超过 10 MB；音频复刻音色模型必填。',
+      xiaomiTtsPricingHint: '小米 MiMo TTS 当前限时免费（以小米官方计费为准），可降低语音合成费用。',
+      invalidTtsProvider: '语音合成引擎只能是 DSH 或小米 MiMo TTS。',
+      invalidXiaomiTtsModel: '不支持的小米 TTS 模型。',
+      invalidXiaomiTtsVoice: '请选择受支持的小米预置音色。',
+      invalidXiaomiTtsInstruction: '发音风格指令最长 1000 字。',
+      invalidXiaomiTtsVoiceDesign: '音色设计描述最长 1000 字。',
+      invalidXiaomiTtsVoiceSampleFile: '音色复刻样本必须是 .mp3 或 .wav 文件的绝对路径。',
+      xiaomiTtsKeyRequired: '使用小米 MiMo TTS 前请填写 API Key。',
+      xiaomiTtsVoiceDesignRequired: '使用文本设计音色模型前请填写音色设计描述。',
+      xiaomiTtsVoiceSampleRequired: '使用音频复刻音色模型前请填写样本文件路径。',
       speakDelayMs: '开始播报前等待（毫秒）',
       hangupDelayMs: '播报后挂断前等待（毫秒）',
       hangupWaitMs: '挂断确认等待（毫秒）',
@@ -195,7 +295,7 @@ window.__ModuleLoader__.load({
       smsTimeoutMs: '短信发送超时（毫秒）',
       invalidInboundGreeting: 'AI 接听问候语最长 300 字。',
       callLogFile: '呼叫记录日志文件',
-      callLogFileHint: '可选，绝对路径；留空使用默认路径（DSH 数据目录下 logs/sip-notify-calls.jsonl，通常为 ~/.dsh/logs/sip-notify-calls.jsonl）。每次呼叫追加一行 JSON，只记录元数据，不记录正文、转写或音频。',
+      callLogFileHint: '可选，绝对路径；留空使用默认路径（DSH 数据目录下 logs/sip-notify-calls.jsonl，通常为 ~/.dsh/logs/sip-notify-calls.jsonl）。追加 JSONL 呼叫记录（实时通话含挂断诊断）、短信记录（含正文）与 AI 通话的播报原文/转写；普通通知/确认/审批不写入口播正文或转写，不记录原始音频。',
       speechSection: '语音识别回复',
       recognizeSpeech: '播报后识别对方语音',
       recognizeSpeechHint: '播报结束后继续接听，读取对方语音并通过 DSH 语音识别转成文字。',
@@ -257,19 +357,23 @@ window.__ModuleLoader__.load({
 
     // 英文界面文案；key 与 zh 必须一一对应。
     const en = {
-      summary: 'Configure SIP, recipients, phone confirmation, task-completion notices, and approval calls.',
-      description: 'Set the SIP server, account, TLS/SRTP encryption, recipients, and phone confirmation/completion/approval settings here. Changes take effect when saved.',
+      summary: 'Configure SIP, recipients, speech synthesis/recognition, softphone and SMS, phone confirmation, task-completion notices, approval calls, and call logging.',
+      description: 'Set the SIP server, account, TLS/SRTP encryption, recipients, speech synthesis/recognition, softphone and SMS, and phone confirmation/completion/approval settings here. Changes take effect when saved.',
       panel: 'SIP calls',
       callLogTitle: 'Call records',
-      callLogDescription: 'Metadata for each outbound call; message text, transcripts, and audio are not included.',
+      callLogDescription: 'Call and SMS records: call metadata, hangup diagnostics for live calls, SMS message text, and AI call broadcast text/replies; raw audio is not included.',
       callLogRefresh: 'Refresh',
       callLogLoading: 'Loading call records…',
       callLogError: 'Failed to load call records: ',
-      callLogDisabled: 'Call logging is off. Turn on "Enable call logging" in the plugin\'s advanced options; callLogFile can stay empty to use the default path.',
+      callLogDisabled: 'Call logging is off. Turn on "Enable call logging" in "SIP settings → Advanced → Call logging"; callLogFile can stay empty to use the default path.',
       callLogEmpty: 'No call records yet.',
       callLogTruncated: 'Showing only the most recent records.',
       callLogCompleted: 'Completed',
       callLogFailed: 'Failed',
+      callLogMissed: 'Missed',
+      callLogDeclined: 'Declined',
+      callLogCancelled: 'Cancelled',
+      callLogNoAnswer: 'No answer',
       callLogKindNotify: 'Notification',
       callLogKindDecision: 'Phone confirmation',
       callLogKindCompletion: 'Completion notice',
@@ -284,10 +388,14 @@ window.__ModuleLoader__.load({
       phoneTitle: 'SIP phone',
       phoneSubtitle: 'Dial, answer, messages, and call history',
       phoneOnline: 'Ready',
+      phoneUnconfigured: 'Not configured',
+      phoneOffline: 'Offline',
+      phoneRegistering: 'Registering',
       phoneDialTab: 'Dial',
       phoneCallsTab: 'History',
       phoneMessagesTab: 'Messages',
       phoneDialPlaceholder: 'Enter a number or extension',
+      phoneBackspace: 'Delete last digit',
       phoneCall: 'Call',
       phoneCalling: 'Calling…',
       phoneHangup: 'Hang up',
@@ -303,8 +411,39 @@ window.__ModuleLoader__.load({
       phoneIncomingTitle: 'Incoming SIP call',
       phoneIncomingHint: 'Waiting for you to answer',
       phoneSettings: 'SIP settings',
-      phoneSettingsUnavailable: 'SIP settings are unavailable; open them from the Plugins page.',
+      phoneSettingsUnavailable: 'SIP settings cannot be loaded here; open them from the Plugins page.',
+      settingsHeading: 'SIP settings',
+      settingsSubtitle: 'Configure your connection, recipients, calls, and AI answering',
+      settingsTabLabel: 'Settings sections',
+      settingsTabConnection: 'Connection',
+      settingsTabRecipients: 'Recipients',
+      settingsTabCalls: 'Calls & SMS',
+      settingsTabTts: 'Speech synthesis',
+      settingsTabStt: 'Speech recognition',
+      settingsTabDialogue: 'AI calls',
+      settingsTabAdvanced: 'Advanced',
+      settingsBackToPhone: 'Back to phone',
+      settingsOpenPluginPage: 'Open in the Plugins page',
+      settingsUnsaved: 'Unsaved changes',
+      settingsAllSaved: 'All changes saved',
+      settingsShowPassword: 'Show',
+      settingsHidePassword: 'Hide',
+      settingsShowPasswordAria: 'Show password',
+      settingsHidePasswordAria: 'Hide password',
+      settingsGroupTls: 'Certificates and verification',
+      settingsGroupIncoming: 'Incoming calls',
+      settingsGroupSms: 'SIP messages (MESSAGE)',
+      settingsGroupSpeech: 'Speech reply recognition',
+      settingsGroupModel: 'Decision model and threshold',
+      settingsGroupTemplates: 'Voice prompt templates',
+      settingsGroupCredentials: 'Password source',
+      settingsGroupCallLog: 'Call logging',
+      settingsGroupNetwork: 'Network and ports',
+      settingsGroupTimeouts: 'Timeouts and pacing',
       phoneIncomingFrom: 'Call from',
+      phoneMissedTitle: 'Missed call',
+      phoneMissedOthers: 'more missed calls',
+      phoneMissedDismiss: 'Dismiss',
       phoneActive: 'In call',
       phoneAiActive: 'AI answering…',
       phoneMuted: 'Mute',
@@ -318,6 +457,12 @@ window.__ModuleLoader__.load({
       phoneSmsSelect: 'Select a thread or enter a number to start a new message',
       phoneSmsThreadEmpty: 'No messages in this thread yet',
       phoneSmsRequired: 'Enter a recipient and message text.',
+      phoneSmsNoticeTitle: 'New message',
+      phoneSmsNoticeHint: 'Click to open the conversation',
+      phoneSmsNoticeDismiss: 'Dismiss message notification',
+      phoneSmsUnread: 'unread',
+      phoneSmsUnreadTag: 'Unread',
+      phoneBadgeUnseen: 'Missed calls or unread messages',
       phoneDialInvalid: 'Enter a number or pick a contact.',
       phoneAiMessageRequired: 'Enter the text to read aloud.',
       phoneAiDone: 'AI voice call completed.',
@@ -384,6 +529,35 @@ window.__ModuleLoader__.load({
       registerExpiresSeconds: 'REGISTER expiry (seconds)',
       registerTimeoutMs: 'REGISTER timeout (ms)',
       ttsTimeoutMs: 'Speech synthesis timeout (ms)',
+      ttsProvider: 'Speech synthesis engine',
+      ttsProviderHint: 'Defaults to DSH speech synthesis. Choosing Xiaomi MiMo TTS routes playback through Xiaomi while speech recognition stays on DSH.',
+      ttsProviderDsh: 'DSH built-in speech synthesis',
+      ttsProviderXiaomi: 'Xiaomi MiMo TTS (enter API key)',
+      settingsGroupTts: 'Speech synthesis',
+      xiaomiTtsApiKey: 'Xiaomi API key',
+      xiaomiTtsApiKeyHint: 'Get one from the Xiaomi MiMo platform. It is stored in plain text in the DSH configuration; never commit it.',
+      xiaomiTtsModel: 'Xiaomi TTS model',
+      xiaomiTtsModelPreset: 'MiMo-V2.5-TTS (preset voices)',
+      xiaomiTtsModelVoiceDesign: 'MiMo-V2.5-TTS-voicedesign (text voice design)',
+      xiaomiTtsModelVoiceClone: 'MiMo-V2.5-TTS-voiceclone (audio voice clone)',
+      xiaomiTtsVoice: 'Preset voice',
+      xiaomiTtsVoiceHint: 'Only used by the preset-voice model; the default voice for mimo_default depends on the deployment cluster.',
+      xiaomiTtsInstruction: 'Speaking style instruction (optional)',
+      xiaomiTtsInstructionHint: 'Describe pace, emotion, or scene in natural language, e.g. “gentle and slightly slow, like telling a story”.',
+      xiaomiTtsVoiceDesign: 'Voice design description',
+      xiaomiTtsVoiceDesignHint: '1–4 sentences describing age, timbre, emotion, and pace; required by the text voice design model.',
+      xiaomiTtsVoiceSampleFile: 'Voice clone sample file',
+      xiaomiTtsVoiceSampleFileHint: 'Absolute path to a .mp3 or .wav file whose Base64 form is at most 10 MB; required by the audio voice clone model.',
+      xiaomiTtsPricingHint: 'Xiaomi MiMo TTS is currently free for a limited time (subject to Xiaomi official billing), which can reduce speech synthesis costs.',
+      invalidTtsProvider: 'The speech synthesis engine must be DSH or Xiaomi MiMo TTS.',
+      invalidXiaomiTtsModel: 'Unsupported Xiaomi TTS model.',
+      invalidXiaomiTtsVoice: 'Choose a supported Xiaomi preset voice.',
+      invalidXiaomiTtsInstruction: 'The speaking style instruction can be at most 1000 characters.',
+      invalidXiaomiTtsVoiceDesign: 'The voice design description can be at most 1000 characters.',
+      invalidXiaomiTtsVoiceSampleFile: 'The voice clone sample must be an absolute path to a .mp3 or .wav file.',
+      xiaomiTtsKeyRequired: 'Enter the Xiaomi API key before using Xiaomi MiMo TTS.',
+      xiaomiTtsVoiceDesignRequired: 'Enter a voice design description before using the text voice design model.',
+      xiaomiTtsVoiceSampleRequired: 'Enter a sample file path before using the audio voice clone model.',
       speakDelayMs: 'Delay before speech (ms)',
       hangupDelayMs: 'Delay before hangup (ms)',
       hangupWaitMs: 'Hangup wait (ms)',
@@ -399,7 +573,7 @@ window.__ModuleLoader__.load({
       smsTimeoutMs: 'SMS send timeout (ms)',
       invalidInboundGreeting: 'The AI answer greeting can be at most 300 characters.',
       callLogFile: 'Call record log file',
-      callLogFileHint: 'Optional absolute path. Leave empty for the default (logs/sip-notify-calls.jsonl under the DSH data directory, usually ~/.dsh/logs/sip-notify-calls.jsonl). Appends one JSON line per call with metadata only, no message text, transcripts, or audio.',
+      callLogFileHint: 'Optional absolute path. Leave empty for the default (logs/sip-notify-calls.jsonl under the DSH data directory, usually ~/.dsh/logs/sip-notify-calls.jsonl). Appends JSONL call records (including hangup diagnostics for live calls), SMS records (including message text), and AI call broadcast text/transcripts. Regular notifications, confirmations, and approval calls do not log spoken text or transcripts, and raw audio is never recorded.',
       speechSection: 'Speech recognition reply',
       recognizeSpeech: "Recognize the recipient's reply after playback",
       recognizeSpeechHint: 'Keep the call open after playback, capture the reply, and transcribe it with DSH speech recognition.',
@@ -488,6 +662,25 @@ window.__ModuleLoader__.load({
     const STRING_FIELDS = [
       'server', 'username', 'tlsCaFile', 'tlsServerName', 'tlsCertFile', 'tlsKeyFile',
       'passwordRef', 'passwordFile', 'publicAddress', 'callLogFile', 'inboundGreeting',
+      'xiaomiTtsApiKey', 'xiaomiTtsModel', 'xiaomiTtsVoice', 'xiaomiTtsInstruction',
+      'xiaomiTtsVoiceDesign', 'xiaomiTtsVoiceSampleFile',
+    ];
+    // 与 Host lib/speech/xiaomi-tts.js 保持一致的模型与预置音色白名单。
+    const XIAOMI_TTS_MODELS = [
+      'mimo-v2.5-tts',
+      'mimo-v2.5-tts-voicedesign',
+      'mimo-v2.5-tts-voiceclone',
+    ];
+    const XIAOMI_TTS_VOICES = [
+      'mimo_default',
+      '冰糖',
+      '茉莉',
+      '苏打',
+      '白桦',
+      'Mia',
+      'Chloe',
+      'Milo',
+      'Dean',
     ];
     const NUMERIC_LIMITS = {
       localPort: [1, 65535],
@@ -714,6 +907,17 @@ window.__ModuleLoader__.load({
         registerExpiresSeconds: text(config.registerExpiresSeconds ?? 300),
         registerTimeoutMs: text(config.registerTimeoutMs ?? 10000),
         ttsTimeoutMs: text(config.ttsTimeoutMs ?? 45000),
+        ttsProvider: ['dsh', 'xiaomi'].includes(config.ttsProvider) ? config.ttsProvider : 'dsh',
+        xiaomiTtsApiKey: text(config.xiaomiTtsApiKey),
+        xiaomiTtsModel: XIAOMI_TTS_MODELS.includes(config.xiaomiTtsModel)
+          ? config.xiaomiTtsModel
+          : 'mimo-v2.5-tts',
+        xiaomiTtsVoice: XIAOMI_TTS_VOICES.includes(config.xiaomiTtsVoice)
+          ? config.xiaomiTtsVoice
+          : 'mimo_default',
+        xiaomiTtsInstruction: text(config.xiaomiTtsInstruction),
+        xiaomiTtsVoiceDesign: text(config.xiaomiTtsVoiceDesign),
+        xiaomiTtsVoiceSampleFile: text(config.xiaomiTtsVoiceSampleFile),
         speakDelayMs: text(config.speakDelayMs ?? 250),
         hangupDelayMs: text(config.hangupDelayMs ?? 250),
         hangupWaitMs: text(config.hangupWaitMs ?? 1500),
@@ -825,6 +1029,43 @@ window.__ModuleLoader__.load({
       if (callLogFile && !/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(callLogFile)) {
         return t('invalidCallLogFile');
       }
+      // 语音合成引擎的早期校验；关键规则与 Host normalizeConfig 保持一致。
+      if (!['dsh', 'xiaomi'].includes(draft.ttsProvider)) {
+        return t('invalidTtsProvider');
+      }
+      if (draft.ttsProvider === 'xiaomi') {
+        if (!text(draft.xiaomiTtsApiKey).trim()) {
+          return t('xiaomiTtsKeyRequired');
+        }
+        if (!XIAOMI_TTS_MODELS.includes(draft.xiaomiTtsModel)) {
+          return t('invalidXiaomiTtsModel');
+        }
+        const instruction = text(draft.xiaomiTtsInstruction);
+        if (Array.from(instruction.trim()).length > 1000) {
+          return t('invalidXiaomiTtsInstruction');
+        }
+        if (draft.xiaomiTtsModel === 'mimo-v2.5-tts') {
+          if (!XIAOMI_TTS_VOICES.includes(draft.xiaomiTtsVoice)) {
+            return t('invalidXiaomiTtsVoice');
+          }
+        } else if (draft.xiaomiTtsModel === 'mimo-v2.5-tts-voicedesign') {
+          const voiceDesign = text(draft.xiaomiTtsVoiceDesign).trim();
+          if (!voiceDesign) {
+            return t('xiaomiTtsVoiceDesignRequired');
+          }
+          if (Array.from(voiceDesign).length > 1000) {
+            return t('invalidXiaomiTtsVoiceDesign');
+          }
+        } else if (draft.xiaomiTtsModel === 'mimo-v2.5-tts-voiceclone') {
+          const sampleFile = text(draft.xiaomiTtsVoiceSampleFile).trim();
+          if (!sampleFile) {
+            return t('xiaomiTtsVoiceSampleRequired');
+          }
+          if (!/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(sampleFile) || !/\.(?:mp3|wav)$/i.test(sampleFile)) {
+            return t('invalidXiaomiTtsVoiceSampleFile');
+          }
+        }
+      }
       if (Array.from(text(draft.inboundGreeting).trim()).length > 300) {
         return t('invalidInboundGreeting');
       }
@@ -915,6 +1156,13 @@ window.__ModuleLoader__.load({
       set('tlsServerName', text(draft.tlsServerName).trim());
       set('tlsCertFile', text(draft.tlsCertFile).trim());
       set('tlsKeyFile', text(draft.tlsKeyFile).trim());
+      set('ttsProvider', draft.ttsProvider === 'xiaomi' ? 'xiaomi' : 'dsh');
+      set('xiaomiTtsApiKey', text(draft.xiaomiTtsApiKey).trim());
+      set('xiaomiTtsModel', draft.xiaomiTtsModel);
+      set('xiaomiTtsVoice', draft.xiaomiTtsVoice);
+      set('xiaomiTtsInstruction', text(draft.xiaomiTtsInstruction).trim());
+      set('xiaomiTtsVoiceDesign', text(draft.xiaomiTtsVoiceDesign).trim());
+      set('xiaomiTtsVoiceSampleFile', text(draft.xiaomiTtsVoiceSampleFile).trim());
       set('recipients', collectRecipients(draft.recipients));
       set('defaultRecipient', text(draft.defaultRecipient).trim());
       set('passwordRef', text(draft.passwordRef).trim());
@@ -999,6 +1247,61 @@ window.__ModuleLoader__.load({
         props.children);
     }
 
+    // 卡片内的小分组：把同一标签页里语义不同的字段分开，例如「证书与校验」「超时与节奏」。
+    function SubSection(props) {
+      return h('div', { className: 'sip-subsection' },
+        h('h5', { className: 'sip-subhead' }, props.title),
+        props.description ? h('p', { className: 'sip-section-desc' }, props.description) : null,
+        props.children);
+    }
+
+    // 设置分类图标：与软电话面板的 1.8 描边风格保持一致，全部使用 currentColor 跟随主题。
+    function SettingsTabIcon(props) {
+      const paths = {
+        connection: [
+          ['rect', { x: 3, y: 4, width: 18, height: 7, rx: 2 }],
+          ['rect', { x: 3, y: 13, width: 18, height: 7, rx: 2 }],
+          ['path', { d: 'M7 7.5h.01M7 16.5h.01' }],
+        ],
+        recipients: [
+          ['path', { d: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2' }],
+          ['circle', { cx: 9, cy: 7, r: 4 }],
+          ['path', { d: 'M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75' }],
+        ],
+        calls: [
+          ['path', { d: 'M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.9.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z' }],
+        ],
+        tts: [
+          ['path', { d: 'M11 5 6 9H3v6h3l5 4z' }],
+          ['path', { d: 'M15.54 8.46a5 5 0 0 1 0 7.07M18.36 5.64a9 9 0 0 1 0 12.72' }],
+        ],
+        stt: [
+          ['rect', { x: 9, y: 2, width: 6, height: 12, rx: 3 }],
+          ['path', { d: 'M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8' }],
+        ],
+        dialogue: [
+          ['path', { d: 'M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z' }],
+          ['path', { d: 'M8 9h8M8 13h5' }],
+        ],
+        advanced: [
+          ['path', { d: 'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6' }],
+        ],
+      };
+      const shapes = paths[props.name] || [];
+      return h('svg', {
+        className: 'sip-settings-nav-icon',
+        width: 16,
+        height: 16,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      }, shapes.map(([tag, attrs], index) => h(tag, { key: index, ...attrs })));
+    }
+
     // ── 配置表单主组件 ──────────────────────────────────────────
     /**
      * SIP 通知插件配置页主组件。
@@ -1025,6 +1328,14 @@ window.__ModuleLoader__.load({
       const [dirty, setDirty] = useState(false);
       const [busy, setBusy] = useState(false);
       const [message, setMessage] = useState(null);
+      // 当前设置分类；插件页、设置弹层与软电话面板共用这一个表单组件。
+      const [activeTab, setActiveTab] = useState(() => (
+        CONFIG_TABS.some((tab) => tab.id === props.initialTab) ? props.initialTab : 'connection'
+      ));
+      // 密码框默认隐藏，允许用户临时查看；不改变草稿与提交内容。
+      const [showPassword, setShowPassword] = useState(false);
+      // 小米 API Key 与 SIP 密码分开控制显隐，避免在一个页签切换影响另一个页签。
+      const [showTtsKey, setShowTtsKey] = useState(false);
       // 记录已同步到 draft 的快照 revision，用来区分「外部真的更新了」与同一
       // revision 的重渲染，并作为 effect 跳过重复初始化的依据。
       const initializedRevision = useRef(
@@ -1212,12 +1523,32 @@ window.__ModuleLoader__.load({
         onChange: (value) => update(key, value),
       }));
 
-      // 表单分区：服务器/账号、TLS/SRTP、回复识别、通知对象、电话功能、高级选项。
-      return h('div', { className: 'sip-notify-config' },
-        h('style', null, STYLE),
-        h('p', { className: 'sip-section-desc' }, t('description')),
-        // 只读部署仍展示当前配置，但明确提示不可编辑（disabled 已禁用全部控件）。
-        readOnly ? h('p', { className: 'sip-hint' }, t('readOnly')) : null,
+      // 分类导航键盘支持：上下/左右键在分类间循环，符合 tablist 的交互习惯。
+      const handleTabKeyDown = (event) => {
+        if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+          return;
+        }
+        event.preventDefault();
+        const current = CONFIG_TABS.findIndex((tab) => tab.id === activeTab);
+        const delta = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1;
+        const next = CONFIG_TABS[(current + delta + CONFIG_TABS.length) % CONFIG_TABS.length];
+        setActiveTab(next.id);
+        if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+          const node = document.getElementById(`sip-settings-tab-${next.id}`);
+          if (node && typeof node.focus === 'function') {
+            node.focus();
+          }
+        }
+      };
+      const paneAttrs = (id) => ({
+        className: 'sip-settings-pane',
+        id: `sip-settings-panel-${id}`,
+        role: 'tabpanel',
+        'aria-labelledby': `sip-settings-tab-${id}`,
+      });
+
+      // ── 连接与账号：服务器、账号、密码以及 TLS/SRTP ─────────────
+      const renderConnectionTab = () => h('div', paneAttrs('connection'),
         h(Section, { title: t('serverSection') },
           h('div', { className: 'sip-grid' },
             h(Field, { id: 'sip-notify-server', label: t('server'), hint: t('serverHint') },
@@ -1247,14 +1578,23 @@ window.__ModuleLoader__.load({
                 onChange: (value) => update('username', value),
               })),
             h(Field, { id: 'sip-notify-password', label: t('password'), hint: t('passwordHint') },
-              h(TextInput, {
-                id: 'sip-notify-password',
-                type: 'password',
-                autoComplete: 'new-password',
-                value: draft.password,
-                disabled,
-                onChange: (value) => update('password', value),
-              })),
+              h('div', { className: 'sip-input-with-action' },
+                h(TextInput, {
+                  id: 'sip-notify-password',
+                  type: showPassword ? 'text' : 'password',
+                  autoComplete: 'new-password',
+                  value: draft.password,
+                  disabled,
+                  onChange: (value) => update('password', value),
+                }),
+                h('button', {
+                  type: 'button',
+                  className: 'sip-btn sip-quiet sip-input-action',
+                  disabled,
+                  'aria-label': showPassword ? t('settingsHidePasswordAria') : t('settingsShowPasswordAria'),
+                  'aria-pressed': showPassword,
+                  onClick: () => setShowPassword((value) => !value),
+                }, showPassword ? t('settingsHidePassword') : t('settingsShowPassword')))),
             h(Check, {
               id: 'sip-notify-register',
               label: t('register'),
@@ -1262,104 +1602,99 @@ window.__ModuleLoader__.load({
               checked: draft.register,
               disabled,
               onChange: (value) => update('register', value),
-            })),
-        ),
+            }),
+          )),
         // TLS 专属配置随传输方式显隐；切离 TLS 时 update 已关闭 SRTP，不会留下隐藏的冲突状态。
         draft.transport === 'tls'
           ? h(Section, { title: t('tlsSection') },
-            h('div', { className: 'sip-grid' },
-              h(Check, {
-                id: 'sip-notify-srtp',
-                label: t('srtp'),
-                hint: t('srtpHint'),
-                checked: draft.srtp,
-                disabled,
-                onChange: (value) => update('srtp', value),
-              }),
-              h(Check, {
-                id: 'sip-notify-tlsVerify',
-                label: t('tlsVerify'),
-                hint: t('tlsVerifyHint'),
-                checked: draft.tlsVerify,
-                disabled,
-                onChange: (value) => update('tlsVerify', value),
-              }),
-              h(Field, { id: 'sip-notify-tlsCaFile', label: t('tlsCaFile'), hint: t('tlsCaFileHint') },
-                h(TextInput, {
-                  id: 'sip-notify-tlsCaFile',
-                  value: draft.tlsCaFile,
+            h(Check, {
+              id: 'sip-notify-srtp',
+              label: t('srtp'),
+              hint: t('srtpHint'),
+              checked: draft.srtp,
+              disabled,
+              onChange: (value) => update('srtp', value),
+            }),
+            h(SubSection, { title: t('settingsGroupTls') },
+              h('div', { className: 'sip-grid' },
+                h(Check, {
+                  id: 'sip-notify-tlsVerify',
+                  label: t('tlsVerify'),
+                  hint: t('tlsVerifyHint'),
+                  checked: draft.tlsVerify,
                   disabled,
-                  onChange: (value) => update('tlsCaFile', value),
-                })),
-              h(Field, { id: 'sip-notify-tlsServerName', label: t('tlsServerName'), hint: t('tlsServerNameHint') },
-                h(TextInput, {
-                  id: 'sip-notify-tlsServerName',
-                  value: draft.tlsServerName,
-                  disabled,
-                  onChange: (value) => update('tlsServerName', value),
-                })),
-              h(Field, { id: 'sip-notify-tlsCertFile', label: t('tlsCertFile'), hint: t('tlsCertFileHint') },
-                h(TextInput, {
-                  id: 'sip-notify-tlsCertFile',
-                  value: draft.tlsCertFile,
-                  disabled,
-                  onChange: (value) => update('tlsCertFile', value),
-                })),
-              h(Field, { id: 'sip-notify-tlsKeyFile', label: t('tlsKeyFile'), hint: t('tlsKeyFileHint') },
-                h(TextInput, {
-                  id: 'sip-notify-tlsKeyFile',
-                  value: draft.tlsKeyFile,
-                  disabled,
-                  onChange: (value) => update('tlsKeyFile', value),
-                }))))
-          : null,
-        h(Section, { title: t('speechSection') },
-          h(Check, {
-            id: 'sip-notify-recognizeSpeech',
-            label: t('recognizeSpeech'),
-            hint: t('recognizeSpeechHint'),
-            checked: draft.recognizeSpeech,
-            disabled,
-            onChange: (value) => update('recognizeSpeech', value),
-          }),
-          h('div', { className: 'sip-grid' },
-            numberField('listenTimeoutMs', 'listenTimeoutMs'),
-            numberField('silenceTimeoutMs', 'silenceTimeoutMs'))),
+                  onChange: (value) => update('tlsVerify', value),
+                }),
+                h(Field, { id: 'sip-notify-tlsCaFile', label: t('tlsCaFile'), hint: t('tlsCaFileHint') },
+                  h(TextInput, {
+                    id: 'sip-notify-tlsCaFile',
+                    value: draft.tlsCaFile,
+                    disabled,
+                    onChange: (value) => update('tlsCaFile', value),
+                  })),
+                h(Field, { id: 'sip-notify-tlsServerName', label: t('tlsServerName'), hint: t('tlsServerNameHint') },
+                  h(TextInput, {
+                    id: 'sip-notify-tlsServerName',
+                    value: draft.tlsServerName,
+                    disabled,
+                    onChange: (value) => update('tlsServerName', value),
+                  })),
+                h(Field, { id: 'sip-notify-tlsCertFile', label: t('tlsCertFile'), hint: t('tlsCertFileHint') },
+                  h(TextInput, {
+                    id: 'sip-notify-tlsCertFile',
+                    value: draft.tlsCertFile,
+                    disabled,
+                    onChange: (value) => update('tlsCertFile', value),
+                  })),
+                h(Field, { id: 'sip-notify-tlsKeyFile', label: t('tlsKeyFile'), hint: t('tlsKeyFileHint') },
+                  h(TextInput, {
+                    id: 'sip-notify-tlsKeyFile',
+                    value: draft.tlsKeyFile,
+                    disabled,
+                    onChange: (value) => update('tlsKeyFile', value),
+                  })))))
+          : null);
+
+      // ── 通知对象：别名白名单与默认收件人 ─────────────────────────
+      const renderRecipientsTab = () => h('div', paneAttrs('recipients'),
         h(Section, { title: t('recipientsSection'), description: t('recipientsHint') },
           // 行只整体增删、顺序稳定，因此用下标作 key；所有输入受控，切换时不会丢值。
-          draft.recipients.map((row, index) => h('div', { className: 'sip-recipient-row', key: index },
-            h('div', { className: 'sip-field' },
-              h('label', { htmlFor: `sip-notify-recipient-alias-${index}` }, t('alias')),
-              h(TextInput, {
-                id: `sip-notify-recipient-alias-${index}`,
-                value: row.alias,
+          h('div', { className: 'sip-recipient-list' },
+            draft.recipients.map((row, index) => h('div', { className: 'sip-recipient-row', key: index },
+              h('div', { className: 'sip-field' },
+                h('label', { htmlFor: `sip-notify-recipient-alias-${index}` }, `${t('alias')} ${index + 1}`),
+                h(TextInput, {
+                  id: `sip-notify-recipient-alias-${index}`,
+                  value: row.alias,
+                  disabled,
+                  placeholder: '店长',
+                  onChange: (value) => updateRecipient(index, 'alias', value),
+                })),
+              h('div', { className: 'sip-field' },
+                h('label', { htmlFor: `sip-notify-recipient-number-${index}` }, `${t('number')} ${index + 1}`),
+                h(TextInput, {
+                  id: `sip-notify-recipient-number-${index}`,
+                  value: row.number,
+                  disabled,
+                  placeholder: '1001',
+                  onChange: (value) => updateRecipient(index, 'number', value),
+                })),
+              h('button', {
+                type: 'button',
+                className: 'sip-btn sip-quiet sip-remove',
                 disabled,
-                placeholder: '店长',
-                onChange: (value) => updateRecipient(index, 'alias', value),
-              })),
-            h('div', { className: 'sip-field' },
-              h('label', { htmlFor: `sip-notify-recipient-number-${index}` }, t('number')),
-              h(TextInput, {
-                id: `sip-notify-recipient-number-${index}`,
-                value: row.number,
-                disabled,
-                placeholder: '1001',
-                onChange: (value) => updateRecipient(index, 'number', value),
-              })),
-            h('button', {
-              type: 'button',
-              className: 'sip-btn sip-quiet sip-remove',
-              disabled,
-              onClick: () => removeRecipient(index),
-            }, t('remove')))),
+                title: t('remove'),
+                'aria-label': `${t('remove')} ${index + 1}`,
+                onClick: () => removeRecipient(index),
+              }, t('remove'))))),
           h('div', { className: 'sip-actions' },
             h('button', {
               type: 'button',
-              className: 'sip-btn',
+              className: 'sip-btn sip-add-btn',
               disabled,
               onClick: addRecipient,
-            }, t('addRecipient'))),
-          h('div', { className: 'sip-grid', style: { marginTop: 12 } },
+            }, `+ ${t('addRecipient')}`)),
+          h('div', { className: 'sip-grid', style: { marginTop: 14 } },
             h(Field, { id: 'sip-notify-defaultRecipient', label: t('defaultRecipient'), hint: t('defaultRecipientHint') },
               h('select', {
                 id: 'sip-notify-defaultRecipient',
@@ -1368,9 +1703,163 @@ window.__ModuleLoader__.load({
                 onChange: (event) => update('defaultRecipient', event.target.value),
               },
                 h('option', { value: '' }, t('defaultRecipientAuto')),
-                defaultOptions.map((alias) => h('option', { key: alias, value: alias }, alias)))))),
-        h(Section, { title: t('dialogueSection'), description: t('dialogueHint') },
+                defaultOptions.map((alias) => h('option', { key: alias, value: alias }, alias)))))));
+
+      // ── 通话与短信：只保留来电与短信，语音合成/识别各自独立成页 ────
+      const renderCallsTab = () => h('div', paneAttrs('calls'),
+        h(Section, { title: t('settingsGroupIncoming') },
+          h(Check, {
+            id: 'sip-notify-inboundEnabled',
+            label: t('inboundEnabled'),
+            hint: t('inboundEnabledHint'),
+            checked: draft.inboundEnabled,
+            disabled,
+            onChange: (value) => update('inboundEnabled', value),
+          }),
+          h('div', { className: 'sip-grid', style: { marginTop: 12 } },
+            h(Field, { id: 'sip-notify-inboundGreeting', label: t('inboundGreeting'), hint: t('inboundGreetingHint') },
+              h(TextInput, {
+                id: 'sip-notify-inboundGreeting',
+                value: draft.inboundGreeting,
+                disabled,
+                onChange: (value) => update('inboundGreeting', value),
+              })))),
+        h(Section, { title: t('settingsGroupSms') },
+          h(Check, {
+            id: 'sip-notify-smsEnabled',
+            label: t('smsEnabled'),
+            hint: t('smsEnabledHint'),
+            checked: draft.smsEnabled,
+            disabled,
+            onChange: (value) => update('smsEnabled', value),
+          }),
+          h('div', { className: 'sip-grid', style: { marginTop: 12 } },
+            numberField('smsMaxChars', 'smsMaxChars'),
+            numberField('smsTimeoutMs', 'smsTimeoutMs'))));
+
+      // ── 语音合成：引擎、小米 MiMo 参数与合成超时 ───────────────────
+      const renderTtsTab = () => h('div', paneAttrs('tts'),
+        h(Section, { title: t('settingsGroupTts') },
           h('div', { className: 'sip-grid' },
+            h(Field, {
+              id: 'sip-notify-ttsProvider',
+              label: t('ttsProvider'),
+              hint: t('ttsProviderHint'),
+            }, h('select', {
+              id: 'sip-notify-ttsProvider',
+              value: draft.ttsProvider,
+              disabled,
+              onChange: (event) => update('ttsProvider', event.target.value),
+            },
+              h('option', { value: 'dsh' }, t('ttsProviderDsh')),
+              h('option', { value: 'xiaomi' }, t('ttsProviderXiaomi')))),
+            numberField('ttsTimeoutMs', 'ttsTimeoutMs')),
+          draft.ttsProvider === 'xiaomi'
+            ? h('div', null,
+              h('p', { className: 'sip-hint' }, t('xiaomiTtsPricingHint')),
+              h('div', { className: 'sip-grid', style: { marginTop: 12 } },
+                h(Field, {
+                  id: 'sip-notify-xiaomiTtsApiKey',
+                  label: t('xiaomiTtsApiKey'),
+                  hint: t('xiaomiTtsApiKeyHint'),
+                }, h('div', { className: 'sip-input-with-action' },
+                  h(TextInput, {
+                    id: 'sip-notify-xiaomiTtsApiKey',
+                    type: showTtsKey ? 'text' : 'password',
+                    autoComplete: 'new-password',
+                    value: draft.xiaomiTtsApiKey,
+                    disabled,
+                    onChange: (value) => update('xiaomiTtsApiKey', value),
+                  }),
+                  h('button', {
+                    type: 'button',
+                    className: 'sip-btn sip-quiet sip-input-action',
+                    disabled,
+                    'aria-label': showTtsKey ? t('settingsHidePasswordAria') : t('settingsShowPasswordAria'),
+                    'aria-pressed': showTtsKey,
+                    onClick: () => setShowTtsKey((value) => !value),
+                  }, showTtsKey ? t('settingsHidePassword') : t('settingsShowPassword')))),
+                h(Field, { id: 'sip-notify-xiaomiTtsModel', label: t('xiaomiTtsModel') },
+                  h('select', {
+                    id: 'sip-notify-xiaomiTtsModel',
+                    value: draft.xiaomiTtsModel,
+                    disabled,
+                    onChange: (event) => update('xiaomiTtsModel', event.target.value),
+                  },
+                    h('option', { value: 'mimo-v2.5-tts' }, t('xiaomiTtsModelPreset')),
+                    h('option', { value: 'mimo-v2.5-tts-voicedesign' }, t('xiaomiTtsModelVoiceDesign')),
+                    h('option', { value: 'mimo-v2.5-tts-voiceclone' }, t('xiaomiTtsModelVoiceClone')))),
+                draft.xiaomiTtsModel === 'mimo-v2.5-tts'
+                  ? h(Field, {
+                    id: 'sip-notify-xiaomiTtsVoice',
+                    label: t('xiaomiTtsVoice'),
+                    hint: t('xiaomiTtsVoiceHint'),
+                  }, h('select', {
+                    id: 'sip-notify-xiaomiTtsVoice',
+                    value: draft.xiaomiTtsVoice,
+                    disabled,
+                    onChange: (event) => update('xiaomiTtsVoice', event.target.value),
+                  }, XIAOMI_TTS_VOICES.map((voice) => h('option', { key: voice, value: voice }, voice))))
+                  : null,
+                draft.xiaomiTtsModel === 'mimo-v2.5-tts-voicedesign'
+                  ? h(Field, {
+                    id: 'sip-notify-xiaomiTtsVoiceDesign',
+                    label: t('xiaomiTtsVoiceDesign'),
+                    hint: t('xiaomiTtsVoiceDesignHint'),
+                  }, h(TextArea, {
+                    id: 'sip-notify-xiaomiTtsVoiceDesign',
+                    value: draft.xiaomiTtsVoiceDesign,
+                    disabled,
+                    rows: 2,
+                    onChange: (value) => update('xiaomiTtsVoiceDesign', value),
+                  }))
+                  : null,
+                draft.xiaomiTtsModel === 'mimo-v2.5-tts-voiceclone'
+                  ? h(Field, {
+                    id: 'sip-notify-xiaomiTtsVoiceSampleFile',
+                    label: t('xiaomiTtsVoiceSampleFile'),
+                    hint: t('xiaomiTtsVoiceSampleFileHint'),
+                  }, h(TextInput, {
+                    id: 'sip-notify-xiaomiTtsVoiceSampleFile',
+                    value: draft.xiaomiTtsVoiceSampleFile,
+                    disabled,
+                    onChange: (value) => update('xiaomiTtsVoiceSampleFile', value),
+                  }))
+                  : null,
+                draft.xiaomiTtsModel !== 'mimo-v2.5-tts-voicedesign'
+                  ? h(Field, {
+                    id: 'sip-notify-xiaomiTtsInstruction',
+                    label: t('xiaomiTtsInstruction'),
+                    hint: t('xiaomiTtsInstructionHint'),
+                  }, h(TextArea, {
+                    id: 'sip-notify-xiaomiTtsInstruction',
+                    value: draft.xiaomiTtsInstruction,
+                    disabled,
+                    rows: 2,
+                    onChange: (value) => update('xiaomiTtsInstruction', value),
+                  }))
+                  : null))
+            : null));
+
+      // ── 语音识别：回复识别开关与收尾超时，与语音合成引擎互不影响 ────
+      const renderSttTab = () => h('div', paneAttrs('stt'),
+        h(Section, { title: t('settingsGroupSpeech') },
+          h(Check, {
+            id: 'sip-notify-recognizeSpeech',
+            label: t('recognizeSpeech'),
+            hint: t('recognizeSpeechHint'),
+            checked: draft.recognizeSpeech,
+            disabled,
+            onChange: (value) => update('recognizeSpeech', value),
+          }),
+          h('div', { className: 'sip-grid', style: { marginTop: 12 } },
+            numberField('listenTimeoutMs', 'listenTimeoutMs'),
+            numberField('silenceTimeoutMs', 'silenceTimeoutMs'))));
+
+      // ── AI 电话：三个独立开关、判定模型、收件人与口播模板 ─────────
+      const renderDialogueTab = () => h('div', paneAttrs('dialogue'),
+        h(Section, { title: t('dialogueSection'), description: t('dialogueHint') },
+          h('div', { className: 'sip-grid sip-check-grid' },
             h(Check, {
               id: 'sip-notify-decisionEnabled',
               label: t('decisionEnabled'),
@@ -1394,8 +1883,9 @@ window.__ModuleLoader__.load({
               checked: draft.approvalPhoneEnabled,
               disabled,
               onChange: (value) => update('approvalPhoneEnabled', value),
-            })),
-          h('div', { className: 'sip-grid', style: { marginTop: 12 } },
+            }))),
+        h(Section, { title: t('settingsGroupModel') },
+          h('div', { className: 'sip-grid' },
             numberField('decisionMaxTurns', 'decisionMaxTurns', 'decisionMaxTurnsHint'),
             numberField('decisionMinConfidence', 'decisionMinConfidence', 'decisionMinConfidenceHint', { placeholder: '0.6' }),
             numberField('shortSpeechMaxChars', 'shortSpeechMaxChars', 'shortSpeechMaxCharsHint'),
@@ -1418,8 +1908,7 @@ window.__ModuleLoader__.load({
                 disabled,
                 placeholder: 'deepseek-chat',
                 onChange: (value) => update('decisionModel', value),
-              }))),
-          h('div', { className: 'sip-grid', style: { marginTop: 12 } },
+              })),
             h(Field, {
               id: 'sip-notify-approvalRecipient',
               label: t('approvalRecipient'),
@@ -1431,15 +1920,18 @@ window.__ModuleLoader__.load({
               onChange: (event) => update('approvalRecipient', event.target.value),
             },
               h('option', { value: '' }, t('approvalRecipientDefault')),
-              defaultOptions.map((alias) => h('option', { key: alias, value: alias }, alias))))),
-          h('div', { className: 'sip-grid', style: { marginTop: 12 } },
+              defaultOptions.map((alias) => h('option', { key: alias, value: alias }, alias)))))),
+        h(Section, { title: t('settingsGroupTemplates') },
+          h('div', { className: 'sip-grid sip-grid-single' },
             templateField('decisionPromptTemplate', 'decisionPromptTemplateHint'),
             templateField('decisionRetryPrompt', 'decisionRetryPromptHint'),
             templateField('completionMessageTemplate', 'completionMessageTemplateHint'),
-            templateField('approvalPromptTemplate', 'approvalPromptTemplateHint'))),
-        h('details', { className: 'sip-card sip-details' },
-          h('summary', null, t('advanced')),
-          h('div', { className: 'sip-grid', style: { marginTop: 12 } },
+            templateField('approvalPromptTemplate', 'approvalPromptTemplateHint'))));
+
+      // ── 高级：密码来源、呼叫日志、网络端口、超时与节奏 ───────────
+      const renderAdvancedTab = () => h('div', paneAttrs('advanced'),
+        h(Section, { title: t('settingsGroupCredentials') },
+          h('div', { className: 'sip-grid' },
             h(Field, { id: 'sip-notify-passwordRef', label: t('passwordRef'), hint: t('passwordRefHint') },
               h(TextInput, {
                 id: 'sip-notify-passwordRef',
@@ -1453,7 +1945,9 @@ window.__ModuleLoader__.load({
                 value: draft.passwordFile,
                 disabled,
                 onChange: (value) => update('passwordFile', value),
-              })),
+              })))),
+        h(Section, { title: t('settingsGroupCallLog') },
+          h('div', { className: 'sip-grid' },
             h(Check, {
               id: 'sip-notify-callLogEnabled',
               label: t('callLogEnabled'),
@@ -1461,39 +1955,17 @@ window.__ModuleLoader__.load({
               checked: draft.callLogEnabled,
               disabled,
               onChange: (value) => update('callLogEnabled', value),
-            }),
+            })),
+          h('div', { className: 'sip-grid sip-grid-single', style: { marginTop: 12 } },
             h(Field, { id: 'sip-notify-callLogFile', label: t('callLogFile'), hint: t('callLogFileHint') },
               h(TextInput, {
                 id: 'sip-notify-callLogFile',
                 value: draft.callLogFile,
                 disabled: disabled || !draft.callLogEnabled,
                 onChange: (value) => update('callLogFile', value),
-              })),
-            h(Check, {
-              id: 'sip-notify-inboundEnabled',
-              label: t('inboundEnabled'),
-              hint: t('inboundEnabledHint'),
-              checked: draft.inboundEnabled,
-              disabled,
-              onChange: (value) => update('inboundEnabled', value),
-            }),
-            h(Field, { id: 'sip-notify-inboundGreeting', label: t('inboundGreeting'), hint: t('inboundGreetingHint') },
-              h(TextInput, {
-                id: 'sip-notify-inboundGreeting',
-                value: draft.inboundGreeting,
-                disabled,
-                onChange: (value) => update('inboundGreeting', value),
-              })),
-            h(Check, {
-              id: 'sip-notify-smsEnabled',
-              label: t('smsEnabled'),
-              hint: t('smsEnabledHint'),
-              checked: draft.smsEnabled,
-              disabled,
-              onChange: (value) => update('smsEnabled', value),
-            }),
-            numberField('smsMaxChars', 'smsMaxChars'),
-            numberField('smsTimeoutMs', 'smsTimeoutMs'),
+              })))),
+        h(Section, { title: t('settingsGroupNetwork') },
+          h('div', { className: 'sip-grid' },
             numberField('localPort', 'localPort'),
             h(Field, { id: 'sip-notify-publicAddress', label: t('publicAddress') },
               h(TextInput, {
@@ -1502,44 +1974,148 @@ window.__ModuleLoader__.load({
                 disabled,
                 onChange: (value) => update('publicAddress', value),
               })),
+            numberField('rtpPortMin', 'rtpPortMin'),
+            numberField('rtpPortMax', 'rtpPortMax'))),
+        h(Section, { title: t('settingsGroupTimeouts') },
+          h('div', { className: 'sip-grid' },
             numberField('ringTimeoutMs', 'ringTimeoutMs'),
             numberField('maxTextChars', 'maxTextChars'),
             numberField('registerExpiresSeconds', 'registerExpiresSeconds'),
             numberField('registerTimeoutMs', 'registerTimeoutMs'),
-            numberField('ttsTimeoutMs', 'ttsTimeoutMs'),
             numberField('speakDelayMs', 'speakDelayMs'),
             numberField('hangupDelayMs', 'hangupDelayMs'),
-            numberField('hangupWaitMs', 'hangupWaitMs'),
-            numberField('rtpPortMin', 'rtpPortMin'),
-            numberField('rtpPortMax', 'rtpPortMax'))),
-        // 提示区：错误用 alert 角色、成功用 status 角色，只展示最近一次保存/校验消息。
-        message
-          ? h('p', {
-            className: message.kind === 'error' ? 'sip-message sip-error' : 'sip-message sip-success',
-            role: message.kind === 'error' ? 'alert' : 'status',
-          }, message.text)
-          : null,
-        // 页脚：保存按钮在只读或保存中禁用；重新载入仅在存在未保存改动且非 busy 时可用。
-        // dirty 圆点提示草稿与 Host 快照不一致，用户可显式重新载入放弃本地改动。
-        h('div', { className: 'sip-actions sip-footer' },
-          h('button', {
+            numberField('hangupWaitMs', 'hangupWaitMs'))));
+
+      const activePane = activeTab === 'recipients'
+        ? renderRecipientsTab()
+        : activeTab === 'calls'
+          ? renderCallsTab()
+          : activeTab === 'tts'
+            ? renderTtsTab()
+            : activeTab === 'stt'
+              ? renderSttTab()
+              : activeTab === 'dialogue'
+                ? renderDialogueTab()
+                : activeTab === 'advanced'
+                  ? renderAdvancedTab()
+                  : renderConnectionTab();
+
+      // 表单外壳：左侧分类导航 + 当前分类内容 + 表单末尾的保存栏。
+      // 保存栏不再 sticky：它只占自身文档流高度，滚动时不会盖住下面的设置项。
+      return h('div', { className: 'sip-notify-config sip-settings-form' },
+        h('style', null, STYLE),
+        // 只读部署仍展示当前配置，但明确提示不可编辑（disabled 已禁用全部控件）。
+        readOnly ? h('p', { className: 'sip-settings-banner', role: 'status' }, t('readOnly')) : null,
+        h('div', { className: 'sip-settings-shell' },
+          h('nav', {
+            className: 'sip-settings-nav',
+            role: 'tablist',
+            'aria-label': t('settingsTabLabel'),
+            'aria-orientation': 'vertical',
+          }, CONFIG_TABS.map((tab) => h('button', {
+            key: tab.id,
+            id: `sip-settings-tab-${tab.id}`,
             type: 'button',
-            className: 'sip-btn sip-primary',
-            disabled: disabled,
-            onClick: save,
-          }, busy ? t('saving') : t('save')),
-          h('button', {
-            type: 'button',
-            className: 'sip-btn',
-            disabled: busy || !dirty,
-            onClick: reload,
-          }, t('reload')),
-          dirty ? h('span', { className: 'sip-hint' }, '●') : null));
+            role: 'tab',
+            'aria-selected': activeTab === tab.id,
+            'aria-controls': `sip-settings-panel-${tab.id}`,
+            tabIndex: activeTab === tab.id ? 0 : -1,
+            className: `sip-settings-nav-item${activeTab === tab.id ? ' active' : ''}`,
+            onClick: () => setActiveTab(tab.id),
+            onKeyDown: handleTabKeyDown,
+          }, h(SettingsTabIcon, { name: tab.icon }), h('span', null, t(tab.labelKey))))),
+          h('div', { className: 'sip-settings-main' },
+            h('p', { className: 'sip-settings-intro' }, t('description')),
+            activePane,
+            // 底部操作栏：错误用 alert、成功用 status；无消息时显示草稿是否已保存。
+            h('div', { className: 'sip-settings-footer' },
+              h('div', { className: 'sip-settings-status' },
+                message
+                  ? h('p', {
+                    className: message.kind === 'error' ? 'sip-hint sip-message sip-error' : 'sip-hint sip-message sip-success',
+                    role: message.kind === 'error' ? 'alert' : 'status',
+                  }, message.text)
+                  : h('p', { className: 'sip-hint sip-settings-state', role: 'status' },
+                    h('span', {
+                      className: `sip-settings-state-dot${dirty ? ' dirty' : ''}`,
+                      'aria-hidden': 'true',
+                    }),
+                    dirty ? t('settingsUnsaved') : t('settingsAllSaved'))),
+              h('div', { className: 'sip-settings-footer-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'sip-btn',
+                  disabled: busy || !dirty,
+                  onClick: reload,
+                }, t('reload')),
+                // 保存按钮在只读或保存中禁用；重新载入仅在存在未保存改动且非 busy 时可用。
+                h('button', {
+                  type: 'button',
+                  className: 'sip-btn sip-primary',
+                  disabled: disabled,
+                  onClick: save,
+        }, busy ? t('saving') : t('save')))))));
+    }
+
+    /**
+     * 共享配置表单的独立宿主：从 DSH 的 configForms 服务读取本插件行配置，
+     * 并订阅快照变化。软电话面板与原生设置分区都用它，因此不依赖插件页导航；
+     * 与插件页的配置表单读写同一个控制器，任一处保存后其他视图自动同步。
+     * @param {object} props 组件属性：bridge（配置服务桥）、t、onOpenPluginPage。
+     * @returns {object} React 元素。
+     */
+    function SipNotifyConfigHost(props) {
+      const t = typeof props.t === 'function'
+        ? props.t
+        : (key) => zh[key] || key;
+      const [, setTick] = useState(0);
+      const refresh = () => setTick((value) => value + 1);
+      useEffect(() => {
+        if (!props.bridge || typeof props.bridge.subscribe !== 'function') {
+          return undefined;
+        }
+        return props.bridge.subscribe(refresh);
+      }, []);
+      const service = props.bridge && typeof props.bridge.get === 'function'
+        ? props.bridge.get()
+        : null;
+      const controller = service && typeof service.get === 'function'
+        ? service.get(CONFIG_ENTRY_ID)
+        : null;
+      useEffect(() => {
+        if (!controller || typeof controller.subscribe !== 'function') {
+          return undefined;
+        }
+        return controller.subscribe(refresh);
+      }, [controller]);
+      // 配置服务尚未就绪或暂不可用时，明确提示并保留回到插件页面的入口。
+      if (!controller) {
+        return h('div', { className: 'sip-notify-config sip-settings-fallback' },
+          h('style', null, STYLE),
+          h('p', { className: 'sip-hint', role: 'status' }, t('unavailable')),
+          typeof props.onOpenPluginPage === 'function'
+            ? h('div', { className: 'sip-actions' },
+              h('button', {
+                type: 'button',
+                className: 'sip-btn',
+                onClick: () => { props.onOpenPluginPage(); },
+              }, t('settingsOpenPluginPage')))
+            : null);
+      }
+      const form = {
+        state: controller.getSnapshot(),
+        mutate: (operations, revision) => controller.mutate(operations, revision),
+      };
+      return h(SipNotifyConfigForm, { t, form, initialTab: props.initialTab });
     }
 
     // 内联样式：全部使用 DSH 主题 CSS 变量，自动适配明暗主题。
     const STYLE = `
       .sip-notify-config {
+        --sip-cfg-line: var(--dsw-alias-border-l1);
+        --sip-cfg-line-strong: var(--dsw-alias-border-l2);
+        --sip-cfg-brand: var(--dsw-alias-brand-primary);
+        --sip-cfg-soft: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent);
         display: flex;
         flex-direction: column;
         gap: 14px;
@@ -1551,37 +2127,165 @@ window.__ModuleLoader__.load({
         font-size: 13px;
         line-height: 1.5;
       }
-      .sip-notify-config .sip-card {
-        border: 1px solid var(--dsw-alias-border-l1);
+      /* 设置表单自身是滚动容器：宿主页面若限制高度并隐藏溢出，内容仍可滚动到达；
+         软电话主面板不带 sip-settings-form，不受这条规则影响。 */
+      .sip-notify-config.sip-settings-form {
+        flex: 1 1 auto;
+        min-height: 0;
+        max-height: 100%;
+        overflow-x: hidden;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-gutter: stable;
+        scrollbar-width: thin;
+        scrollbar-color: color-mix(in srgb, var(--dsw-alias-label-secondary) 48%, transparent) transparent;
+        padding-right: 4px;
+      }
+      .sip-notify-config.sip-settings-form::-webkit-scrollbar {
+        width: 10px;
+      }
+      .sip-notify-config.sip-settings-form::-webkit-scrollbar-track {
+        background: transparent;
+      }
+      .sip-notify-config.sip-settings-form::-webkit-scrollbar-thumb {
+        border: 3px solid transparent;
+        border-radius: 999px;
+        background-color: color-mix(in srgb, var(--dsw-alias-label-secondary) 48%, transparent);
+        background-clip: padding-box;
+      }
+      .sip-notify-config.sip-settings-form::-webkit-scrollbar-thumb:hover {
+        background-color: color-mix(in srgb, var(--dsw-alias-label-secondary) 68%, transparent);
+      }
+      .sip-notify-config .sip-settings-banner {
+        margin: 0;
+        padding: 9px 12px;
+        border: 1px solid var(--dsw-alias-border-l2);
         border-radius: 10px;
-        padding: 14px;
+        background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
+        color: var(--dsw-alias-label-secondary);
+        font-size: 12px;
+      }
+      .sip-notify-config .sip-settings-shell {
+        display: grid;
+        grid-template-columns: 188px minmax(0, 1fr);
+        gap: 18px;
+        align-items: start;
+        width: 100%;
+        max-width: 1180px;
+        margin: 0 auto;
+      }
+      .sip-notify-config .sip-settings-nav {
+        position: sticky;
+        top: 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 6px;
+        border: 1px solid var(--sip-cfg-line);
+        border-radius: 14px;
+        background: var(--dsw-alias-bg-layer-1);
+      }
+      .sip-notify-config .sip-settings-nav-item {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        width: 100%;
+        padding: 9px 10px;
+        border: 0;
+        border-radius: 9px;
+        background: transparent;
+        color: var(--dsw-alias-label-secondary);
+        font: inherit;
+        font-size: 13px;
+        font-weight: 500;
+        text-align: left;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: background 0.15s ease, color 0.15s ease;
+      }
+      .sip-notify-config .sip-settings-nav-item:hover {
+        background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+        color: var(--dsw-alias-label-primary);
+      }
+      .sip-notify-config .sip-settings-nav-item.active {
+        background: var(--sip-cfg-soft);
+        color: var(--sip-cfg-brand);
+        font-weight: 600;
+      }
+      .sip-notify-config .sip-settings-nav-item:focus-visible {
+        outline: 2px solid var(--sip-cfg-brand);
+        outline-offset: -2px;
+      }
+      .sip-notify-config .sip-settings-nav-icon {
+        flex: 0 0 auto;
+        display: inline-block;
+      }
+      .sip-notify-config .sip-settings-main {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-width: 0;
+      }
+      .sip-notify-config .sip-settings-intro {
+        margin: 0;
+        color: var(--dsw-alias-label-secondary);
+        font-size: 12px;
+        line-height: 1.6;
+      }
+      .sip-notify-config .sip-settings-pane {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-width: 0;
+      }
+      .sip-notify-config .sip-card {
+        border: 1px solid var(--sip-cfg-line);
+        border-radius: 14px;
+        padding: 16px 18px;
         background: var(--dsw-alias-bg-layer-1);
       }
       .sip-notify-config h4 {
-        margin: 0 0 10px;
-        font-size: 13px;
-        font-weight: 600;
+        margin: 0 0 12px;
+        font-size: 14px;
+        font-weight: 650;
+        letter-spacing: -0.005em;
         color: var(--dsw-alias-label-primary);
+      }
+      .sip-notify-config .sip-subsection {
+        margin-top: 14px;
+        padding-top: 14px;
+        border-top: 1px dashed var(--sip-cfg-line);
+      }
+      .sip-notify-config .sip-subhead {
+        margin: 0 0 10px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--dsw-alias-label-secondary);
       }
       .sip-notify-config .sip-section-desc {
         margin: 0 0 12px;
         color: var(--dsw-alias-label-secondary);
         font-size: 12px;
+        line-height: 1.6;
       }
       .sip-notify-config .sip-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
         gap: 12px;
+        align-items: start;
+      }
+      .sip-notify-config .sip-grid-single {
+        grid-template-columns: minmax(0, 1fr);
       }
       .sip-notify-config .sip-field {
         display: flex;
         flex-direction: column;
-        gap: 4px;
+        gap: 5px;
         min-width: 0;
       }
       .sip-notify-config label {
         color: var(--dsw-alias-label-primary);
-        font-weight: 500;
+        font-weight: 550;
         font-size: 12px;
       }
       .sip-notify-config input[type="text"],
@@ -1592,107 +2296,211 @@ window.__ModuleLoader__.load({
         width: 100%;
         min-width: 0;
         border: 1px solid var(--dsw-alias-border-l2);
-        border-radius: 6px;
-        padding: 7px 9px;
+        border-radius: 8px;
+        padding: 8px 10px;
         background: var(--dsw-alias-bg-base);
         color: var(--dsw-alias-label-primary);
         font: inherit;
+        font-size: 13px;
         outline: none;
         resize: vertical;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+      }
+      .sip-notify-config input:hover:not(:disabled),
+      .sip-notify-config select:hover:not(:disabled),
+      .sip-notify-config textarea:hover:not(:disabled) {
+        border-color: color-mix(in srgb, var(--sip-cfg-brand) 45%, var(--dsw-alias-border-l2));
       }
       .sip-notify-config input:focus,
       .sip-notify-config select:focus,
-      .sip-notify-config textarea:focus,
-      .sip-notify-config button:focus-visible,
-      .sip-notify-config summary:focus-visible {
-        outline: 2px solid var(--dsw-alias-brand-primary);
-        outline-offset: 1px;
+      .sip-notify-config textarea:focus {
+        border-color: var(--sip-cfg-brand);
+        box-shadow: 0 0 0 3px var(--sip-cfg-soft);
       }
       .sip-notify-config input:disabled,
       .sip-notify-config select:disabled,
       .sip-notify-config textarea:disabled {
-        opacity: .55;
+        opacity: 0.55;
         cursor: not-allowed;
+      }
+      .sip-notify-config .sip-input-with-action {
+        display: flex;
+        align-items: stretch;
+        gap: 6px;
+      }
+      .sip-notify-config .sip-input-with-action input {
+        flex: 1 1 auto;
+      }
+      .sip-notify-config .sip-input-action {
+        flex: 0 0 auto;
+        padding-left: 9px;
+        padding-right: 9px;
       }
       .sip-notify-config .sip-hint {
         margin: 0;
         color: var(--dsw-alias-label-secondary);
         font-size: 11.5px;
-        line-height: 1.45;
+        line-height: 1.5;
       }
       .sip-notify-config .sip-check {
         display: flex;
         align-items: flex-start;
-        gap: 8px;
-        padding-top: 4px;
+        gap: 9px;
+        padding: 10px 12px;
+        border: 1px solid var(--sip-cfg-line);
+        border-radius: 10px;
+        background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, transparent);
         cursor: pointer;
+        transition: border-color 0.15s ease, background 0.15s ease;
+      }
+      .sip-notify-config .sip-check:hover {
+        border-color: var(--sip-cfg-line-strong);
+      }
+      .sip-notify-config .sip-check:has(input:checked) {
+        border-color: color-mix(in srgb, var(--sip-cfg-brand) 45%, var(--sip-cfg-line));
+        background: color-mix(in srgb, var(--sip-cfg-brand) 6%, transparent);
       }
       .sip-notify-config .sip-check input {
-        margin: 3px 0 0;
-        accent-color: var(--dsw-alias-brand-primary);
+        flex: 0 0 auto;
+        width: 15px;
+        height: 15px;
+        margin: 2px 0 0;
+        accent-color: var(--sip-cfg-brand);
       }
       .sip-notify-config .sip-check-label {
         display: block;
-        font-weight: 500;
-        font-size: 12px;
+        font-weight: 600;
+        font-size: 12.5px;
+        color: var(--dsw-alias-label-primary);
       }
       .sip-notify-config .sip-check .sip-hint {
         display: block;
-        margin-top: 2px;
+        margin-top: 3px;
+      }
+      .sip-notify-config .sip-recipient-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
       }
       .sip-notify-config .sip-recipient-row {
         display: grid;
         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
         gap: 10px;
         align-items: end;
-        margin-bottom: 8px;
+        padding: 10px 12px;
+        border: 1px solid var(--sip-cfg-line);
+        border-radius: 10px;
+        background: color-mix(in srgb, var(--dsw-alias-label-primary) 2%, transparent);
       }
       .sip-notify-config .sip-btn {
         appearance: none;
         cursor: pointer;
         border: 1px solid var(--dsw-alias-border-l2);
-        border-radius: 6px;
-        padding: 6px 10px;
+        border-radius: 8px;
+        padding: 7px 12px;
         background: transparent;
         color: var(--dsw-alias-label-primary);
         font: inherit;
         font-size: 12px;
         white-space: nowrap;
+        transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
       }
       .sip-notify-config .sip-btn:hover:not(:disabled) {
-        border-color: var(--dsw-alias-brand-primary);
-        color: var(--dsw-alias-brand-primary);
+        border-color: var(--sip-cfg-brand);
+        background: var(--sip-cfg-soft);
+        color: var(--sip-cfg-brand);
+      }
+      .sip-notify-config .sip-btn:focus-visible {
+        outline: 2px solid var(--sip-cfg-brand);
+        outline-offset: 2px;
       }
       .sip-notify-config .sip-btn:disabled {
-        opacity: .5;
+        opacity: 0.5;
         cursor: not-allowed;
       }
       .sip-notify-config .sip-primary {
-        border-color: var(--dsw-alias-brand-primary);
-        color: var(--dsw-alias-brand-primary);
+        border-color: var(--sip-cfg-brand);
+        background: var(--sip-cfg-soft);
+        color: var(--sip-cfg-brand);
         font-weight: 600;
+        padding: 8px 18px;
+      }
+      .sip-notify-config .sip-primary:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--dsw-alias-brand-primary) 18%, transparent);
       }
       .sip-notify-config .sip-quiet {
         border-color: transparent;
         color: var(--dsw-alias-label-secondary);
       }
+      .sip-notify-config .sip-add-btn {
+        border-style: dashed;
+        color: var(--dsw-alias-label-secondary);
+      }
       .sip-notify-config .sip-remove {
         align-self: end;
-        padding-left: 6px;
-        padding-right: 6px;
+        color: var(--dsw-alias-state-error-primary);
+      }
+      .sip-notify-config .sip-remove:hover:not(:disabled) {
+        border-color: var(--dsw-alias-state-error-primary);
+        background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
+        color: var(--dsw-alias-state-error-primary);
       }
       .sip-notify-config .sip-actions {
         display: flex;
         align-items: center;
         gap: 8px;
         flex-wrap: wrap;
+        margin-top: 10px;
       }
-      .sip-notify-config .sip-footer {
-        padding-top: 2px;
+      .sip-notify-config .sip-settings-footer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px 14px;
+        padding: 11px 14px;
+        border: 1px solid var(--sip-cfg-line);
+        border-radius: 14px;
+        background: var(--dsw-alias-bg-layer-1);
+      }
+      .sip-notify-config .sip-settings-status {
+        display: flex;
+        flex: 1 1 180px;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .sip-notify-config .sip-settings-status .sip-message,
+      .sip-notify-config .sip-settings-status .sip-settings-state {
+        margin: 0;
+      }
+      .sip-notify-config .sip-settings-state {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .sip-notify-config .sip-settings-state-dot {
+        flex: 0 0 auto;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--dsw-alias-label-secondary);
+        opacity: 0.55;
+      }
+      .sip-notify-config .sip-settings-state-dot.dirty {
+        background: var(--dsw-alias-state-warning-primary, #d97706);
+        opacity: 1;
+      }
+      .sip-notify-config .sip-settings-footer-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-left: auto;
       }
       .sip-notify-config .sip-message {
         margin: 0;
         font-size: 12px;
+        line-height: 1.45;
       }
       .sip-notify-config .sip-error {
         color: var(--dsw-alias-state-error-primary);
@@ -1700,15 +2508,55 @@ window.__ModuleLoader__.load({
       .sip-notify-config .sip-success {
         color: var(--dsw-alias-state-success-primary);
       }
-      .sip-notify-config .sip-details {
-        padding-top: 12px;
-        padding-bottom: 12px;
+      /* 软电话面板里的设置视图复用同一套表单样式；覆盖手机消息气泡的边框/内边距。 */
+      .sip-phone .sip-notify-config .sip-settings-footer .sip-message {
+        margin: 0;
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
       }
-      .sip-notify-config .sip-details summary {
-        cursor: pointer;
+      .sip-phone .sip-notify-config .sip-settings-footer .sip-message.sip-error {
+        color: var(--dsw-alias-state-error-primary);
+      }
+      .sip-phone .sip-notify-config .sip-settings-footer .sip-message.sip-success {
+        color: var(--dsw-alias-state-success-primary);
+      }
+      .sip-phone .sip-notify-config .sip-card .sip-section-desc {
         font-size: 12px;
-        font-weight: 600;
-        color: var(--dsw-alias-label-secondary);
+      }
+      @media (max-width: 760px) {
+        .sip-notify-config .sip-settings-shell {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 12px;
+        }
+        .sip-notify-config .sip-settings-nav {
+          position: static;
+          flex-direction: row;
+          overflow-x: auto;
+          padding: 5px;
+        }
+        .sip-notify-config .sip-settings-nav-item {
+          width: auto;
+          padding: 8px 10px;
+        }
+      }
+      @media (max-width: 560px) {
+        .sip-notify-config .sip-recipient-row {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .sip-notify-config .sip-remove {
+          justify-self: start;
+        }
+        .sip-notify-config .sip-settings-footer {
+          align-items: stretch;
+        }
+        .sip-notify-config .sip-settings-footer-actions {
+          width: 100%;
+        }
+        .sip-notify-config .sip-settings-footer-actions .sip-btn {
+          flex: 1 1 0;
+        }
       }
       .sip-call-log {
         max-width: 1080px;
@@ -1760,6 +2608,9 @@ window.__ModuleLoader__.load({
       }
       .sip-call-log-fail {
         color: var(--dsw-alias-state-error-primary);
+      }
+      .sip-call-log-missed {
+        color: var(--dsw-alias-state-warning-primary, #d97706);
       }
       .sip-call-log-meta {
         display: flex;
@@ -1901,7 +2752,13 @@ window.__ModuleLoader__.load({
         height: 7px;
         border-radius: 50%;
         background: currentColor;
-        box-shadow: 0 0 0 3px color-mix(in srgb, var(--sip-green) 18%, transparent);
+        box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent);
+      }
+      .sip-phone-status-dot.pending {
+        color: var(--sip-amber);
+      }
+      .sip-phone-status-dot.offline {
+        color: var(--sip-red);
       }
       .sip-phone-tabs {
         display: flex;
@@ -2013,6 +2870,34 @@ window.__ModuleLoader__.load({
         font-weight: 600;
         letter-spacing: 0.08em;
       }
+      .sip-phone .sip-phone-backspace {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 auto;
+        align-self: stretch;
+        width: 52px;
+        min-height: 48px;
+        padding: 0;
+        border: 1px solid var(--sip-line-strong);
+        border-radius: 14px;
+        background: var(--sip-surface);
+        color: var(--sip-text);
+        cursor: pointer;
+        transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform 0.12s ease;
+      }
+      .sip-phone .sip-phone-backspace:hover:not(:disabled) {
+        border-color: var(--sip-amber);
+        background: var(--sip-amber-soft);
+        color: var(--sip-amber);
+      }
+      .sip-phone .sip-phone-backspace:active:not(:disabled) {
+        transform: scale(0.96);
+      }
+      .sip-phone .sip-phone-backspace:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
       .sip-phone .sip-phone-keypad {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
@@ -2121,6 +3006,9 @@ window.__ModuleLoader__.load({
         overscroll-behavior: contain;
       }
       .sip-phone .sip-phone-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
         padding: 5px 10px;
         border: 1px solid var(--sip-line-strong);
         border-radius: 999px;
@@ -2158,6 +3046,7 @@ window.__ModuleLoader__.load({
       .sip-phone .sip-phone-textarea:focus-visible,
       .sip-phone .sip-phone-input:focus-visible,
       .sip-phone .sip-phone-key:focus-visible,
+      .sip-phone .sip-phone-backspace:focus-visible,
       .sip-phone .sip-phone-tab:focus-visible,
       .sip-phone .sip-phone-secondary-btn:focus-visible,
       .sip-phone .sip-phone-call-btn:focus-visible,
@@ -2273,6 +3162,9 @@ window.__ModuleLoader__.load({
       .sip-phone .sip-call-log-badge.sip-call-log-fail {
         color: var(--sip-red);
       }
+      .sip-phone .sip-call-log-badge.sip-call-log-missed {
+        color: #d97706;
+      }
       .sip-phone .sip-call-log-error {
         margin: 0;
         color: var(--sip-red);
@@ -2320,6 +3212,13 @@ window.__ModuleLoader__.load({
         border-left-color: var(--sip-amber);
         background: var(--sip-surface);
       }
+      .sip-phone .sip-phone-thread.unread {
+        background: color-mix(in srgb, var(--sip-amber) 6%, transparent);
+      }
+      .sip-phone .sip-phone-thread.unread:hover,
+      .sip-phone .sip-phone-thread.unread.active {
+        background: var(--sip-surface);
+      }
       .sip-phone-thread-top {
         display: flex;
         justify-content: space-between;
@@ -2337,12 +3236,64 @@ window.__ModuleLoader__.load({
       .sip-phone-thread-top > span:last-child {
         flex-shrink: 0;
       }
+      .sip-phone-thread-name {
+        font-weight: 650;
+      }
+      .sip-phone .sip-phone-thread.unread .sip-phone-thread-name {
+        font-weight: 750;
+      }
+      .sip-phone-thread-meta {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .sip-phone-thread-time {
+        color: var(--sip-muted);
+        font-size: 10px;
+        font-weight: 400;
+        white-space: nowrap;
+      }
       .sip-phone-thread-snippet {
         overflow: hidden;
         color: var(--sip-muted);
         font-size: 11px;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+      .sip-phone .sip-phone-thread.unread .sip-phone-thread-snippet {
+        color: var(--sip-text);
+        font-weight: 600;
+      }
+      .sip-phone-unread-badge,
+      .sip-phone-tab-badge,
+      .sip-phone-contact-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        box-sizing: border-box;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 5px;
+        border-radius: 999px;
+        background: var(--sip-amber);
+        color: var(--sip-ink);
+        font-size: 10px;
+        font-weight: 700;
+        line-height: 1;
+        white-space: nowrap;
+      }
+      .sip-phone-tab-badge {
+        min-width: 16px;
+        height: 16px;
+        margin-left: 5px;
+        padding: 0 4px;
+        vertical-align: middle;
+      }
+      .sip-phone-contact-badge {
+        min-width: 16px;
+        height: 16px;
+        padding: 0 4px;
       }
       .sip-phone .sip-phone-conversation {
         display: flex;
@@ -2378,6 +3329,24 @@ window.__ModuleLoader__.load({
         border-bottom-left-radius: 4px;
         background: var(--sip-surface);
         color: var(--sip-text);
+      }
+      .sip-phone .sip-phone-bubble.in.unread {
+        border-color: color-mix(in srgb, var(--sip-amber) 55%, var(--sip-line));
+        border-left: 3px solid var(--sip-amber);
+        background: color-mix(in srgb, var(--sip-amber) 10%, var(--sip-surface));
+        font-weight: 600;
+      }
+      .sip-phone-bubble-unread {
+        display: block;
+        width: fit-content;
+        margin-bottom: 4px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: var(--sip-amber);
+        color: var(--sip-ink);
+        font-size: 9px;
+        font-weight: 700;
+        line-height: 1.5;
       }
       .sip-phone .sip-phone-bubble.out {
         align-self: flex-end;
@@ -2567,6 +3536,21 @@ window.__ModuleLoader__.load({
       return t(keys[kind] || 'callLogKindUnknown');
     }
 
+    function callLogOutcomeLabel(t, record) {
+      const outcome = typeof record?.outcome === 'string' && record.outcome
+        ? record.outcome
+        : (record?.ok === false ? 'failed' : 'completed');
+      const keys = {
+        completed: 'callLogCompleted',
+        failed: 'callLogFailed',
+        missed: 'callLogMissed',
+        declined: 'callLogDeclined',
+        cancelled: 'callLogCancelled',
+        'no-answer': 'callLogNoAnswer',
+      };
+      return t(keys[outcome] || (record?.ok === false ? 'callLogFailed' : 'callLogCompleted'));
+    }
+
     function formatCallTime(value) {
       const date = new Date(value);
       return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString();
@@ -2579,6 +3563,232 @@ window.__ModuleLoader__.load({
       }
       return value < 1000 ? `${Math.round(value)} ms` : `${(value / 1000).toFixed(1)} s`;
     }
+
+    // ── 短信通知 → 面板会话选择桥 ────────────────────────────────
+    // shell.overlay 的全局短信通知与 main 软电话面板位于两棵组件树：点击通知
+    // 先把待选会话写到模块级桥，再经 ctx.layout 切到 SIP 面板。面板未挂载时
+    // 挂载后读取待选会话；已挂载时由订阅者立即切到“短信”标签并选中该对端。
+    const smsPanelBridge = (() => {
+      let pending = null;
+      let seq = 0;
+      const listeners = new Set();
+      return {
+        request(peer) {
+          const value = String(peer || '').trim();
+          if (!value) {
+            return;
+          }
+          pending = { peer: value, seq: ++seq };
+          for (const listener of [...listeners]) {
+            try {
+              listener();
+            } catch {
+              // 单个订阅者异常不应阻断其他订阅者或后续面板切换。
+            }
+          }
+        },
+        peek() {
+          return pending;
+        },
+        consume() {
+          const value = pending;
+          pending = null;
+          return value;
+        },
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+      };
+    })();
+
+    // 短信记录同时来自实时事件与 JSONL 日志：优先用稳定 id 去重，旧记录没有
+    // id 时退回内容指纹，避免同一轮询快照里重复通知。
+    function smsMessageKey(message) {
+      if (!message || typeof message !== 'object') {
+        return '';
+      }
+      if (message.id) {
+        return `id:${message.id}`;
+      }
+      // 旧记录没有 id 时用 FNV-1a 指纹，避免把短信正文或号码明文写进已读存档。
+      const raw = `${message.timestamp || ''}|${message.direction || ''}|${message.peer || ''}|${message.text || ''}`;
+      let hash = 0x811c9dc5;
+      for (let index = 0; index < raw.length; index += 1) {
+        hash ^= raw.charCodeAt(index);
+        hash = Math.imul(hash, 0x01000193) >>> 0;
+      }
+      return `raw:${hash.toString(36)}:${raw.length}`;
+    }
+
+    // ── 短信已读状态 ─────────────────────────────────────────────
+    // 以消息键记录“已读”，保存在 localStorage 让刷新后未读角标不丢；首次使用
+    // （没有存档）时把当前快照里的历史短信全部视为已读建立基线，避免第一次打开
+    // 面板就满屏未读。只有入站短信参与未读判断，发件箱不产生角标。
+    const SMS_READ_STORAGE_KEY = 'dsh.sip-notify.sms-read.v1';
+    const SMS_READ_MAX_KEYS = 2000;
+    // 打开会话后停留一小会儿再落“已读”：既让未读气泡的高亮/标签能被看到，
+    // 也避免切页时一闪而过；页面在后台标签时不计时，回到前台再开始。
+    const SMS_READ_DELAY_MS = 1200;
+    const smsReadStore = (() => {
+      const read = new Set();
+      let initialized = false;
+      const listeners = new Set();
+      let storage = null;
+      try {
+        storage = typeof localStorage !== 'undefined' ? localStorage : null;
+      } catch {
+        // 隐私模式或禁用存储时退回内存态已读。
+        storage = null;
+      }
+      if (storage) {
+        try {
+          const parsed = JSON.parse(storage.getItem(SMS_READ_STORAGE_KEY) || 'null');
+          if (parsed && typeof parsed === 'object' && Array.isArray(parsed.read)) {
+            for (const key of parsed.read) {
+              if (typeof key === 'string' && key) {
+                read.add(key);
+              }
+            }
+          }
+          initialized = parsed?.baseline === true;
+        } catch {
+          // 损坏的存档按首次使用处理，重新建立基线。
+        }
+      }
+      const trim = () => {
+        while (read.size > SMS_READ_MAX_KEYS) {
+          const oldest = read.values().next().value;
+          if (oldest === undefined) {
+            break;
+          }
+          read.delete(oldest);
+        }
+      };
+      const persist = () => {
+        if (!storage) {
+          return;
+        }
+        try {
+          storage.setItem(SMS_READ_STORAGE_KEY, JSON.stringify({
+            baseline: initialized,
+            read: [...read],
+          }));
+        } catch {
+          // 存储配额/权限失败不影响本次会话内的未读状态。
+        }
+      };
+      const emit = () => {
+        for (const listener of [...listeners]) {
+          try {
+            listener();
+          } catch {
+            // 单个订阅者异常不影响其他视图刷新。
+          }
+        }
+      };
+      return {
+        ensureBaseline(messages) {
+          if (initialized) {
+            return;
+          }
+          initialized = true;
+          for (const message of Array.isArray(messages) ? messages : []) {
+            const key = smsMessageKey(message);
+            if (key) {
+              read.add(key);
+            }
+          }
+          trim();
+          persist();
+          emit();
+        },
+        isUnread(message) {
+          if (!initialized || !message || message.direction !== 'in') {
+            return false;
+          }
+          const key = smsMessageKey(message);
+          return Boolean(key) && !read.has(key);
+        },
+        markRead(messages) {
+          let changed = false;
+          for (const message of Array.isArray(messages) ? messages : []) {
+            if (!message || message.direction !== 'in') {
+              continue;
+            }
+            const key = smsMessageKey(message);
+            if (key && !read.has(key)) {
+              read.add(key);
+              changed = true;
+            }
+          }
+          if (changed) {
+            trim();
+            persist();
+            emit();
+          }
+          return changed;
+        },
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+      };
+    })();
+
+    // ── 侧栏入口提醒角标 ────────────────────────────────────────
+    // 左侧 SIP 通话入口位于根作用域侧栏，与主面板/全局来电层不在同一组件
+    // 树里：轮询方每次拿到有效 /state 快照后把未接来电与短信列表同步到这里，
+    // 角标结合 smsReadStore 的未读集合判断是否显示红点。快照对象只在红点
+    // 状态变化时替换，React 的 useState 据此跳过无变化的重渲染。
+    const sidebarBadgeStore = (() => {
+      let missed = false;
+      let messages = [];
+      let snapshot = { missed: false, unread: false };
+      const listeners = new Set();
+      const compute = () => {
+        const unread = messages.some((message) => smsReadStore.isUnread(message));
+        if (snapshot.missed !== missed || snapshot.unread !== unread) {
+          snapshot = { missed, unread };
+        }
+        return snapshot;
+      };
+      const emit = () => {
+        for (const listener of [...listeners]) {
+          try {
+            listener();
+          } catch {
+            // 单个订阅者异常不能中断其他视图刷新。
+          }
+        }
+      };
+      return {
+        setPhoneState(state) {
+          const nextMissed = Array.isArray(state?.missed) && state.missed.length > 0;
+          const nextMessages = Array.isArray(state?.messages) ? state.messages : [];
+          const previous = snapshot;
+          missed = nextMissed;
+          messages = nextMessages;
+          compute();
+          if (snapshot !== previous) {
+            emit();
+          }
+        },
+        getSnapshot() {
+          return compute();
+        },
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+      };
+    })();
 
     /**
      * 左侧导航的 SIP 通话入口图标；使用内联 SVG，不依赖 DSH 内部 primitives。
@@ -2601,6 +3811,83 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M6.6 3.5h3l1.5 4-2 1.5a12 12 0 0 0 6 6l1.5-2 4 1.5v3a2 2 0 0 1-2.2 2A17 17 0 0 1 4.5 5.7 2 2 0 0 1 6.6 3.5Z' }),
         h('path', { d: 'M14.5 3.5a6 6 0 0 1 6 6' }),
         h('path', { d: 'M14.5 7a2.5 2.5 0 0 1 2.5 2.5' }));
+    }
+
+    /**
+     * 左侧 SIP 通话入口的行尾提醒角标：存在未接来电或未读入站短信时显示
+     * 小红点。挂到 `sidebar.panellist.trailing` 后，展开态排在行尾，收起态
+     * 叠在图标右上角；内容不可交互，视觉隐藏文字供读屏器朗读。
+     * @param {{ t?: (key: string) => string }} props 插槽注入的翻译函数。
+     * @returns {object|null} React 元素；没有提醒时为 null。
+     */
+    function SipSidebarBadge(props) {
+      const t = typeof props.t === 'function'
+        ? props.t
+        : (key) => zh[key] || key;
+      const [badge, setBadge] = useState(() => sidebarBadgeStore.getSnapshot());
+      useEffect(() => {
+        const sync = () => setBadge(sidebarBadgeStore.getSnapshot());
+        // 挂载时同步一次，覆盖轮询先于角标挂载写入状态的时序；随后同时订阅
+        // 轮询快照与已读集合，查看短信后红点无需等下一次轮询即可消失。
+        sync();
+        const offBadge = sidebarBadgeStore.subscribe(sync);
+        const offSmsRead = smsReadStore.subscribe(sync);
+        return () => {
+          offBadge();
+          offSmsRead();
+        };
+      }, []);
+      if (!badge.missed && !badge.unread) {
+        return null;
+      }
+      return h('span', { className: 'sip-sidebar-badge' },
+        h('span', {
+          className: 'sip-sidebar-badge-dot',
+          style: {
+            display: 'block',
+            width: 8,
+            height: 8,
+            borderRadius: '999px',
+            background: 'var(--dsw-alias-state-error-primary, #ef4444)',
+          },
+          'aria-hidden': 'true',
+        }),
+        h('span', {
+          className: 'sip-sidebar-badge-label',
+          style: {
+            position: 'absolute',
+            width: 1,
+            height: 1,
+            padding: 0,
+            margin: -1,
+            overflow: 'hidden',
+            clip: 'rect(0 0 0 0)',
+            whiteSpace: 'nowrap',
+            border: 0,
+          },
+        }, t('phoneBadgeUnseen')));
+    }
+
+    /**
+     * 拨号盘“删除末位”图标：统一用 SVG 描边，避免系统字体把 ⌫ 渲染成
+     * 粗细、大小和基线都不一致的字符；路径与设置图标的 1.8 描边保持一致。
+     * @returns {object} React 元素。
+     */
+    function PhoneBackspaceIcon() {
+      return h('svg', {
+        width: 20,
+        height: 20,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      },
+        h('path', { d: 'M9.5 5.5H19a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5H9.5L3 12l6.5-6.5Z' }),
+        h('path', { d: 'm13 9.5 5 5' }),
+        h('path', { d: 'm18 9.5-5 5' }));
     }
 
     // ── 浏览器实时音频桥 ─────────────────────────────────────────
@@ -2995,15 +4282,22 @@ window.__ModuleLoader__.load({
       const [data, setData] = useState(null);
       const [error, setError] = useState('');
       const [toasts, setToasts] = useState([]);
-      const [tab, setTab] = useState('dial');
+      // 若用户从全局短信通知进入，挂载前桥里已有待选会话：首屏直接落在“短信”
+      // 标签，避免先闪一下拨号盘再跳转。
+      const [tab, setTab] = useState(() => (smsPanelBridge.peek() ? 'messages' : 'dial'));
+      // 设置视图直接内嵌在软电话面板里：点击齿轮立即切换，不再依赖插件页导航。
+      const [settingsOpen, setSettingsOpen] = useState(false);
       const [dialNumber, setDialNumber] = useState('');
       const [dialMode, setDialMode] = useState('softphone');
       const [dialMessage, setDialMessage] = useState('');
-      const [smsTo, setSmsTo] = useState('');
+      const [smsTo, setSmsTo] = useState(() => smsPanelBridge.peek()?.peer || '');
       const [smsText, setSmsText] = useState('');
       const [busyAction, setBusyAction] = useState('');
       const [muted, setMuted] = useState(false);
+      const [, setSmsReadVersion] = useState(0);
+      const [visibilityTick, setVisibilityTick] = useState(0);
       const audioRef = useRef(null);
+      const bubblesRef = useRef(null);
       const requestSeq = useRef(0);
       const toastSeq = useRef(0);
       const toastTimers = useRef(new Set());
@@ -3067,6 +4361,9 @@ window.__ModuleLoader__.load({
           if (!next || typeof next !== 'object' || !Array.isArray(next.live)) {
             throw new Error(t('callLogInvalid'));
           }
+          // 首次拿到快照时建立已读基线；之后到达的新入站短信才算未读。
+          smsReadStore.ensureBaseline(Array.isArray(next.messages) ? next.messages : []);
+          sidebarBadgeStore.setPhoneState(next);
           setData(next);
           setError('');
           lastLoadErrorRef.current = '';
@@ -3141,9 +4438,63 @@ window.__ModuleLoader__.load({
         };
       }, []);
 
+      // 订阅通知点击：面板已挂载时立即切到“短信”并选中对端；挂载前写入的
+      // 待选会话已由上面的初始状态消费，这里只清掉桥里残留的待选标记。
+      useEffect(() => {
+        const applyPendingSmsThread = () => {
+          const pending = smsPanelBridge.consume();
+          if (!pending) {
+            return;
+          }
+          setSettingsOpen(false);
+          setTab('messages');
+          setSmsTo(pending.peer);
+        };
+        if (smsPanelBridge.peek()) {
+          applyPendingSmsThread();
+        }
+        return smsPanelBridge.subscribe(applyPendingSmsThread);
+      }, []);
+
+      // 已读集合变化时让面板重渲染：角标、未读行样式与气泡高亮一起更新。
+      useEffect(() => smsReadStore.subscribe(() => {
+        setSmsReadVersion((value) => value + 1);
+      }), []);
+
+      // 页面从后台回到前台时重新开始“停留后标已读”的计时。
+      useEffect(() => {
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+          return undefined;
+        }
+        const handleVisibility = () => {
+          if (document.visibilityState !== 'hidden') {
+            setVisibilityTick((value) => value + 1);
+          }
+        };
+        document.addEventListener('visibilitychange', handleVisibility);
+        return () => document.removeEventListener('visibilitychange', handleVisibility);
+      }, []);
+
       const liveCalls = Array.isArray(data?.live) ? data.live : [];
       const activeCall = liveCalls.find((call) => call.state === 'active' || call.state === 'answering') || null;
       const incoming = Array.isArray(data?.incoming) ? data.incoming[0] : null;
+      // 面板状态点必须反映真实 SIP 状态：只有栈已启动且（需要注册时）注册仍在
+      // 有效期内才算“就绪”；未配置、未连接与注册中分别提示，避免固定显示就绪。
+      const registration = data?.registration || null;
+      let phoneStatusLabel = t('phoneOnline');
+      let phoneStatusClass = 'sip-phone-status-dot';
+      if (data && registration) {
+        if (registration.configured === false) {
+          phoneStatusLabel = t('phoneUnconfigured');
+          phoneStatusClass += ' offline';
+        } else if (!registration.stackActive) {
+          phoneStatusLabel = t('phoneOffline');
+          phoneStatusClass += ' offline';
+        } else if (registration.registerRequired !== false && !registration.registered) {
+          phoneStatusLabel = t('phoneRegistering');
+          phoneStatusClass += ' pending';
+        }
+      }
 
       useEffect(() => {
         if (audioRef.current && (!activeCall || activeCall.callId !== audioRef.current.callId)) {
@@ -3172,6 +4523,62 @@ window.__ModuleLoader__.load({
         return { peer, items: sorted, last: sorted[sorted.length - 1] };
       }).sort((a, b) => String(b.last?.timestamp || '').localeCompare(String(a.last?.timestamp || '')));
       const activeThread = threads.find((thread) => thread.peer === smsTo.trim()) || null;
+      const unreadCount = (items) => (Array.isArray(items) ? items : [])
+        .filter((message) => smsReadStore.isUnread(message)).length;
+      const unreadByPeer = new Map();
+      let totalUnread = 0;
+      for (const thread of threads) {
+        const count = unreadCount(thread.items);
+        unreadByPeer.set(thread.peer, count);
+        totalUnread += count;
+      }
+      const unreadBadge = (count, className) => (count > 0
+        ? h('span', {
+          className,
+          title: `${count} ${t('phoneSmsUnread')}`,
+          'aria-label': `${count} ${t('phoneSmsUnread')}`,
+        }, count > 99 ? '99+' : String(count))
+        : null);
+      const activeThreadUnreadKey = activeThread
+        ? activeThread.items.filter((message) => smsReadStore.isUnread(message))
+          .map(smsMessageKey).join('|')
+        : '';
+      const activeThreadLastKey = activeThread && activeThread.items.length > 0
+        ? smsMessageKey(activeThread.items[activeThread.items.length - 1])
+        : '';
+
+      // 打开会话或收到新消息时把气泡列表滚到最新一条；旧内容保持在上方可回看。
+      useEffect(() => {
+        const node = bubblesRef.current;
+        if (!node || tab !== 'messages' || !activeThread) {
+          return;
+        }
+        const top = node.scrollHeight;
+        if (typeof node.scrollTo === 'function') {
+          node.scrollTo({ top });
+        } else {
+          node.scrollTop = top;
+        }
+      }, [tab, activeThread?.peer, activeThreadLastKey]);
+
+      // 会话处于当前“短信”标签且页面可见时，停留 SMS_READ_DELAY_MS 后把这些
+      // 未读入站消息标为已读；切走标签/会话或页面隐藏都会取消计时。
+      useEffect(() => {
+        if (tab !== 'messages' || !activeThread || !activeThreadUnreadKey) {
+          return undefined;
+        }
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          return undefined;
+        }
+        const items = activeThread.items;
+        const timer = setTimeout(() => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+            return;
+          }
+          smsReadStore.markRead(items);
+        }, SMS_READ_DELAY_MS);
+        return () => clearTimeout(timer);
+      }, [tab, activeThread?.peer, activeThreadUnreadKey, visibilityTick]);
 
       const handleDial = async () => {
         if (busyAction || activeCall) {
@@ -3262,10 +4669,12 @@ window.__ModuleLoader__.load({
             }),
             h('button', {
               type: 'button',
-              className: 'sip-phone-secondary-btn',
+              className: 'sip-phone-backspace',
+              title: t('phoneBackspace'),
+              'aria-label': t('phoneBackspace'),
               disabled: Boolean(busyAction) || !dialNumber,
               onClick: () => setDialNumber((value) => value.slice(0, -1)),
-            }, '⌫')),
+            }, h(PhoneBackspaceIcon))),
           h('div', { className: 'sip-phone-keypad' },
             PHONE_KEYS.map(([key, letters]) => h('button', {
               key,
@@ -3321,7 +4730,9 @@ window.__ModuleLoader__.load({
                   className: 'sip-phone-chip',
                   title: contact.number,
                   onClick: () => setDialNumber(contact.number),
-                }, `${contact.alias} · ${contact.number}`)))
+                },
+                  `${contact.alias} · ${contact.number}`,
+                  unreadBadge(unreadByPeer.get(contact.number) || 0, 'sip-phone-contact-badge'))))
               : h('p', { className: 'sip-hint' }, t('phoneNoContacts')))));
 
       const renderIncoming = (call) => h('div', { className: 'sip-phone-ringing', role: 'alert' },
@@ -3388,7 +4799,12 @@ window.__ModuleLoader__.load({
         }
         return h('div', { className: 'sip-phone-call-list' },
           calls.map((record, index) => {
-            const ok = record.outcome === 'completed';
+            const outcome = typeof record.outcome === 'string' && record.outcome
+              ? record.outcome
+              : (record.ok === false ? 'failed' : 'completed');
+            const badgeClass = outcome === 'completed'
+              ? 'sip-call-log-ok'
+              : (outcome === 'missed' ? 'sip-call-log-missed' : 'sip-call-log-fail');
             const alias = record.recipient || '—';
             const number = contactByAlias.get(alias);
             return h('article', {
@@ -3397,8 +4813,8 @@ window.__ModuleLoader__.load({
             },
               h('div', { className: 'sip-phone-call-head' },
                 h('span', {
-                  className: `sip-call-log-badge ${ok ? 'sip-call-log-ok' : 'sip-call-log-fail'}`,
-                }, ok ? t('callLogCompleted') : t('callLogFailed')),
+                  className: `sip-call-log-badge ${badgeClass}`,
+                }, callLogOutcomeLabel(t, record)),
                 h('strong', null, alias),
                 h('span', { className: 'sip-call-log-kind' }, callLogKindLabel(t, record.kind)),
                 number
@@ -3449,17 +4865,22 @@ window.__ModuleLoader__.load({
           }, `+ ${t('phoneSmsNew')}`),
           threads.length > 0
             ? h('div', { className: 'sip-phone-thread-list' },
-              threads.map((thread) => h('button', {
-                key: thread.peer,
-                type: 'button',
-                className: `sip-phone-thread${thread.peer === smsTo.trim() ? ' active' : ''}`,
-                onClick: () => setSmsTo(thread.peer),
-              },
-                h('span', { className: 'sip-phone-thread-top' },
-                  h('span', null, peerAlias(thread.peer) || thread.peer),
-                  h('span', { className: 'sip-hint', style: { margin: 0, fontWeight: 400 } },
-                    formatCallTime(thread.last?.timestamp))),
-                h('span', { className: 'sip-phone-thread-snippet' }, thread.last?.text || ''))))
+              threads.map((thread) => {
+                const unread = unreadByPeer.get(thread.peer) || 0;
+                return h('button', {
+                  key: thread.peer,
+                  type: 'button',
+                  className: `sip-phone-thread${thread.peer === smsTo.trim() ? ' active' : ''}${unread > 0 ? ' unread' : ''}`,
+                  onClick: () => setSmsTo(thread.peer),
+                },
+                  h('span', { className: 'sip-phone-thread-top' },
+                    h('span', { className: 'sip-phone-thread-name' }, peerAlias(thread.peer) || thread.peer),
+                    h('span', { className: 'sip-phone-thread-meta' },
+                      unreadBadge(unread, 'sip-phone-unread-badge'),
+                      h('span', { className: 'sip-phone-thread-time' },
+                        formatCallTime(thread.last?.timestamp)))),
+                  h('span', { className: 'sip-phone-thread-snippet' }, thread.last?.text || ''));
+              }))
             : h('p', { className: 'sip-hint' }, t('phoneSmsEmpty'))),
         h('section', { className: 'sip-phone-card sip-phone-conversation' },
           h('h4', null, smsTo.trim() ? displayPeer(smsTo.trim()) : t('phoneSmsNew')),
@@ -3477,16 +4898,24 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 className: 'sip-phone-chip',
                 onClick: () => setSmsTo(contact.number),
-              }, contact.alias)))
+              },
+                contact.alias,
+                unreadBadge(unreadByPeer.get(contact.number) || 0, 'sip-phone-contact-badge'))))
             : null,
           activeThread
-            ? h('div', { className: 'sip-phone-bubbles' },
-              activeThread.items.map((message) => h('div', {
-                key: message.id || `${message.timestamp}-${message.direction}`,
-                className: `sip-phone-bubble ${message.direction === 'out' ? 'out' : 'in'}`,
-              },
-                message.text,
-                h('span', { className: 'sip-phone-bubble-time' }, formatCallTime(message.timestamp)))))
+            ? h('div', { className: 'sip-phone-bubbles', ref: bubblesRef },
+              activeThread.items.map((message) => {
+                const unread = smsReadStore.isUnread(message);
+                return h('div', {
+                  key: message.id || `${message.timestamp}-${message.direction}`,
+                  className: `sip-phone-bubble ${message.direction === 'out' ? 'out' : 'in'}${unread ? ' unread' : ''}`,
+                },
+                  unread
+                    ? h('span', { className: 'sip-phone-bubble-unread' }, t('phoneSmsUnreadTag'))
+                    : null,
+                  message.text,
+                  h('span', { className: 'sip-phone-bubble-time' }, formatCallTime(message.timestamp)));
+              }))
             : h('p', { className: 'sip-hint' }, smsTo.trim() ? t('phoneSmsThreadEmpty') : t('phoneSmsSelect')),
           h('div', { className: 'sip-phone-composer' },
             h('div', { className: 'sip-phone-composer-row' },
@@ -3496,6 +4925,17 @@ window.__ModuleLoader__.load({
                 placeholder: t('phoneSmsPlaceholder'),
                 disabled: Boolean(busyAction),
                 onChange: (event) => setSmsText(event.target.value),
+                onKeyDown: (event) => {
+                  // Enter 发送、Shift+Enter 换行；输入法组合中的 Enter 不发送。
+                  if (event.key !== 'Enter' || event.shiftKey
+                    || event.isComposing || event.nativeEvent?.isComposing) {
+                    return;
+                  }
+                  event.preventDefault();
+                  if (!busyAction) {
+                    void handleSendSms();
+                  }
+                },
               }),
               h('button', {
                 type: 'button',
@@ -3505,61 +4945,72 @@ window.__ModuleLoader__.load({
                 onClick: () => { void handleSendSms(); },
               }, busyAction === 'sms' ? t('phoneSmsSending') : t('phoneSmsSend'))))));
 
-      const tabButton = (id, label) => h('button', {
+      const tabButton = (id, label, badge = 0) => h('button', {
         key: id,
         type: 'button',
         className: `sip-phone-tab${tab === id ? ' active' : ''}`,
         onClick: () => setTab(id),
-      }, label);
+      }, label, unreadBadge(badge, 'sip-phone-tab-badge'));
 
       return h('div', { className: 'sip-notify-config sip-phone' },
         h('style', null, STYLE),
         h('div', { className: 'sip-phone-hero' },
           h('div', null,
-            h('div', { className: 'sip-phone-eyebrow' }, t('panel')),
-            h('h3', { className: 'sip-phone-title' }, t('phoneTitle')),
-            h('p', { className: 'sip-section-desc', style: { margin: 0 } }, t('phoneSubtitle'))),
+            h('div', { className: 'sip-phone-eyebrow' }, settingsOpen ? t('phoneSettings') : t('panel')),
+            h('h3', { className: 'sip-phone-title' }, settingsOpen ? t('settingsHeading') : t('phoneTitle')),
+            h('p', { className: 'sip-section-desc', style: { margin: 0 } }, settingsOpen ? t('settingsSubtitle') : t('phoneSubtitle'))),
           h('div', { className: 'sip-phone-hero-actions' },
-            h('span', { className: 'sip-phone-status-dot' }, t('phoneOnline')),
-            h('button', {
-              type: 'button',
-              className: 'sip-phone-secondary-btn',
-              onClick: () => { void load(); },
-            }, t('callLogRefresh')),
-            h('button', {
-              type: 'button',
-              className: 'sip-phone-icon-btn',
-              title: t('phoneSettings'),
-              'aria-label': t('phoneSettings'),
-              onClick: () => {
-                const opened = typeof props.openSettings === 'function' ? props.openSettings() : false;
-                if (!opened) {
-                  pushToast(t('phoneSettingsUnavailable'), 'error');
-                }
-              },
-            }, h('svg', {
-              width: 18,
-              height: 18,
-              viewBox: '0 0 24 24',
-              fill: 'none',
-              stroke: 'currentColor',
-              strokeWidth: 1.8,
-              strokeLinecap: 'round',
-              strokeLinejoin: 'round',
-              'aria-hidden': 'true',
-            },
-              h('circle', { cx: 12, cy: 12, r: 3 }),
-              h('path', {
-                d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z',
-              }))))),
-        h('div', { className: 'sip-phone-tabs' },
-          tabButton('dial', t('phoneDialTab')),
-          tabButton('calls', t('phoneCallsTab')),
-          tabButton('messages', t('phoneMessagesTab'))),
+            settingsOpen
+              ? h('button', {
+                type: 'button',
+                className: 'sip-phone-secondary-btn sip-settings-back-btn',
+                onClick: () => setSettingsOpen(false),
+              }, `← ${t('settingsBackToPhone')}`)
+              : h(React.Fragment, null,
+                h('span', { className: phoneStatusClass }, phoneStatusLabel),
+                h('button', {
+                  type: 'button',
+                  className: 'sip-phone-secondary-btn',
+                  onClick: () => { void load(); },
+                }, t('callLogRefresh')),
+                h('button', {
+                  type: 'button',
+                  className: 'sip-phone-icon-btn',
+                  title: t('phoneSettings'),
+                  'aria-label': t('phoneSettings'),
+                  // 齿轮直接切到面板内的设置视图，不再依赖插件页导航是否可用。
+                  onClick: () => setSettingsOpen(true),
+                }, h('svg', {
+                  width: 18,
+                  height: 18,
+                  viewBox: '0 0 24 24',
+                  fill: 'none',
+                  stroke: 'currentColor',
+                  strokeWidth: 1.8,
+                  strokeLinecap: 'round',
+                  strokeLinejoin: 'round',
+                  'aria-hidden': 'true',
+                },
+                  h('circle', { cx: 12, cy: 12, r: 3 }),
+                  h('path', {
+                    d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z',
+                  })))))),
+        settingsOpen
+          ? null
+          : h('div', { className: 'sip-phone-tabs' },
+            tabButton('dial', t('phoneDialTab')),
+            tabButton('calls', t('phoneCallsTab')),
+            tabButton('messages', t('phoneMessagesTab'), totalUnread)),
         incoming ? renderIncoming(incoming) : null,
         activeCall ? renderActive(activeCall) : null,
-        tab === 'dial' ? renderDial() : tab === 'calls' ? renderCalls() : renderMessages(),
-        !data && !error ? h('p', { className: 'sip-hint' }, t('callLogLoading')) : null,
+        settingsOpen
+          ? h(SipNotifyConfigHost, {
+            t,
+            bridge: props.configFormsBridge,
+            onOpenPluginPage: props.openSettings,
+          })
+          : tab === 'dial' ? renderDial() : tab === 'calls' ? renderCalls() : renderMessages(),
+        !settingsOpen && !data && !error ? h('p', { className: 'sip-hint' }, t('callLogLoading')) : null,
         h('div', { className: 'sip-phone-toasts', 'aria-live': 'polite' },
           toasts.map((toast) => h('div', {
             key: toast.id,
@@ -3759,6 +5210,136 @@ window.__ModuleLoader__.load({
         transform: translateX(-50%);
         pointer-events: auto;
       }
+      .sip-global-topstack {
+        position: fixed;
+        top: 16px;
+        right: 16px;
+        z-index: 2147483003;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        width: min(340px, calc(100vw - 32px));
+        pointer-events: none;
+      }
+      .sip-global-sms-notices {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        pointer-events: auto;
+      }
+      .sip-global-sms-notice {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 10px 10px 10px 12px;
+        border: 1px solid var(--dsw-alias-border-l2, #3a3a3a);
+        border-left: 3px solid var(--dsw-alias-brand-primary, #4f8cff);
+        border-radius: 12px;
+        background: var(--dsw-alias-bg-layer-1, #1f1f1f);
+        color: var(--dsw-alias-label-primary, #f5f5f5);
+        box-shadow: 0 12px 36px rgba(0, 0, 0, 0.32);
+        animation: sip-global-pop 0.2s ease-out;
+      }
+      .sip-global-sms-notice-open {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 0;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+        font: inherit;
+        text-align: left;
+      }
+      .sip-global-sms-notice-title {
+        color: var(--dsw-alias-brand-primary, #4f8cff);
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        overflow-wrap: anywhere;
+      }
+      .sip-global-sms-notice-text {
+        display: -webkit-box;
+        overflow: hidden;
+        color: var(--dsw-alias-label-secondary, #a3a3a3);
+        font-size: 13px;
+        line-height: 1.45;
+        overflow-wrap: anywhere;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+      }
+      .sip-global-sms-notice-close {
+        flex: 0 0 auto;
+        width: 24px;
+        height: 24px;
+        padding: 0;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--dsw-alias-label-secondary, #a3a3a3);
+        cursor: pointer;
+        font-size: 16px;
+        line-height: 24px;
+        text-align: center;
+      }
+      .sip-global-sms-notice-close:hover {
+        background: rgba(127, 127, 127, 0.18);
+        color: var(--dsw-alias-label-primary, #f5f5f5);
+      }
+      .sip-global-missed {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        width: 100%;
+        padding: 12px 14px;
+        border: 1px solid var(--dsw-alias-border-l2, #3a3a3a);
+        border-left: 3px solid var(--dsw-alias-state-warning-primary, #d97706);
+        border-radius: 12px;
+        background: var(--dsw-alias-bg-layer-1, #1f1f1f);
+        color: var(--dsw-alias-label-primary, #f5f5f5);
+        box-shadow: 0 12px 36px rgba(0, 0, 0, 0.32);
+        pointer-events: auto;
+      }
+      .sip-global-missed-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .sip-global-missed-title {
+        color: var(--dsw-alias-state-warning-primary, #d97706);
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+      }
+      .sip-global-missed-count {
+        color: var(--dsw-alias-label-secondary, #a3a3a3);
+        font-size: 11px;
+      }
+      .sip-global-missed-item {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+      }
+      .sip-global-missed-item strong {
+        overflow: hidden;
+        font-size: 15px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .sip-global-missed-item span {
+        color: var(--dsw-alias-label-secondary, #a3a3a3);
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+      .sip-global-missed-actions {
+        display: flex;
+        justify-content: flex-end;
+      }
       @keyframes sip-global-pulse {
         from {
           transform: scale(0.9);
@@ -3789,6 +5370,7 @@ window.__ModuleLoader__.load({
       }
       @media (prefers-reduced-motion: reduce) {
         .sip-global-ring,
+        .sip-global-sms-notice,
         .sip-global-ring-icon::after {
           animation: none;
         }
@@ -3810,15 +5392,27 @@ window.__ModuleLoader__.load({
       const [actionError, setActionError] = useState('');
       const [muted, setMuted] = useState(false);
       const [overlayCallId, setOverlayCallId] = useState('');
+      const [smsNotices, setSmsNotices] = useState([]);
       const audioRef = useRef(null);
       const ringtoneRef = useRef(null);
       const stateSeqRef = useRef(0);
+      const seenSmsRef = useRef(null);
+      const smsNoticeSeqRef = useRef(0);
+      const smsNoticeTimersRef = useRef(new Map());
 
       const incoming = Array.isArray(state?.incoming) ? state.incoming[0] : null;
       const active = Array.isArray(state?.live)
         ? state.live.find((call) => call.state === 'active' || call.state === 'answering') || null
         : null;
       const overlayActive = active && overlayCallId === active.callId ? active : null;
+      const missed = Array.isArray(state?.missed) ? state.missed : [];
+      const latestMissed = missed.length > 0 ? missed[missed.length - 1] : null;
+      const showMissed = !incoming && Boolean(latestMissed);
+      const contacts = Array.isArray(state?.contacts) ? state.contacts : [];
+      const noticePeerLabel = (peer) => {
+        const alias = contacts.find((contact) => contact.number === peer)?.alias || '';
+        return alias ? `${alias} · ${peer}` : peer;
+      };
 
       const stopAudio = () => {
         if (audioRef.current) {
@@ -3829,6 +5423,36 @@ window.__ModuleLoader__.load({
           }
           audioRef.current = null;
         }
+      };
+
+      const dismissSmsNotice = (id) => {
+        const timer = smsNoticeTimersRef.current.get(id);
+        if (timer) {
+          clearTimeout(timer);
+          smsNoticeTimersRef.current.delete(id);
+        }
+        setSmsNotices((list) => list.filter((item) => item.id !== id));
+      };
+
+      const pushSmsNotice = (message) => {
+        const peer = String(message?.peer || '').trim();
+        const text = String(message?.text || '').trim();
+        if (!peer || !text) {
+          return;
+        }
+        const id = smsNoticeSeqRef.current + 1;
+        smsNoticeSeqRef.current = id;
+        setSmsNotices((list) => [...list.slice(-2), {
+          id,
+          peer,
+          text: text.length > 160 ? `${text.slice(0, 160)}…` : text,
+          timestamp: String(message?.timestamp || ''),
+        }]);
+        const timer = setTimeout(() => {
+          smsNoticeTimersRef.current.delete(id);
+          setSmsNotices((list) => list.filter((item) => item.id !== id));
+        }, 12000);
+        smsNoticeTimersRef.current.set(id, timer);
       };
 
       const loadState = async () => {
@@ -3851,6 +5475,36 @@ window.__ModuleLoader__.load({
             return;
           }
           if (next && typeof next === 'object' && Array.isArray(next.live)) {
+            // 首次成功快照只建立已见基线，不把历史短信当作新消息弹窗；之后
+            // 才把新出现的入站短信加入通知队列（出站与历史记录只记入基线）。
+            const messages = Array.isArray(next.messages) ? next.messages : [];
+            // 未读账本与通知共用同一份快照：首次拿到快照时一并建立已读基线，
+            // 之后到达的入站短信保持未读，直到用户在面板里查看对应会话。
+            smsReadStore.ensureBaseline(messages);
+            sidebarBadgeStore.setPhoneState(next);
+            const seen = seenSmsRef.current;
+            if (seen === null) {
+              seenSmsRef.current = new Set(messages.map(smsMessageKey).filter(Boolean));
+            } else {
+              const freshInbound = [];
+              for (const message of messages) {
+                const key = smsMessageKey(message);
+                if (!key || seen.has(key)) {
+                  continue;
+                }
+                seen.add(key);
+                if (message.direction === 'in') {
+                  freshInbound.push(message);
+                }
+              }
+              // 长时间运行时集合不能无限增长：超阈值后收敛为当前快照的键。
+              if (seen.size > 2000) {
+                seenSmsRef.current = new Set(messages.map(smsMessageKey).filter(Boolean));
+              }
+              for (const message of freshInbound) {
+                pushSmsNotice(message);
+              }
+            }
             setState(next);
           }
         } catch {
@@ -3867,6 +5521,10 @@ window.__ModuleLoader__.load({
           clearInterval(timer);
           stateSeqRef.current += 1;
           stopAudio();
+          for (const noticeTimer of smsNoticeTimersRef.current.values()) {
+            clearTimeout(noticeTimer);
+          }
+          smsNoticeTimersRef.current.clear();
           if (ringtoneRef.current) {
             ringtoneRef.current.stop();
             ringtoneRef.current = null;
@@ -3985,6 +5643,27 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const handleAckMissed = async () => {
+        if (busy) {
+          return;
+        }
+        try {
+          await postAction({ action: 'ack-missed' });
+        } catch {
+          // postAction 已在弹窗内显示错误；保留未接提示等待重试。
+        }
+      };
+
+      const handleOpenSmsNotice = (notice) => {
+        dismissSmsNotice(notice.id);
+        if (typeof props.openSmsThread === 'function') {
+          props.openSmsThread(notice.peer);
+        } else {
+          // 没有注入导航句柄时仍写入桥，至少让已经挂载的面板切到该会话。
+          smsPanelBridge.request(notice.peer);
+        }
+      };
+
       const toggleMute = () => {
         if (!audioRef.current) {
           return;
@@ -3994,7 +5673,7 @@ window.__ModuleLoader__.load({
         setMuted(next);
       };
 
-      if (!incoming && !overlayActive) {
+      if (!incoming && !overlayActive && !showMissed && smsNotices.length === 0) {
         return null;
       }
 
@@ -4069,7 +5748,58 @@ window.__ModuleLoader__.load({
           : null,
         actionError && !incoming
           ? h('div', { className: 'sip-global-error-toast', role: 'alert' }, actionError)
-          : null);
+          : null,
+        h('div', { className: 'sip-global-topstack' },
+          smsNotices.length > 0
+            ? h('div', { className: 'sip-global-sms-notices', 'aria-live': 'polite' },
+              smsNotices.map((notice) => h('section', {
+                key: notice.id,
+                className: 'sip-global-sms-notice',
+                role: 'status',
+                'aria-label': `${t('phoneSmsNoticeTitle')} ${noticePeerLabel(notice.peer)}`,
+              },
+                h('button', {
+                  type: 'button',
+                  className: 'sip-global-sms-notice-open',
+                  title: t('phoneSmsNoticeHint'),
+                  onClick: () => handleOpenSmsNotice(notice),
+                },
+                  h('span', { className: 'sip-global-sms-notice-title' },
+                    `${t('phoneSmsNoticeTitle')} · ${noticePeerLabel(notice.peer)}`),
+                  h('span', { className: 'sip-global-sms-notice-text' }, notice.text)),
+                h('button', {
+                  type: 'button',
+                  className: 'sip-global-sms-notice-close',
+                  title: t('phoneSmsNoticeDismiss'),
+                  'aria-label': t('phoneSmsNoticeDismiss'),
+                  onClick: () => dismissSmsNotice(notice.id),
+                }, '×'))))
+            : null,
+          showMissed
+            ? h('section', {
+              className: 'sip-global-missed',
+              role: 'alert',
+              'aria-label': t('phoneMissedTitle'),
+            },
+              h('div', { className: 'sip-global-missed-head' },
+                h('strong', { className: 'sip-global-missed-title' }, t('phoneMissedTitle')),
+                missed.length > 1
+                  ? h('span', { className: 'sip-global-missed-count' },
+                    `${missed.length - 1} ${t('phoneMissedOthers')}`)
+                  : null),
+              h('div', { className: 'sip-global-missed-item' },
+                h('strong', null, latestMissed.peerAlias || latestMissed.peer),
+                h('span', null, `${latestMissed.peerAlias ? `${latestMissed.peer} · ` : ''}${
+                  formatCallTime(latestMissed.endedAt || latestMissed.startedAt)
+                }`)),
+              h('div', { className: 'sip-global-missed-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'sip-global-btn small',
+                  disabled: Boolean(busy),
+                  onClick: () => { void handleAckMissed(); },
+                }, t('phoneMissedDismiss'))))
+            : null));
     }
 
     // 客户端插件入口：注册双语文案、配置表单、左侧入口与拨打记录面板。
@@ -4077,7 +5807,8 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale'],
       /**
        * 向 DSH 客户端注册 locale 词典、`plugins.row.config` 表单插槽，
-       * 以及 `sidebar.panellist` / `main` 的 SIP 通话入口与记录面板。
+       * 以及 `sidebar.panellist` / `main` 的 SIP 通话入口与记录面板、
+       * `sidebar.panellist.trailing` 的未接来电/未读短信红点角标。
        * 所有注册都包在 ctx.effect 中，插件卸载/重载时由 DSH 执行清理。
        * @param {object} ctx DSH 客户端插件上下文（需要 slots、locale、effect）。
        * @returns {void}
@@ -4086,6 +5817,39 @@ window.__ModuleLoader__.load({
         const t = typeof ctx.locale.bind === 'function'
           ? ctx.locale.bind(NS)
           : (key) => zh[key] || key;
+        // 配置表单服务由 dsh-client-ui-settings 提供，可能晚于本插件就绪；
+        // 用一个可订阅的桥让内嵌设置视图在服务就绪后自动刷新。
+        const configFormsListeners = new Set();
+        let configFormsService = null;
+        const notifyConfigForms = () => {
+          for (const listener of Array.from(configFormsListeners)) {
+            try {
+              listener();
+            } catch {
+              // 单个视图刷新失败不影响其他视图。
+            }
+          }
+        };
+        const configFormsBridge = {
+          get: () => configFormsService,
+          subscribe: (listener) => {
+            configFormsListeners.add(listener);
+            return () => { configFormsListeners.delete(listener); };
+          },
+        };
+        const adoptConfigForms = (service) => {
+          if (!service) {
+            return;
+          }
+          configFormsService = service;
+          notifyConfigForms();
+        };
+        // 不直接读 ctx.configForms：它不在本插件的 inject 列表里，Cordis 会抛
+        // `cannot get property "configForms" without inject` 并让整页同步失败。
+        // 正常路径由下方的 ctx.inject 回调接管；只有上下文缺少 inject 时才退回 ctx.get。
+        if (typeof ctx.inject !== 'function' && typeof ctx.get === 'function') {
+          adoptConfigForms(ctx.get('configForms') || null);
+        }
         // 设置图标通过 DSH 的 pluginNavigation 打开本插件配置页；服务由
         // 插件管理器提供，可能晚于本插件就绪，所以用稳定包装函数延迟解析。
         let openSettingsHandler = null;
@@ -4096,7 +5860,30 @@ window.__ModuleLoader__.load({
           openSettingsHandler();
           return true;
         };
+        // 短信通知点击后要切到 main 的 sip-notify 面板；layout 服务由
+        // dsh-client-ui-layout 提供，可能晚于本插件就绪，因此同样延迟解析。
+        let selectSmsPanelHandler = null;
+        const openSmsThread = (peer) => {
+          smsPanelBridge.request(peer);
+          if (typeof selectSmsPanelHandler !== 'function') {
+            return false;
+          }
+          try {
+            selectSmsPanelHandler();
+            return true;
+          } catch {
+            return false;
+          }
+        };
         if (typeof ctx.inject === 'function') {
+          ctx.inject(['layout'], (scope) => {
+            const layout = scope.layout
+              || (typeof scope.get === 'function' ? scope.get('layout') : null);
+            if (!layout || typeof layout.selectPanel !== 'function') {
+              return;
+            }
+            selectSmsPanelHandler = () => layout.selectPanel('sip-notify');
+          });
           ctx.inject(['pluginNavigation'], (scope) => {
             const navigation = scope.pluginNavigation
               || (typeof scope.get === 'function' ? scope.get('pluginNavigation') : null);
@@ -4113,6 +5900,10 @@ window.__ModuleLoader__.load({
               }
             };
           });
+          ctx.inject(['configForms'], (scope) => {
+            adoptConfigForms(scope.configForms
+              || (typeof scope.get === 'function' ? scope.get('configForms') : null));
+          });
         }
         // 词典与插槽均通过 ctx.effect 注册，卸载时自动撤销对应注册。
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'sip-notify: locale');
@@ -4121,6 +5912,15 @@ window.__ModuleLoader__.load({
           key: ROW_KEY,
           locale: NS,
         }, SipNotifyConfigForm)), 'sip-notify: config page');
+        // 原生设置弹层里的「SIP 设置」分区：与软电话面板、插件页共用同一套分类表单。
+        ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section',
+          id: CONFIG_ENTRY_ID,
+          order: 60,
+          locale: NS,
+          label: () => t('phoneSettings'),
+          inject: () => ({ bridge: configFormsBridge, onOpenPluginPage: openSettings, t }),
+        }, SipNotifyConfigHost)), 'sip-notify: settings section');
         ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',
           id: 'sip-notify',
@@ -4128,11 +5928,19 @@ window.__ModuleLoader__.load({
           locale: NS,
           label: () => t('panel'),
         }, SipCallPanelIcon)), 'sip-notify: sidebar entry');
+        // 同一 id 的行尾内容：有未接来电或未查看的入站短信时显示小红点，
+        // 收起侧栏时由 DSH 叠到图标右上角。
+        ctx.effect(() => ctx.slots.inject('sidebar.panellist.trailing', () => ctx.slots.register({
+          name: 'sidebar.panellist.trailing',
+          id: 'sip-notify',
+          locale: NS,
+          inject: () => ({ t }),
+        }, SipSidebarBadge)), 'sip-notify: sidebar badge');
         ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main',
           key: 'sip-notify',
           locale: NS,
-          inject: () => ({ openSettings }),
+          inject: () => ({ openSettings, configFormsBridge, t }),
         }, CallLogPanel)), 'sip-notify: call log page');
         // 根作用域来电层：挂到 shell.overlay 后切换任何主面板都不会卸载，
         // 来电时可在当前界面直接接听/拒接并听到响铃。
@@ -4140,6 +5948,7 @@ window.__ModuleLoader__.load({
           name: 'shell.overlay',
           id: 'sip-notify.incoming',
           locale: NS,
+          inject: () => ({ openSmsThread }),
         }, IncomingCallOverlay)), 'sip-notify: incoming call overlay');
       },
     };

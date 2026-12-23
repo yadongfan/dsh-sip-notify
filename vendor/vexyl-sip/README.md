@@ -3,7 +3,7 @@
 This directory is a local CommonJS copy of [`@vexyl.ai/sip`](https://www.npmjs.com/package/@vexyl.ai/sip) **1.0.4** used by `dsh-sip-notify`. It is not installed from npm and is loaded directly through `createRequire()` from `lib/sip/client.js` and `lib/media/codecs.js`.
 
 - Upstream license: MIT. The original license text is in [`LICENSE`](LICENSE).
-- Local package metadata (not published): `package.json` version `1.0.4-dsh.1`.
+- Local package metadata (not published): `package.json` version `1.0.4-dsh.4`.
 - The local changes are deliberately small and marked with `dsh-sip-notify patch` comments where practical.
 
 ## Local changes
@@ -21,12 +21,15 @@ This directory is a local CommonJS copy of [`@vexyl.ai/sip`](https://www.npmjs.c
 - the timestamp advances by `codec.rtpFrameSize` when provided, falling back to `frameSize`; G.722 uses 160 samples at its 8 kHz RTP clock while its PCM frame has 320 samples at 16 kHz, and Opus uses 960 samples at its 48 kHz RTP clock.
 5. **Inbound codec and SDES-SRTP negotiation** (`dialog.js`, `accept`):
 - `accept()` accepts `answerCodec`, `rtpCodec`, `srtp`, `answerProto` and `onBeforeAnswer` options so the 200 OK can answer with the negotiated PCMU/PCMA/Opus payload type (including `rtpmap`/`fmtp`), an `RTP/SAVP(F)` protocol and `a=crypto` line, and install SRTP hooks before sending 200 OK.
+6. **Persistent outbound stream lifecycle** (`sip.js` `resolve` / `makeTransport` / `makeStreamTransport`):
+   - resolved transport targets carry the original URI `host`, and `sip.create()` accepts `streamIdleTimeoutMs` (`0` disables idle destruction and enables TCP keepalive for outbound streams) and `onTransportClose(info)`;
+   - only the current outbound stream's `close` removes its `remotes` entry and invokes `onTransportClose({ protocol, host, address, port })`; stale streams closing after a replacement cannot delete the new map entry or emit a close event for it.
 
 Everything else (SIP message parsing/building, Digest authentication, dialog state, RTP framing, the PCMU/PCMA codecs, DTMF) comes from upstream and is not maintained here.
 
 ## Upgrading
 
 1. Replace the files from the desired upstream release, keeping the upstream `LICENSE`.
-2. Re-apply the five changes above, or rebase them onto the new upstream code. Keep the `dsh-sip-notify patch` markers accurate.
+2. Re-apply the six changes above, or rebase them onto the new upstream code. Keep the `dsh-sip-notify patch` markers accurate.
 3. Verify `vendor/vexyl-sip/package.json` metadata and update this file plus [`../../THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md) with the new version.
 4. Run the complete test suite (`npm run check && npm test`), especially the TLS/SRTP, multi-codec, reply-capture, and two-round conversation tests in `test/notify.test.js`.

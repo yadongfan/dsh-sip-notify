@@ -15,7 +15,7 @@
     recipients:
       店长: "1001"                # 号码是 SIP 用户部分（分机号），不是完整 URI
       值班: "1002"
-    # register: true              # 是否先 REGISTER；false 时直接 INVITE 并 Digest 认证
+    # register: true              # 装配后即注册并保活注册流；false 时直接 INVITE 并 Digest 认证
 
     # ── 本地网络与超时（按需）────────────────────────────────────
     # localPort: 5070
@@ -35,6 +35,15 @@
     # recognizeSpeech: true
     # listenTimeoutMs: 10000
     # silenceTimeoutMs: 1500
+
+    # ── 语音合成（默认 DSH；可切换小米 MiMo TTS；识别仍走 DSH）────────
+    # ttsProvider: "dsh"               # dsh | xiaomi
+    # xiaomiTtsApiKey: ""              # 小米 MiMo API Key；直填会明文保存在 profile
+    # xiaomiTtsModel: "mimo-v2.5-tts"  # mimo-v2.5-tts | mimo-v2.5-tts-voicedesign | mimo-v2.5-tts-voiceclone
+    # xiaomiTtsVoice: "mimo_default"   # mimo_default/冰糖/茉莉/苏打/白桦/Mia/Chloe/Milo/Dean
+    # xiaomiTtsInstruction: ""         # 可选风格指令，最多 1000 字
+    # xiaomiTtsVoiceDesign: ""         # voicedesign 模型必填的音色描述
+    # xiaomiTtsVoiceSampleFile: "C:\\voices\\sample.wav"  # voiceclone 样本绝对路径（.mp3/.wav，Base64 ≤10MB）
 
     # ── SIP 软电话 / 来电接听 / SIP MESSAGE 短信（默认开启）───────
     # 来电需要 SIP 服务器把 INVITE 路由到本机 localPort；入站实时/AI 接听支持
@@ -76,7 +85,8 @@
 
     # ── 呼叫记录日志（默认开启；callLogEnabled: false 可关闭）──────
     # 默认写入 $DSH_HOME/logs/sip-notify-calls.jsonl（通常为 ~/.dsh/logs/sip-notify-calls.jsonl）。
-    # 追加呼叫元数据（event=call）与短信记录（event=sms，含短信正文）；AI 语音通话
-    # 还会写入播报原文与对方回复转写。普通通知不记录口播正文，也不记录原始音频、密码或完整号码。
+    # 追加呼叫元数据（event=call，实时通话含挂断诊断）与短信记录（event=sms，含短信正文）；
+    # AI 语音通话还会写入播报原文与对方回复转写。普通通知/确认/审批不记录口播正文或转写，
+    # 也不记录原始音频、密码或完整号码。
     # callLogEnabled: true
     # callLogFile: "C:\\sip-logs\\calls.jsonl"   # 留空使用默认路径

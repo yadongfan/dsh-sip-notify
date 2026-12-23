@@ -2,7 +2,7 @@
   "name": "@local/dsh-sip-notify",
   "version": "0.1.0",
   "private": true,
-  "description": "A DSH plugin for SIP notifications, option-based phone confirmations, short task-completion notices, and phone approval fallback for DSH approvals and Auto review.",
+  "description": "A DSH plugin for SIP voice notifications, option-based confirmations, task-completion notices, approval-phone fallback, a browser softphone with inbound AI answering, SIP MESSAGE SMS, and optional Xiaomi MiMo TTS.",
   "type": "module",
   "main": "index.js",
   "exports": {

@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "SIP voice notification",
-    "description": "Places SIP phone notifications, option-based confirmations, short task-completion notices, and approval calls when desktop approval goes unanswered, using DSH speech and approval services. Supports TLS, SRTP, and visual configuration.",
+    "title": "SIP calls and voice notifications",
+    "description": "Connects SIP calling to DSH: AI notifications, option-based confirmations, task-completion notices, and approval-phone fallback; a softphone panel with dialing, inbound call answer/decline, live two-way audio, AI answer/announcement, call history, and SIP MESSAGE SMS with unread badges, plus global missed-call and new-SMS notices. The sidebar entry shows a red dot for missed calls or unread messages. Uses DSH speech by default or optional Xiaomi MiMo TTS; supports TLS, SDES-SRTP, and visual configuration.",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -715,23 +715,24 @@ function checkMessage(msg) {
 // 创建基于字节流的 SIP 传输（TCP/TLS）：维护远端的连接引用计数与 flow 映射，
 // 用 makeStreamParser 分帧、把合法消息回调给上层，并跟踪流生命周期与超时；
 // connect/createServer 由调用方提供，分别用于出站连接和监听入站连接。
-function makeStreamTransport(protocol, maxBytesHeaders, maxContentLength, connect, createServer, callback, errorLog) {
+function makeStreamTransport(protocol, maxBytesHeaders, maxContentLength, connect, createServer, callback, errorLog, options) {
   var remotes = Object.create(null);
   var flows = Object.create(null);
   var streams = new Set();
 
   // 初始化一条已建立的双向流：登记到 streams，挂载分帧与错误/超时/关闭处理器，
   // 按 remoteid 提供可多次借用（引用计数 refs）的发送句柄，并返回该句柄工厂。
-  function init(stream, remote) {
+  function init(stream, remote, isOutbound) {
     streams.add(stream);
     var remoteid = [remote.address, remote.port].join(),
       flowid = undefined,
-      refs = 0;
+      refs = 0,
+      handle = null;
 
     // 记录“远端地址 + 本地地址/端口”对应的流，用于复用连接按 flow 找回既有会话。
     function register_flow() {
       flowid = [remoteid,stream.localAddress, stream.localPort].join();
-      flows[flowid] = remotes[remoteid];
+      flows[flowid] = handle || remotes[remoteid];
     }
 
     // 流分帧器回调：只把通过 checkMessage 的报文交给上层，给请求补 Via received，
@@ -761,8 +762,23 @@ function makeStreamTransport(protocol, maxBytesHeaders, maxContentLength, connec
   
     stream.on('close',    function() {
       streams.delete(stream);
-      if(flowid) delete flows[flowid]; 
-      delete remotes[remoteid];
+      if(flowid && flows[flowid] === handle) delete flows[flowid];
+      // dsh-sip-notify patch: 旧连接的迟到 close 不能删掉同远端的新连接；
+      // 仅当前出站连接断开时通知上层，用于让本地注册绑定失效并触发重注册。
+      var wasCurrent = remotes[remoteid] === handle;
+      if(wasCurrent) delete remotes[remoteid];
+      if(isOutbound && wasCurrent && options && typeof options.onTransportClose === 'function') {
+        try {
+          options.onTransportClose({
+            protocol: protocol,
+            host: remote.host || remote.address,
+            address: remote.address,
+            port: remote.port
+          });
+        } catch(e) {
+          if(errorLog) errorLog(e);
+        }
+      }
     });
     stream.on('connect',  register_flow);
 
@@ -773,12 +789,22 @@ function makeStreamTransport(protocol, maxBytesHeaders, maxContentLength, connec
     });
 
     stream.on('timeout',  function() { if(refs === 0) stream.destroy(); });
-    stream.setTimeout(120000);   
+    // dsh-sip-notify patch: 空闲回收时限可配置；0 表示不按空闲销毁，由 stop()/对端关闭
+    // 或显式 destroy() 收尾，用于承载 REGISTER 绑定的长期出站 TLS/TCP 连接。
+    var idleTimeoutMs = options && options.streamIdleTimeoutMs !== undefined
+      ? Number(options.streamIdleTimeoutMs)
+      : 120000;
+    if(Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0) stream.setTimeout(idleTimeoutMs);
+    // dsh-sip-notify patch: 长期保活的出站信号流开启 TCP keepalive，尽早发现
+    // 对端静默掉线/半开连接；真正的 close 事件会再触发重注册。
+    if(idleTimeoutMs === 0 && isOutbound && typeof stream.setKeepAlive === 'function') {
+      stream.setKeepAlive(true, 30000);
+    }
     stream.setMaxListeners(10000);
  
     // 为该远端创建/复用传输句柄：每次返回的对象增加引用计数，release() 递减，
     // 发送走当前 stream.write；底层连接断开事件会通知所有持有引用的调用方。
-    remotes[remoteid] = function(onError) {
+    handle = function(onError) {
       ++refs;
       if(onError) stream.on('error', onError);
 
@@ -795,14 +821,15 @@ function makeStreamTransport(protocol, maxBytesHeaders, maxContentLength, connec
         protocol: protocol
       }
     };
+    remotes[remoteid] = handle;
 
     if(stream.localPort) register_flow();
 
-    return remotes[remoteid];
+    return handle;
   }
 
   var server = createServer(function(stream) {
-    init(stream, {protocol: protocol, address: stream.remoteAddress, port: stream.remotePort});  
+    init(stream, {protocol: protocol, address: stream.remoteAddress, port: stream.remotePort}, false);
   });
 
   return {
@@ -813,7 +840,7 @@ function makeStreamTransport(protocol, maxBytesHeaders, maxContentLength, connec
 
       if(remoteid in remotes) return remotes[remoteid](error);
 
-      return init(connect(remote.port, remote.address), remote)(error);
+      return init(connect(remote.port, remote.address), remote, true)(error);
     },
     // 按远端（或包含 local 的完整 flow 地址）查找已有传输句柄；找不到返回 falsy。
     get: function(address, error) {
@@ -866,7 +893,8 @@ function makeTlsTransport(options, callback) {
       return server;
     },
     callback,
-    errorHandler);
+    errorHandler,
+    options);
 }
 
 // 创建 TCP SIP 传输：出站用 net.connect，入站用 net.createServer 监听
@@ -885,7 +913,8 @@ function makeTcpTransport(options, callback) {
       return server;
     },
     callback,
-    errorHandler);
+    errorHandler,
+    options);
 }
 
 // 创建 WebSocket SIP 传输：出站按 URI 复用客户端连接并在连接建立前排队消息，
@@ -1195,7 +1224,7 @@ function resolve(uri, action) {
 
   if(net.isIP(uri.host)) {
     var protocol = uri.params.transport || 'UDP';
-    return action([{protocol: protocol, address: uri.host, port: uri.port || defaultPort(protocol)}]);
+    return action([{protocol: protocol, host: uri.host, address: uri.host, port: uri.port || defaultPort(protocol)}]);
   }
 
   // 合并 IPv4/IPv6 解析结果：优先返回任一成功族的结果，都失败才上报第一个错误。
@@ -1214,7 +1243,7 @@ function resolve(uri, action) {
     var protocols = uri.params.transport ? [uri.params.transport] : ['UDP', 'TCP', 'TLS'];
 
     resolve46(uri.host, function(err, address) {
-      address = (address || []).map(function(x) { return protocols.map(function(p) { return { protocol: p, address: x, port: uri.port || defaultPort(p)};});})
+      address = (address || []).map(function(x) { return protocols.map(function(p) { return { protocol: p, host: uri.host, address: x, port: uri.port || defaultPort(p)};});})
         .reduce(function(arr,v) { return arr.concat(v); }, []);
         action(address);
     });
@@ -1237,7 +1266,7 @@ function resolve(uri, action) {
             n += r.length;
             r.forEach(function(srv) {
               resolve46(srv.name, function(e, r) {
-                addresses = addresses.concat((r||[]).map(function(a) { return {protocol: proto, address: a, port: srv.port};}));
+                addresses = addresses.concat((r||[]).map(function(a) { return {protocol: proto, host: uri.host, address: a, port: srv.port};}));
 
                 if((--n)===0)
                   cb(addresses);
@@ -1251,7 +1280,7 @@ function resolve(uri, action) {
             else {
               // all srv requests failed, fallback to A/AAAA
               resolve46(host, function(err, address) {
-                address = (address || []).map(function(x) { return protocols.map(function(p) { return { protocol: p, address: x, port: defaultPort(p)};});})
+                address = (address || []).map(function(x) { return protocols.map(function(p) { return { protocol: p, host: uri.host, address: x, port: defaultPort(p)};});})
                   .reduce(function(arr,v) { return arr.concat(v); }, []);
                 cb(address);
               });
@@ -1287,7 +1316,7 @@ function resolve(uri, action) {
           return (a.order - b.order) || (a.preference - b.preference);
         });
         addresses = addresses.map(function(a) {
-          return {protocol: a.protocol, address: a.address, port: a.port};
+          return {protocol: a.protocol, host: uri.host, address: a.address, port: a.port};
         });
         cb(addresses);
       }
@@ -1301,7 +1330,7 @@ function resolve(uri, action) {
             srvRecords.forEach(function(srv) {
               resolve46(srv.name, function(e, addrs) {
                 addresses = addresses.concat((addrs||[]).map(function(a) {
-                  return {protocol: proto, address: a, port: srv.port, order: naptr.order, preference: naptr.preference};
+                  return {protocol: proto, host: uri.host, address: a, port: srv.port, order: naptr.order, preference: naptr.preference};
                 }));
                 if(--srvPending === 0 && --pending === 0) finalize();
               });
@@ -1320,7 +1349,7 @@ function resolve(uri, action) {
           // 'a' flag: replacement is a hostname for A/AAAA lookup
           resolve46(naptr.replacement, function(e, addrs) {
             addresses = addresses.concat((addrs||[]).map(function(a) {
-              return {protocol: proto, address: a, port: defaultPort(proto), order: naptr.order, preference: naptr.preference};
+              return {protocol: proto, host: uri.host, address: a, port: defaultPort(proto), order: naptr.order, preference: naptr.preference};
             }));
             if(--pending === 0) finalize();
           });
