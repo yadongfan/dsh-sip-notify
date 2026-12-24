@@ -6,9 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { chatComplete, turnsToMessages } from '../lib/ai/chat.js';
-import { AiReceptionService } from '../lib/ai/reception.js';
-import { AiSessionStore, findCall } from '../lib/ai/session-store.js';
+import { chatComplete, turnsToMessages } from '../lib/ai/reception/chat.js';
+import { AiReceptionService } from '../lib/ai/reception/reception.js';
+import { AiSessionStore, findCall } from '../lib/ai/reception/session-store.js';
 
 class FakeDialog extends EventEmitter {
   constructor() {

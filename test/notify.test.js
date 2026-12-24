@@ -1,14 +1,14 @@
 // 测试：普通 SIP 通知、音频与配置链路（test/notify.test.js）。
 //
 // 覆盖模块与场景：
-//   - lib/media/audio.js、rtp-pacer.js、ffmpeg.js：PCM 重采样与 Kaiser 低通抗混叠、
+//   - lib/telephony/media/audio.js、rtp-pacer.js、ffmpeg.js：PCM 重采样与 Kaiser 低通抗混叠、
 //     电话响度整形、16 kHz 单声道 WAV 封装、RTP 20 ms 绝对节拍、编解码双向往返；
-//   - lib/config.js、lib/config-schema.js、index.js：别名白名单与文本校验、
+//   - lib/core/config/config.js、lib/core/config/config-schema.js、index.js：别名白名单与文本校验、
 //     密码/TLS/SRTP 选项与 Config schema 默认值、volatile 配置重读；
-//   - lib/sip/client.js、utils.js、srtp.js：SIP 栈按连接参数重建或复用、
+//   - lib/telephony/sip/client.js、utils.js、srtp.js：SIP 栈按连接参数重建或复用、
 //     REGISTER/直接 INVITE 的 Digest 认证、无人接听 CANCEL、TLS+SDES-SRTP、
 //     SNI 保持、TLS 失败处理、回复采集、同一通对话两轮交流、Opus/G.711/G.722；
-//   - lib/tools/notify.js、lib/runtime-skills.js 与插件装配：sip_notify 注册/执行、
+//   - lib/conversation/tools/notify.js、lib/conversation/skills/runtime-skills.js 与插件装配：sip_notify 注册/执行、
 //     内置技能注册、未配置/未登记别名在合成拨号前被拒绝。
 //
 // 运行方式：node test/notify.test.js（或串行 npm test 的第一段）。测试会绑定本地
@@ -45,32 +45,32 @@ import { fileURLToPath } from 'node:url';
 import { SrtpSession } from 'rtp-packet';
 
 import { apply, Config } from '../index.js';
-import { CallLogger, createCallLogHandler } from '../lib/call-log.js';
+import { CallLogger, createCallLogHandler } from '../lib/core/logging/call-log.js';
 import {
   conditionTelephonyAudio,
   pcm16To8k,
   pcmDurationMs,
   pcm8kToWav16k,
-} from '../lib/media/audio.js';
+} from '../lib/telephony/media/audio.js';
 import {
   ConfigError,
   defaultCallLogFile,
   normalizeConfig,
   normalizeMessage,
   resolveTarget,
-} from '../lib/config.js';
-import { isG722Available } from '../lib/media/ffmpeg.js';
-import { sendPacedAudio } from '../lib/media/rtp-pacer.js';
-import { SipNotifier } from '../lib/sip/client.js';
-import { synthesizeAudioSource } from '../lib/speech/dsh-speech.js';
+} from '../lib/core/config/config.js';
+import { isG722Available } from '../lib/telephony/media/ffmpeg.js';
+import { sendPacedAudio } from '../lib/telephony/media/rtp-pacer.js';
+import { SipNotifier } from '../lib/telephony/sip/client.js';
+import { synthesizeAudioSource } from '../lib/speech/providers/dsh-speech.js';
 import {
   parseWavPcm16,
   XIAOMI_TTS_ENDPOINT,
   XIAOMI_TTS_MODELS,
   XIAOMI_TTS_VOICES,
-} from '../lib/speech/xiaomi-tts.js';
-import { readTlsClientOptions } from '../lib/sip/utils.js';
-import { enableSrtp, SRTP_SUITE } from '../lib/sip/srtp.js';
+} from '../lib/speech/providers/xiaomi-tts.js';
+import { readTlsClientOptions } from '../lib/telephony/sip/utils.js';
+import { enableSrtp, SRTP_SUITE } from '../lib/telephony/sip/srtp.js';
 import { startMockSipServer } from './mock-sip-server.js';
 
 // 测试专用凭据名与假密码值：由用例写入/删除 process.env，不读取真实凭据。

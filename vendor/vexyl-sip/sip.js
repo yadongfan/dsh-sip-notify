@@ -1,7 +1,7 @@
 /*
  * dsh-sip-notify vendored SIP 协议工具、传输层与事务层
  *
- * 本文件是 @vexyl.ai/sip 1.0.4 的 CommonJS 修改副本，被 lib/sip/client.js
+ * 本文件是 @vexyl.ai/sip 1.0.4 的 CommonJS 修改副本，被 lib/telephony/sip/client.js
  * 通过 createRequire 加载。职责按代码顺序分为四块：
  *   1. SIP 消息/头部/URI 文本的解析与序列化（含 Digest/Authentication-Info 头、
  *      Reason 头、compact 头展开与 AOR 参数）；

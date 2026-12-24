@@ -1,0 +1,20 @@
+[
+  "app/boot.js",
+  "i18n/locale.js",
+  "config/defaults.js",
+  "config/draft.js",
+  "config/controls.js",
+  "config/form.js",
+  "config/host.js",
+  "ui/styles.js",
+  "phone/format.js",
+  "phone/sms-store.js",
+  "phone/sidebar.js",
+  "phone/audio.js",
+  "phone/contacts.js",
+  "phone/contact-manager.js",
+  "phone/panel.js",
+  "overlay/styles.js",
+  "overlay/incoming.js",
+  "app/register.js"
+]

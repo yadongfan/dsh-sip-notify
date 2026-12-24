@@ -5,9 +5,9 @@
 ## 开始工作
 
 - Node.js >= 20，DSH `^0.3.0-rc.4`。依赖已锁定在 `package-lock.json`；需要全新安装时用 `npm ci`。
-- `npm run check`：对所有 `.js` / `.mjs` 运行 `node --check`（跳过 `node_modules` 等目录）。
-- `npm test`：串行运行 `test/notify.test.js`、`test/dialogue.test.js`、`test/plugin.test.js`、`test/client.test.js`。全部离线，使用仓库内模拟 SIP 服务器和测试专用证书，不需要真实线路或凭据。
-- 没有构建、打包或 lint 步骤。`client.js` 是运行时原样加载的源码。
+- `npm run check`：语法检查 + 架构边界检查 + 客户端产物与源码一致性检查。
+- `npm test`：串行运行 `test/notify.test.js`、`test/dialogue.test.js`、`test/contact.test.js`、`test/plugin.test.js`、`test/ai-mode.test.js`、`test/ai-reception.test.js`、`test/client.test.js`。全部离线，使用仓库内模拟 SIP 服务器和测试专用证书，不需要真实线路或凭据。
+- 没有打包器或 lint 步骤；客户端用零依赖脚本 `npm run build:client`，按 `src/client/manifest.json` 的顺序把 `src/client/<功能>/<文件>.js` 拼接成运行时原样加载的 `client.js`。
 - G.722 依赖系统 `ffmpeg` 的 `g722` 编码器（可用 `DSH_SIP_NOTIFY_FFMPEG` 指定）；缺少时相关测试显示 SKIP 不算失败，其余 codec 仍可用。真实 SIP 线路兼容性仍需人工联调。
 - 测试会绑定本地端口并写入 `test/.tmp-*`，不要并行启动多个 `npm test`；临时目录应留在 `.gitignore` 中。
 
@@ -23,15 +23,16 @@
 
 ## 代码地图与边界
 
-- `index.js` 只做 Host 装配：创建 `SipNotifier`、`SipPhoneService`、`DialogueService`、`CallLogger`，注册审批监听器、内置技能、三个工具、软电话/音频 Fetch 路由与可选 WebSocket 升级路由，并用 `ctx.effect()` 清理；装配末尾异步调用 `notifier.start()` 预热 SIP 栈和注册。新业务逻辑放进既有分层，不要堆回入口。
-- `lib/config-schema.js` 与 `lib/config.js`：`Config` schema、运行期规范化、`ttsProvider`/小米 TTS 字段校验（模型/音色常量来自 `lib/speech/xiaomi-tts.js`）、收件人别名白名单和文本校验。
-- `lib/sip/`：SIP 启动预热、注册/呼叫/Digest/CANCEL/BYE（入站直连超时后经服务器重发并记录挂断诊断）、栈生命周期、TLS 与 SDES-SRTP；不知道选项或模型。
-- `lib/media/`：Kaiser 窗 FIR 重采样、响度整形、Opus/G.722/PCMU、20 ms RTP 节拍和回复采集；不接触 DSH 服务。
-- `lib/speech/`：DSH `textToSpeech` / `speechToText` 适配与 `xiaomi-tts.js`（直连小米 MiMo TTS、WAV 解码为单声道 PCM16LE）；`ttsProvider: xiaomi` 时只用小米做 TTS，STT 与判定/概述仍走 DSH，失败直接报错、不静默回退。`lib/dialogue/`：口播模板、输入校验、LLM 归类、确认与完成通知编排，以及 `speech-summary.js`/`content-summary.js`/`approval-summary.js`（复用 DSH `llm` 与判定路由，8 秒超时；超长或英文为主的问题/结果/审批原因先概述/翻译）；`lib/approval/phone-bridge.js`：审批请求的电话兜底。
-- `lib/call-log.js`：默认开启的呼叫/短信记录日志器，把呼叫元数据、短信记录（含正文）与 AI 通话的播报原文/转写追加为 JSONL（可用 `callLogEnabled: false` 关闭）；提供 `readRecent()`、`readMessages()` 与只读 Fetch 路由处理函数供左侧软电话面板使用；不记录普通通知/确认/审批电话的口播正文或转写，也不记录原始音频、密码或完整号码，写入失败不影响通话或短信。
-- `lib/phone/service.js` 与 `lib/phone/media-bridge.js`：`SipPhoneService` 聚合面板状态（实时通话、联系人、短信、最近呼叫记录、运行期未接来电、真实注册快照）与拨号/接听/拒接/挂断/短信/`ack-missed` 动作，AI 接听复用 DSH TTS/STT；`CallMediaBridge` 提供 HTTP 音频上行/长轮询下行（`/api/sip-notify/audio/send|recv`），并在已认证的 owner WebSocket 上保留可选实时通道，音频不落盘。
-- `lib/tools/notify.js` 与 `lib/dialogue/tools.js`：只做工具层校验和结果渲染；`lib/runtime-skills.js`：三个内置技能提示词。
-- `client.js` 必须保持单文件 UMD 工厂，由 DSH 客户端模块加载器加载；不能拆成 ESM 或导入 Host 模块。它持有 `zh`/`en` 词典和 `DIALOGUE_DEFAULTS`/数值范围的副本，由 `test/client.test.js` 防止与 Host 漂移。配置页按七个页签组织（连接与账号/通知对象/通话与短信/语音合成/语音识别/AI 电话/高级），插件行配置、`settings.section` 与软电话内嵌设置共用 `configForms`；除 `sidebar.panellist`、`sidebar.panellist.trailing`、`main` 面板外，还注册根作用域 `shell.overlay` 全局来电弹窗与 Web Audio 响铃、未接来电提示和新短信通知。左侧入口角标在存在未接来电或未读入站短信时显示小红点（展开态紧跟标题文字、收起态叠在图标右上角），展开态模式状态为小圆点加弱化小字，由轮询快照结合 `smsReadStore` 驱动；确认未接来电或查看会话后消失。短信未读/已读状态保存在浏览器 `localStorage`；切换主面板时不能丢失来电提醒。
+- `index.js` 只保留 Host 契约与启停顺序；依赖创建在 `lib/app/host/runtime.js`（唯一组合根），Fetch/WebSocket 注册在 `lib/app/http/routes.js`。新业务逻辑放进既有分层，不要堆回入口或组合根。
+- `lib/` 统一为固定三层 `lib/<分类>/<子类>/<文件>.js`：`app/{host,http}`、`core/{config,errors,logging}`、`telephony/{sip,media,phone}`、`speech/providers`、`conversation/{dialogue,approval,tools,skills}`、`ai/{reception,memory,policy}`。不要再在 `lib/` 根下放散文件或旧的一级分类目录；依赖方向由 `scripts/check-architecture.mjs` 强制。只导出跨文件真正用到的符号，死代码和只在本文件内使用的导出应清理。
+- `lib/core/config/config-schema.js` 与 `lib/core/config/config.js`：`Config` schema、运行期规范化、`ttsProvider`/小米 TTS 字段校验（模型/音色常量来自 `lib/speech/providers/xiaomi-tts.js`）、收件人别名白名单和文本校验。
+- `lib/telephony/sip/`：SIP 启动预热、注册/呼叫/Digest/CANCEL/BYE（入站直连超时后经服务器重发并记录挂断诊断）、栈生命周期、TLS 与 SDES-SRTP；不知道选项或模型。
+- `lib/telephony/media/`：Kaiser 窗 FIR 重采样、响度整形、Opus/G.722/PCMU、20 ms RTP 节拍和回复采集；不接触 DSH 服务。
+- `lib/speech/providers/`：DSH `textToSpeech` / `speechToText` 适配与 `xiaomi-tts.js`（直连小米 MiMo TTS、WAV 解码为单声道 PCM16LE）；`ttsProvider: xiaomi` 时只用小米做 TTS，STT 与判定/概述仍走 DSH，失败直接报错、不静默回退。`lib/conversation/dialogue/`：口播模板、输入校验、LLM 归类、确认与完成通知编排，以及 `speech-summary.js`/`content-summary.js`/`approval-summary.js`（复用 DSH `llm` 与判定路由，8 秒超时；超长或英文为主的问题/结果/审批原因先概述/翻译）；`lib/conversation/approval/phone-bridge.js`：审批请求的电话兜底。
+- `lib/core/logging/call-log.js`：默认开启的呼叫/短信记录日志器，把呼叫元数据、短信记录（含正文）与 AI 通话的播报原文/转写追加为 JSONL（可用 `callLogEnabled: false` 关闭）；提供 `readRecent()`、`readMessages()` 与只读 Fetch 路由处理函数供左侧软电话面板使用；不记录普通通知/确认/审批电话的口播正文或转写，也不记录原始音频、密码或完整号码，写入失败不影响通话或短信。
+- `lib/telephony/phone/service.js` 与 `lib/telephony/phone/media-bridge.js`：`SipPhoneService` 聚合面板状态（实时通话、联系人、短信、最近呼叫记录、运行期未接来电、真实注册快照）与拨号/接听/拒接/挂断/短信/`ack-missed` 动作，AI 接听复用 DSH TTS/STT；自动接听的延迟/去重/清理在 `lib/telephony/phone/auto-answer.js`，软电话 HTTP handler 在 `lib/telephony/phone/http.js`；`CallMediaBridge` 提供 HTTP 音频上行/长轮询下行（`/api/sip-notify/audio/send|recv`），并在已认证的 owner WebSocket 上保留可选实时通道，音频不落盘。
+- `lib/conversation/tools/notify.js` 与 `lib/conversation/dialogue/tools.js`：只做工具层校验和结果渲染；`lib/conversation/skills/runtime-skills.js`：三个内置技能提示词。
+- 客户端源码按功能目录拆在 `src/client/<功能>/`（`app`、`config`、`i18n`、`overlay`、`phone`、`ui`，片段共享 UMD 工厂作用域，见该目录 `README.md`），文件名不带数字/排序前缀；拼接顺序由 `src/client/manifest.json` 声明。改完运行 `npm run build:client`；生成的 `client.js` 仍是单文件 UMD 工厂，由 DSH 客户端模块加载器加载，片段不能使用 ESM 或导入 Host 模块。`src/client/` 持有 `zh`/`en` 词典和 `DIALOGUE_DEFAULTS`/数值范围的副本，由 `test/client.test.js` 防止与 Host 漂移。配置页按七个页签组织（连接与账号/通知对象/通话与短信/语音合成/语音识别/AI 电话/高级），插件行配置、`settings.section` 与软电话内嵌设置共用 `configForms`；除 `sidebar.panellist`、`sidebar.panellist.trailing`、`main` 面板外，还注册根作用域 `shell.overlay` 全局来电弹窗与 Web Audio 响铃、未接来电提示和新短信通知。左侧入口角标在存在未接来电或未读入站短信时显示小红点（展开态紧跟标题文字、收起态叠在图标右上角），展开态模式状态为小圆点加弱化小字，由轮询快照结合 `smsReadStore` 驱动；确认未接来电或查看会话后消失。短信未读/已读状态保存在浏览器 `localStorage`；切换主面板时不能丢失来电提醒。
 - `vendor/vexyl-sip/` 是 `@vexyl.ai/sip` 1.0.4 的 CommonJS 修改副本（本地版本 `1.0.4-dsh.4`，经 `createRequire` 加载），不是普通 npm 依赖。本地改动用 `dsh-sip-notify patch` 标记，尽量局部化；升级时保留并重贴补丁、更新版本说明和 `THIRD_PARTY_NOTICES.md`，再跑完整测试。
 
 ## 必须保持的行为约定
@@ -52,11 +53,11 @@
 
 ## 修改时同步检查
 
-- **配置字段**：同时检查 `lib/config-schema.js`、`lib/config.js`（小米 TTS 字段同时看 `lib/speech/xiaomi-tts.js`）、`lib/dialogue/templates.js`（如涉及对话默认值）、`client.js`（`zh`/`en` 词典、默认值、`makeDraft`、`validateDraft`、`buildOperations`、分区控件）、相关测试、`README.md` 配置表、`config.example.yml` 和受影响文档。客户端校验只是早期提示，Host 的 `normalizeConfig()` 是最终规则；两端默认值与范围必须一致。
+- **配置字段**：同时检查 `lib/core/config/config-schema.js`、`lib/core/config/config.js`（小米 TTS 字段同时看 `lib/speech/providers/xiaomi-tts.js`）、`lib/conversation/dialogue/templates.js`（如涉及对话默认值）、`src/client/{i18n/locale,config/defaults,config/draft,config/form,config/controls}.js` 并重新构建 `client.js`、相关测试、`README.md` 配置表、`config.example.yml` 和受影响文档。客户端校验只是早期提示，Host 的 `normalizeConfig()` 是最终规则；两端默认值与范围必须一致。
 - **工具参数或返回字段**：同步 `README.md` 的“工具与返回”和对应测试；工具一律只接受已登记别名，不接受原始电话号码。
 - **对话/审批行为**：同步 `docs/DIALOGUE_DESIGN.md` 的流程与结果表、`docs/DEVELOPMENT.md` 中列出的不变量和测试名称。
 - **架构、模块职责、传输/媒体能力或安全边界**：同步 `docs/ARCHITECTURE.md`、`docs/SECURITY.md` 以及 README 对应的能力/限制说明。
-- **介绍与配套文档**：功能范围、标签页或用户可见行为变化时同步 `README.md`、`docs/DETAIL.md`、`locale/zh.json`/`locale/en.json` 的 `meta.description`、`client.js` 中用户可见说明（如 `callLogDescription`）与受影响 docs；改注册/挂断/呼叫日志字段时同步 `docs/DIALOGUE_DESIGN.md`、`ARCHITECTURE`、`DEVELOPMENT` 的不变量与测试列表。
+- **介绍与配套文档**：功能范围、标签页或用户可见行为变化时同步 `README.md`、`docs/DETAIL.md`、`locale/zh.json`/`locale/en.json` 的 `meta.description`、`src/client/` 中用户可见说明（如 `callLogDescription`）与受影响 docs；改注册/挂断/呼叫日志字段时同步 `docs/DIALOGUE_DESIGN.md`、`ARCHITECTURE`、`DEVELOPMENT` 的不变量与测试列表。
 - **二次开发或新增第三方代码**：更新 `THIRD_PARTY_NOTICES.md`；修改 vendored 代码时同步 `vendor/vexyl-sip/README.md` 与 `vendor/vexyl-sip/package.json`。
 
 ## 风格与提交前检查

@@ -360,21 +360,19 @@ npm test        # 依次运行全部离线测试（含 AI 模式与客户 AI 接
 ## 项目结构
 
 ```text
-index.js                Host 入口：装配服务、注册审批监听、技能、工具与软电话/音频路由
-client.js               Web Client 配置表单、软电话/短信面板与全局提醒（单文件 UMD 工厂）
-lib/config*.js          配置 schema、规范化、收件人白名单和文本校验
-lib/tools/notify.js     普通通知工具 sip_notify
-lib/dialogue/           口播模板、参数校验、LLM 概述/翻译与归类、确认/完成通知编排
-lib/approval/           权限审批电话桥
-lib/phone/              软电话状态/动作服务、联系人档案存储、运行期未接来电与音频桥（HTTP 长轮询；保留可选 WebSocket 路由）
-lib/speech/             DSH textToSpeech/speechToText 与小米 MiMo TTS 适配
-lib/sip/                SIP 注册/呼叫、SRTP、TLS 与无状态工具
-lib/media/              重采样、编解码、RTP 节拍、回复采集、ffmpeg 适配
-lib/runtime-skills.js   三个内置技能
+index.js                Host 入口：只保留插件契约与启停顺序
+client.js               Web Client 生成产物（单文件 UMD 工厂）
+src/client/             Web Client 源码：app / config / i18n / overlay / phone / ui，由 manifest.json 声明拼接顺序
+lib/app/                组合根（host/runtime.js）与 Web 路由注册适配（http/routes.js）
+lib/core/               配置 schema 与规范化、统一错误文案、呼叫日志
+lib/telephony/          SIP 信令与事务、音频/媒体、软电话服务与联系人/音频桥
+lib/speech/             语音合成/识别适配（providers/dsh-speech.js、xiaomi-tts.js）
+lib/conversation/       对话编排、审批电话桥、工具与内置技能
+lib/ai/                 AI 接待、接听策略、客户长期记忆与会话存储
 vendor/vexyl-sip/       基于 @vexyl.ai/sip 1.0.4 的本地修改副本
 test/                   离线测试与模拟 SIP 服务器
 docs/                   详细文档
-scripts/                仓库脚本（语法检查）
+scripts/                仓库脚本（语法检查、架构边界检查、客户端构建）
 ```
 
 完整模块图和调用链见 [架构说明](docs/ARCHITECTURE.md)；改动约定和提交前检查见 [开发指南](docs/DEVELOPMENT.md)。

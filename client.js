@@ -1,3 +1,6 @@
+// 由 scripts/build-client.mjs 从 src/client/ 按 manifest.json 生成；不要直接修改本文件。
+// 修改客户端请改 src/client/ 下对应模块，然后运行 npm run build:client。
+// ── src/client/app/boot.js ──
 // DSH Web 客户端插件：在 Plugins 页面、原生设置弹层和软电话面板内渲染同一套
 // 分类 SIP 设置表单，并在左侧提供 SIP 通话入口。
 //
@@ -62,6 +65,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const { useState, useEffect, useRef } = React;
 
+// ── src/client/i18n/locale.js ──
     // locale 注册命名空间，以及 `plugins.row.config` 插槽键（包名 + 插件行 id）。
     const NS = 'sipNotifyConfig';
     const ROW_KEY = '@local/dsh-sip-notify#sip-notify';
@@ -972,7 +976,9 @@ window.__ModuleLoader__.load({
     };
 
     // ── 对话功能默认值与表单校验元数据 ──────────────────────────
-    // 默认值必须与 Host 侧 lib/dialogue/templates.js 的 DIALOGUE_DEFAULTS 一致。
+
+// ── src/client/config/defaults.js ──
+    // 默认值必须与 Host 侧 lib/conversation/dialogue/templates.js 的 DIALOGUE_DEFAULTS 一致。
     const DIALOGUE_DEFAULTS = Object.freeze({
       decisionMaxTurns: 2,
       decisionModelProvider: '',
@@ -986,7 +992,7 @@ window.__ModuleLoader__.load({
       approvalRecipient: '',
       approvalPromptTemplate: '有一项操作需要您确认：{{reason}}。同意请说同意，不同意请说不同意。',
     });
-    // AI 模式默认值副本（与 Host lib/ai/defaults.js 保持一致；默认提示词在设置页可编辑）。
+    // AI 模式默认值副本（与 Host lib/ai/reception/defaults.js 保持一致；默认提示词在设置页可编辑）。
     const AI_DEFAULTS = Object.freeze({
       aiAnswerScope: 'all',
       aiAnswerAllowlist: '',
@@ -1029,7 +1035,7 @@ window.__ModuleLoader__.load({
       aiSessionRetentionDays: 30,
       aiSessionMaxRecords: 200,
     });
-    // 客户记忆口径副本（与 Host lib/ai/reception.js 的 CUSTOMER_MEMORY_LIMITS 一致）。
+    // 客户记忆口径副本（与 Host lib/ai/memory/customer-memory.js 的 CUSTOMER_MEMORY_LIMITS 一致）。
     const AI_MEMORY_LIMITS = Object.freeze({
       manualChars: 1200,
       organizedChars: 800,
@@ -1052,7 +1058,7 @@ window.__ModuleLoader__.load({
       'xiaomiTtsApiKey', 'xiaomiTtsModel', 'xiaomiTtsVoice', 'xiaomiTtsInstruction',
       'xiaomiTtsVoiceDesign', 'xiaomiTtsVoiceSampleFile',
     ];
-    // 与 Host lib/speech/xiaomi-tts.js 保持一致的模型与预置音色白名单。
+    // 与 Host lib/speech/providers/xiaomi-tts.js 保持一致的模型与预置音色白名单。
     const XIAOMI_TTS_MODELS = [
       'mimo-v2.5-tts',
       'mimo-v2.5-tts-voicedesign',
@@ -1098,152 +1104,11 @@ window.__ModuleLoader__.load({
       aiDelayedAnswerSec: [3, 120],
     };
 
+// ── src/client/config/draft.js ──
     // ── 表单草稿：Host 配置 → 可编辑状态 ───────────────────────
     // 把 null/undefined 归一化为空串，其余转成字符串，避免受控组件在空值上失去受控状态。
     function text(value) {
       return value === undefined || value === null ? '' : String(value);
-    }
-
-    // 全局来电响铃：用 Web Audio 合成双音（440+480 Hz）循环，避免依赖外部音频文件。
-    // 浏览器若因自动播放策略挂起 AudioContext，则在用户首次点击/按键时解锁。
-    function createRingtone() {
-      if (typeof window === 'undefined') {
-        return { start() {}, stop() {} };
-      }
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) {
-        return { start() {}, stop() {} };
-      }
-      let context = null;
-      let timer = null;
-      let started = false;
-      let stopped = false;
-      let unlock = null;
-      const nodes = new Set();
-
-      const unlockContext = () => {
-        if (!context || context.state !== 'suspended') {
-          return;
-        }
-        try {
-          const resumed = context.resume?.();
-          if (resumed && typeof resumed.catch === 'function') {
-            resumed.catch(() => {});
-          }
-        } catch {
-          // 无法解锁时保留视觉来电界面，等待下一次用户手势。
-        }
-      };
-
-      const burst = () => {
-        if (stopped || !context || context.state === 'closed') {
-          return;
-        }
-        unlockContext();
-        try {
-          const now = context.currentTime;
-          const gain = context.createGain();
-          gain.gain.setValueAtTime(0.0001, now);
-          gain.gain.linearRampToValueAtTime(0.05, now + 0.015);
-          gain.gain.setValueAtTime(0.05, now + 0.32);
-          gain.gain.linearRampToValueAtTime(0.0001, now + 0.36);
-          gain.connect(context.destination);
-          let ended = 0;
-          for (const frequency of [440, 480]) {
-            const oscillator = context.createOscillator();
-            oscillator.type = 'sine';
-            oscillator.frequency.setValueAtTime(frequency, now);
-            oscillator.connect(gain);
-            oscillator.start(now);
-            oscillator.stop(now + 0.38);
-            nodes.add(oscillator);
-            oscillator.onended = () => {
-              nodes.delete(oscillator);
-              ended += 1;
-              if (ended === 2) {
-                try {
-                  gain.disconnect();
-                } catch {
-                  // 音频上下文可能已关闭。
-                }
-              }
-            };
-          }
-        } catch {
-          // 响铃失败不影响来电弹窗。
-        }
-      };
-
-      const cycle = () => {
-        if (stopped) {
-          return;
-        }
-        burst();
-        timer = setTimeout(() => {
-          if (stopped) {
-            return;
-          }
-          burst();
-          timer = setTimeout(() => {
-            if (stopped) {
-              return;
-            }
-            timer = setTimeout(cycle, 1200);
-          }, 700);
-        }, 250);
-      };
-
-      return {
-        start() {
-          if (started || stopped) {
-            return;
-          }
-          started = true;
-          try {
-            context = new AudioCtx();
-            if (context.state === 'suspended') {
-              unlock = () => unlockContext();
-              window.addEventListener('pointerdown', unlock, true);
-              window.addEventListener('keydown', unlock, true);
-              unlockContext();
-            }
-            cycle();
-          } catch {
-            stopped = true;
-          }
-        },
-        stop() {
-          stopped = true;
-          if (timer) {
-            clearTimeout(timer);
-            timer = null;
-          }
-          if (unlock) {
-            window.removeEventListener('pointerdown', unlock, true);
-            window.removeEventListener('keydown', unlock, true);
-            unlock = null;
-          }
-          for (const node of nodes) {
-            try {
-              node.stop();
-            } catch {
-              // 振荡器可能已自然结束。
-            }
-          }
-          nodes.clear();
-          if (context) {
-            try {
-              const closed = context.close();
-              if (closed && typeof closed.catch === 'function') {
-                closed.catch(() => {});
-              }
-            } catch {
-              // 音频上下文可能已关闭。
-            }
-            context = null;
-          }
-        },
-      };
     }
 
     /**
@@ -1630,6 +1495,7 @@ window.__ModuleLoader__.load({
       return operations;
     }
 
+// ── src/client/config/controls.js ──
     // ── 基础表单控件 ────────────────────────────────────────────
     // 表单字段外壳：label 通过 htmlFor 关联同 id 的控件，可选提示显示在控件下方。
     function Field(props) {
@@ -1743,6 +1609,8 @@ window.__ModuleLoader__.load({
         'aria-hidden': 'true',
       }, shapes.map(([tag, attrs], index) => h(tag, { key: index, ...attrs })));
     }
+
+// ── src/client/config/form.js ──
 
     // ── 配置表单主组件 ──────────────────────────────────────────
     /**
@@ -2596,6 +2464,7 @@ window.__ModuleLoader__.load({
         }, busy ? t('saving') : t('save')))))));
     }
 
+// ── src/client/config/host.js ──
     /**
      * 共享配置表单的独立宿主：从 DSH 的 configForms 服务读取本插件行配置，
      * 并订阅快照变化。软电话面板与原生设置分区都用它，因此不依赖插件页导航；
@@ -2648,6 +2517,7 @@ window.__ModuleLoader__.load({
       return h(SipNotifyConfigForm, { t, form, initialTab: props.initialTab });
     }
 
+// ── src/client/ui/styles.js ──
     // 内联样式：全部使用 DSH 主题 CSS 变量，自动适配明暗主题。
     const STYLE = `
       .sip-notify-config {
@@ -5413,6 +5283,7 @@ window.__ModuleLoader__.load({
       }
     `;
 
+// ── src/client/phone/format.js ──
     // ── 左侧入口与拨打记录面板 ──────────────────────────────────
     // 面板只通过 Host 的精确 Fetch 路由读取日志，不直接访问文件系统；
     // 这样浏览器端无需 Node 权限，也复用 DSH 的 owner Peer 鉴权。
@@ -5459,6 +5330,8 @@ window.__ModuleLoader__.load({
     // ── 短信通知 → 面板会话选择桥 ────────────────────────────────
     // shell.overlay 的全局短信通知与 main 软电话面板位于两棵组件树：点击通知
     // 先把待选会话写到模块级桥，再经 ctx.layout 切到 SIP 面板。面板未挂载时
+
+// ── src/client/phone/sms-store.js ──
     // 挂载后读取待选会话；已挂载时由订阅者立即切到“短信”标签并选中该对端。
     const smsPanelBridge = (() => {
       let pending = null;
@@ -5632,6 +5505,7 @@ window.__ModuleLoader__.load({
       };
     })();
 
+// ── src/client/phone/sidebar.js ──
     // ── 侧栏入口提醒角标 ────────────────────────────────────────
     // 左侧 SIP 通话入口位于根作用域侧栏，与主面板/全局来电层不在同一组件
     // 树里：轮询方每次拿到有效 /state 快照后把未接来电、短信列表与当前模式
@@ -5878,6 +5752,149 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M9.5 5.5H19a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5H9.5L3 12l6.5-6.5Z' }),
         h('path', { d: 'm13 9.5 5 5' }),
         h('path', { d: 'm18 9.5-5 5' }));
+    }
+
+// ── src/client/phone/audio.js ──
+    // 全局来电响铃：用 Web Audio 合成双音（440+480 Hz）循环，避免依赖外部音频文件。
+    // 浏览器若因自动播放策略挂起 AudioContext，则在用户首次点击/按键时解锁。
+    function createRingtone() {
+      if (typeof window === 'undefined') {
+        return { start() {}, stop() {} };
+      }
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) {
+        return { start() {}, stop() {} };
+      }
+      let context = null;
+      let timer = null;
+      let started = false;
+      let stopped = false;
+      let unlock = null;
+      const nodes = new Set();
+
+      const unlockContext = () => {
+        if (!context || context.state !== 'suspended') {
+          return;
+        }
+        try {
+          const resumed = context.resume?.();
+          if (resumed && typeof resumed.catch === 'function') {
+            resumed.catch(() => {});
+          }
+        } catch {
+          // 无法解锁时保留视觉来电界面，等待下一次用户手势。
+        }
+      };
+
+      const burst = () => {
+        if (stopped || !context || context.state === 'closed') {
+          return;
+        }
+        unlockContext();
+        try {
+          const now = context.currentTime;
+          const gain = context.createGain();
+          gain.gain.setValueAtTime(0.0001, now);
+          gain.gain.linearRampToValueAtTime(0.05, now + 0.015);
+          gain.gain.setValueAtTime(0.05, now + 0.32);
+          gain.gain.linearRampToValueAtTime(0.0001, now + 0.36);
+          gain.connect(context.destination);
+          let ended = 0;
+          for (const frequency of [440, 480]) {
+            const oscillator = context.createOscillator();
+            oscillator.type = 'sine';
+            oscillator.frequency.setValueAtTime(frequency, now);
+            oscillator.connect(gain);
+            oscillator.start(now);
+            oscillator.stop(now + 0.38);
+            nodes.add(oscillator);
+            oscillator.onended = () => {
+              nodes.delete(oscillator);
+              ended += 1;
+              if (ended === 2) {
+                try {
+                  gain.disconnect();
+                } catch {
+                  // 音频上下文可能已关闭。
+                }
+              }
+            };
+          }
+        } catch {
+          // 响铃失败不影响来电弹窗。
+        }
+      };
+
+      const cycle = () => {
+        if (stopped) {
+          return;
+        }
+        burst();
+        timer = setTimeout(() => {
+          if (stopped) {
+            return;
+          }
+          burst();
+          timer = setTimeout(() => {
+            if (stopped) {
+              return;
+            }
+            timer = setTimeout(cycle, 1200);
+          }, 700);
+        }, 250);
+      };
+
+      return {
+        start() {
+          if (started || stopped) {
+            return;
+          }
+          started = true;
+          try {
+            context = new AudioCtx();
+            if (context.state === 'suspended') {
+              unlock = () => unlockContext();
+              window.addEventListener('pointerdown', unlock, true);
+              window.addEventListener('keydown', unlock, true);
+              unlockContext();
+            }
+            cycle();
+          } catch {
+            stopped = true;
+          }
+        },
+        stop() {
+          stopped = true;
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          if (unlock) {
+            window.removeEventListener('pointerdown', unlock, true);
+            window.removeEventListener('keydown', unlock, true);
+            unlock = null;
+          }
+          for (const node of nodes) {
+            try {
+              node.stop();
+            } catch {
+              // 振荡器可能已自然结束。
+            }
+          }
+          nodes.clear();
+          if (context) {
+            try {
+              const closed = context.close();
+              if (closed && typeof closed.catch === 'function') {
+                closed.catch(() => {});
+              }
+            } catch {
+              // 音频上下文可能已关闭。
+            }
+            context = null;
+          }
+        },
+      };
     }
 
     // ── 浏览器实时音频桥 ─────────────────────────────────────────
@@ -6260,6 +6277,7 @@ window.__ModuleLoader__.load({
       }
     }
 
+// ── src/client/phone/contacts.js ──
     // 联系人展示统一入口：号码、通知对象别名、联系人 id 或姓名都能定位资料。
     // 通话记录/短信/AI 会话/全局弹窗都调用这里，避免每个位置各自拼号码而漏掉客户信息。
     function matchContact(contacts, identifier) {
@@ -6317,6 +6335,7 @@ window.__ModuleLoader__.load({
       return parts.length > 0 ? ` · ${parts.join(' · ')}` : '';
     }
 
+// ── src/client/phone/contact-manager.js ──
     /**
      * 联系人页签：新增/编辑/删除号码对应的人员资料，并从卡片直接拨号或发短信。
      * 保存/删除通过软电话动作接口落盘，成功后由父组件轮询刷新状态快照。
@@ -6535,6 +6554,7 @@ window.__ModuleLoader__.load({
         listCard);
     }
 
+// ── src/client/phone/panel.js ──
     /**
      * 左侧入口打开的 SIP 软电话面板：拨号盘、来电接听、实时/AI 通话、
      * 通话记录与 SIP MESSAGE 短信。状态每秒从 Host 轮询，实时音频走 HTTP 上行/长轮询。
@@ -8232,6 +8252,7 @@ window.__ModuleLoader__.load({
             }, '×')))));
     }
 
+// ── src/client/overlay/styles.js ──
     const GLOBAL_CALL_STYLE = `
       .sip-global-layer {
         position: fixed;
@@ -8643,6 +8664,7 @@ window.__ModuleLoader__.load({
       }
     `;
 
+// ── src/client/overlay/incoming.js ──
     /**
      * 根作用域的全局来电层：不随当前主面板卸载。任意页面收到 SIP 来电时
      * 显示顶部接听弹窗并循环响铃；从弹窗接听后保留底部通话条以便挂断/静音。
@@ -9158,6 +9180,7 @@ window.__ModuleLoader__.load({
         incoming ? null : topstack);
     }
 
+// ── src/client/app/register.js ──
     // 客户端插件入口：注册双语文案、配置表单、左侧入口与拨打记录面板。
     return {
       inject: ['slots', 'locale'],

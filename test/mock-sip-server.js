@@ -1,5 +1,5 @@
 // 本地测试用的独立 SIP 对端（精简 REGISTER 服务器 + UAS），供通知、对话与传输测试在
-// 127.0.0.1 上完成真实信令和 RTP 交互。它复用 lib/media 与 lib/sip/srtp 的基础编解码/密钥
+// 127.0.0.1 上完成真实信令和 RTP 交互。它复用 lib/media 与 lib/telephony/sip/srtp 的基础编解码/密钥
 // 工具，但信令、SDP、RTP 打包/收包与校验路径由本文件独立实现，用作插件的对端。
 //
 // 能力与边界：
@@ -21,10 +21,10 @@ import crypto from 'node:crypto';
 import OpusScript from 'opusscript';
 import { createRequire } from 'node:module';
 import { SrtpSession } from 'rtp-packet';
-import { parseCryptoLine, SRTP_SUITE } from '../lib/sip/srtp.js';
-import { resamplePcm } from '../lib/media/audio.js';
-import { getCodecById } from '../lib/media/codecs.js';
-import { decodeG722, encodeG722 } from '../lib/media/ffmpeg.js';
+import { parseCryptoLine, SRTP_SUITE } from '../lib/telephony/sip/srtp.js';
+import { resamplePcm } from '../lib/telephony/media/audio.js';
+import { getCodecById } from '../lib/telephony/media/codecs.js';
+import { decodeG722, encodeG722 } from '../lib/telephony/media/ffmpeg.js';
 
 const require = createRequire(import.meta.url);
 const sip = require('../vendor/vexyl-sip/sip.js');

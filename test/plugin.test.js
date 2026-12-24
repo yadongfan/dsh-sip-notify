@@ -12,9 +12,9 @@ import test from 'node:test';
 import { WebSocket } from 'ws';
 
 import { apply, Config } from '../index.js';
-import { normalizeConfig } from '../lib/config.js';
-import { CallMediaBridge } from '../lib/phone/media-bridge.js';
-import { SipPhoneService } from '../lib/phone/service.js';
+import { normalizeConfig } from '../lib/core/config/config.js';
+import { CallMediaBridge } from '../lib/telephony/phone/media-bridge.js';
+import { SipPhoneService } from '../lib/telephony/phone/service.js';
 
 // 创建最小 Host 上下文并收集注册副作用：
 // tools/skills 记录注册定义，approvalListeners 只记录 approval/request 监听器，

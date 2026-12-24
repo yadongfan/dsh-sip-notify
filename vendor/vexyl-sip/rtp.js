@@ -11,8 +11,8 @@
  *
  * 与其它 vendored/本地模块的关系：本模块不依赖 SIP/SDP。stack.js 的 call() 通过
  * createSession() 建立会话并把 audio/error 事件接到 Dialog；Dialog 通过 rtpSession
- * 的 sendPcm/sendPcmPaced/enqueuePcm/sendPayload 等发送媒体；lib/media/codecs.js
- * 复用 G.711 函数、读取 codecs[0] 并临时注册 Opus 等扩展编码；lib/sip/srtp.js 在
+ * 的 sendPcm/sendPcmPaced/enqueuePcm/sendPayload 等发送媒体；lib/telephony/media/codecs.js
+ * 复用 G.711 函数、读取 codecs[0] 并临时注册 Opus 等扩展编码；lib/telephony/sip/srtp.js 在
  * 会话上安装 srtpProtector 并包装 _onPacket 做入向解保护。
  *
  * 本地补丁点（均保留上游结构）：

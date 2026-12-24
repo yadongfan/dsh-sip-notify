@@ -15,12 +15,12 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import TestRenderer from 'react-test-renderer';
 
-import { DIALOGUE_DEFAULTS } from '../lib/dialogue/templates.js';
-import { DEFAULT_AI_RECEPTION_PROMPT } from '../lib/ai/defaults.js';
+import { DIALOGUE_DEFAULTS } from '../lib/conversation/dialogue/templates.js';
+import { DEFAULT_AI_RECEPTION_PROMPT } from '../lib/ai/reception/defaults.js';
 import {
   XIAOMI_TTS_MODELS,
   XIAOMI_TTS_VOICES,
-} from '../lib/speech/xiaomi-tts.js';
+} from '../lib/speech/providers/xiaomi-tts.js';
 
 // react-test-renderer 在非浏览器环境要求显式声明 act 环境，否则交互更新会告警。
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -564,7 +564,7 @@ test('configuration page exposes the three independent switches and short-speech
 
 // 防止客户端副本与 Host 漂移：把快照里的对话默认字段全部置为 undefined，
 // 迫使 makeDraft 使用客户端 DIALOGUE_DEFAULTS 回填，再断言渲染出的数值与
-// 文本域内容逐项等于 Host lib/dialogue/templates.js 的 DIALOGUE_DEFAULTS。
+// 文本域内容逐项等于 Host lib/conversation/dialogue/templates.js 的 DIALOGUE_DEFAULTS。
 test('client fallback defaults stay in sync with the Host dialogue defaults', () => {
   const { registered, dictionaries } = makePlugin();
   // 同上：用中文词典翻译，缺失 key 时回退到 key。

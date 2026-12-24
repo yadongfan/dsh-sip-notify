@@ -9,17 +9,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { normalizeConfig } from '../lib/config.js';
-import { createApprovalPhoneHandler } from '../lib/approval/phone-bridge.js';
+import { normalizeConfig } from '../lib/core/config/config.js';
+import { createApprovalPhoneHandler } from '../lib/conversation/approval/phone-bridge.js';
 import {
   assertProviderAvailable,
-  buildClassificationInput,
   classifyChoice,
   parseDecisionText,
   resolveDecisionRoute,
-} from '../lib/dialogue/classifier.js';
-import { normalizeDecisionOptions } from '../lib/dialogue/inputs.js';
-import { DialogueService } from '../lib/dialogue/service.js';
+} from '../lib/conversation/dialogue/classifier.js';
+import { normalizeDecisionOptions } from '../lib/conversation/dialogue/inputs.js';
+import { DialogueService } from '../lib/conversation/dialogue/service.js';
 import {
   approvalReasonText,
   approvalSummaryPlan,
@@ -27,11 +26,11 @@ import {
   buildCompletionSpeech,
   buildDecisionSpeech,
   templateError,
-} from '../lib/dialogue/templates.js';
+} from '../lib/conversation/dialogue/templates.js';
 import {
   buildApprovalSummaryInput,
   parseApprovalSummary,
-} from '../lib/dialogue/approval-summary.js';
+} from '../lib/conversation/dialogue/approval-summary.js';
 
 // 构造一份最小合法配置，默认打开三个电话开关；overrides 用于逐项覆盖待校验字段。
 function minimalConfig(overrides = {}) {

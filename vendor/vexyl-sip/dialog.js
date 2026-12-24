@@ -13,16 +13,17 @@
  * 出站呼叫的初始 INVITE 事务、RtpSession 挂载与 localSdp 由 stack.js 预置，本类负责后续
  * 对话操作与入站媒体应答。绝对时间、随机数和媒体编码策略都由这些相邻模块共同决定。
  *
- * 本地补丁点：本文件与上游 1.0.4 一致，没有单独的 `dsh-sip-notify patch` 改动；后续升级
- * 或修补时应保留中文说明并重贴上游注释。本地 SDES-SRTP 补丁是在 rtp.js 的
- * RtpSession.sendPayload() 里加可选 protector；本文件的 sendDtmf() 也经该出口发送
- * telephone-event，但本文件自身不加密、不写 SRTP 头，也不负责生成 SRTP 密钥。
+ * 本地补丁点（可搜索 `dsh-sip-notify patch`）：accept() 接收 answerCodec、rtpCodec、
+ * srtp、answerProto 与 onBeforeAnswer，用协商出的 PCMU/PCMA/Opus 编码构造 200 OK，
+ * 在 audio m-line 写入对应的 rtpmap（及 Opus fmtp）、可选的回显式 crypto 行与
+ * RTP/SAVP(F) 协议，并在发送 200 OK 前安装入向 SRTP 钩子。加密本身仍由 rtp.js 的
+ * RtpSession 钩子完成，本文件不生成 SRTP 密钥，也不直接读写套接字。
  *
  * 关键不变量/边界：状态使用 init/trying/ringing/active/held/holding/unholding/ended，
  * _end() 对 ended 幂等，清理顺序是先停止定时器与 RTP、再发 'end'、最后移除监听；
  * trying/progress/ringing 只检查状态不检查错误响应；对话内请求在发起前递增 _cseqOut，
- * 而 ACK 显式复用被确认 INVITE 的 CSeq；入站 accept() 只取首条 audio m-line 和首个 fmt
- * （默认 PCMU，仅 payloadType===8 视为 PCMA），SDP 解析失败会静默降级；
+ * 而 ACK 显式复用被确认 INVITE 的 CSeq；入站 accept() 只取首条 audio m-line 与首个 fmt
+ * 作为默认负载类型，协商结果通过 answerCodec/rtpCodec 显式传入；SDP 解析失败会静默降级；
  * NTP/NAT、To/From 标签和 Contact 都被用于后续对话内请求的路由，不可随意覆盖。
  */
 

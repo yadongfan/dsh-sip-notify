@@ -6,12 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { normalizeConfig } from '../lib/config.js';
+import { normalizeConfig } from '../lib/core/config/config.js';
 import {
   ContactStore,
   normalizeContactInput,
-} from '../lib/phone/contact-store.js';
-import { mergeContacts, SipPhoneService } from '../lib/phone/service.js';
+} from '../lib/telephony/phone/contact-store.js';
+import { mergeContacts, SipPhoneService } from '../lib/telephony/phone/service.js';
 
 async function tempFile(name = 'contacts.json') {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-sip-contacts-'));

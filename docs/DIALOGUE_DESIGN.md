@@ -2,7 +2,7 @@
 
 本文约定三个“短语音”能力的行为：带选项的电话确认 `sip_ask_decision`、任务完成通知 `sip_notify_completion`，以及权限审批的电话兜底。普通通知 `sip_notify` 的播报与回复识别见 [README](../README.md)。
 
-对应实现位于 `lib/dialogue/`（模板、输入校验、分类器、编排、工具）和 `lib/approval/phone-bridge.js`（审批应答器）。配置字段的完整默认值与范围见 [README 的配置字段](../README.md#配置字段)。
+对应实现位于 `lib/conversation/dialogue/`（模板、输入校验、分类器、编排、工具）和 `lib/conversation/approval/phone-bridge.js`（审批应答器）。配置字段的完整默认值与范围见 [README 的配置字段](../README.md#配置字段)。
 
 ## 1. 目标与边界
 

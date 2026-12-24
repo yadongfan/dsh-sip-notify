@@ -12,8 +12,9 @@ npm test
 npm run check
 ```
 
-- `npm test` 依次运行 `test/notify.test.js`、`test/dialogue.test.js`、`test/plugin.test.js`、`test/ai-mode.test.js`、`test/ai-reception.test.js` 和 `test/client.test.js`。全部是离线测试，使用本地模拟 SIP 服务器与测试专用自签证书，不需要真实 SIP 账号。
-- `npm run check` 调用 `scripts/check-syntax.mjs`，递归找到仓库内所有 `.js` / `.mjs`（跳过 `.git`、`node_modules`、`secrets`、缓存目录和 `test/.tmp-*`），逐个运行 `node --check`。不依赖 shell 通配符，Windows / macOS / Linux 行为一致。
+- `npm test` 依次运行 `test/notify.test.js`、`test/dialogue.test.js`、`test/contact.test.js`、`test/plugin.test.js`、`test/ai-mode.test.js`、`test/ai-reception.test.js` 和 `test/client.test.js`。全部是离线测试，使用本地模拟 SIP 服务器与测试专用自签证书，不需要真实 SIP 账号。
+- `npm run check` 依次跑三道零依赖检查：`scripts/check-syntax.mjs` 对所有 `.js` / `.mjs`（跳过 `.git`、`node_modules`、`secrets`、缓存目录、`test/.tmp-*` 与拼接前的 `src/client/` 片段）运行 `node --check`；`scripts/check-architecture.mjs` 用静态 import 检查分层边界与客户端片段约束；`scripts/build-client.mjs --check` 确认 `client.js` 与 `src/client/` 一致。
+- `npm run build:client`：修改 `src/client/` 后重新生成 `client.js`（零依赖文本拼接）。不要手改生成产物。
 - 如果 `G.722 16 kHz is negotiated ...` 显示为 skipped，说明当前机器没有带 G.722 编码器的 ffmpeg；这不算失败。
 
 ## 测试分组
@@ -33,11 +34,11 @@ npm run check
 ## 代码约定
 
 - ESM（`package.json` 的 `"type": "module"`），Node 内置模块加 `node:` 前缀；`vendor/vexyl-sip` 保持 CommonJS，由 `createRequire` 引入。
-- 浏览器实时音频默认使用 HTTP 上行 + 长轮询（`lib/phone/media-bridge.js`）与 Web Audio；`ws` 仅保留为可选 WebSocket 通道。修改音频协议时同步 `client.js` 的 `createSoftphoneAudio()` 与 `CallMediaBridge`。
+- 浏览器实时音频默认使用 HTTP 上行 + 长轮询（`lib/telephony/phone/media-bridge.js`）与 Web Audio；`ws` 仅保留为可选 WebSocket 通道。修改音频协议时同步 `src/client/phone/audio.js` 的 `createSoftphoneAudio()` 与 `CallMediaBridge`。
 - Host 与 Client 代码注释使用中文，并保持“为什么这样做”的说明，而不是复述代码。
 - 自身代码使用 2 空格缩进、单引号、分号、尾随逗号；`vendor/` 沿用上游风格。源文件统一 LF 换行（见 `.gitattributes` / `.editorconfig`）。
-- `lib/` 按职责分层：`lib/dialogue/` 不处理 SIP，`lib/sip/` 不处理选项/模型，`lib/media/` 不接触 DSH 服务，`lib/tools/` 只做工具层校验和结果渲染；新增功能优先放在已有分层中，不要把业务逻辑堆回 `index.js`。
-- `client.js` 必须保持单文件 UMD 工厂：DSH 通过 `window.__ModuleLoader__.load()` 加载它，不能拆成浏览器端 ESM 依赖。
+- `lib/` 统一为固定三层 `lib/<分类>/<子类>/<文件>.js`：`app/{host,http}`、`core/{config,errors,logging}`、`telephony/{sip,media,phone}`、`speech/providers`、`conversation/{dialogue,approval,tools,skills}`、`ai/{reception,memory,policy}`。`lib/app/` 是唯一组合根与宿主适配层；`lib/core/errors/` 与 `lib/core/logging/` 是零业务依赖底座，`lib/core/config/` 只允许读取各领域默认值与常量定义；`lib/conversation/dialogue/` 不处理 SIP，`lib/telephony/sip/` 不处理选项/模型，`lib/telephony/media/` 不接触 DSH 服务，`lib/conversation/tools/` 只做工具层校验和结果渲染；`index.js` 只保留宿主契约与启停顺序。硬边界由 `scripts/check-architecture.mjs` 检查，新增功能优先放进已有分类；`lib/` 根下不再放散文件，也不要恢复旧的一级目录。
+- 客户端源码在 `src/client/<功能>/<文件>.js`（`app`、`config`、`i18n`、`overlay`、`phone`、`ui`），文件名不带数字/排序前缀；`src/client/manifest.json` 明确声明片段拼接顺序，经 `scripts/build-client.mjs` 拼接为唯一的 `client.js`。交付物仍必须是单文件 UMD 工厂（DSH 通过 `window.__ModuleLoader__.load()` 加载），片段不能使用 ESM `import`/`export` 或其他 `require`；片段共享工厂作用域，新增/重命名片段后要同步 `manifest.json`，未登记片段会被构建与架构检查拒绝。
 - 运行时不要读写仓库内文件；只有 `passwordFile`、`tlsCaFile`、`tlsCertFile`、`tlsKeyFile`、`xiaomiTtsVoiceSampleFile` 按用户配置的绝对路径读取；呼叫日志默认开启，只向默认路径（`$DSH_HOME/logs/sip-notify-calls.jsonl`）或用户配置的 `callLogFile` 绝对路径追加呼叫元数据、短信记录（含正文）与 AI 通话的播报原文/转写；普通通知、确认与审批电话不记录口播正文或转写。`callLogEnabled: false` 时完全不写；不记录原始音频、密码或完整号码。联系人档案是单独的用户维护数据，只写默认路径 `$DSH_HOME/logs/sip-notify-contacts.json`，保存号码、姓名、公司/单位与备注，不受 `callLogEnabled` 控制，也不改变配置中的通知对象白名单。
 - 所有外部输入（模型参数、配置、SIP 对端数据、语音转写、LLM 输出）都要在边界处做形状/范围校验；新增错误路径时确保不放行、不遗留忙标志、不泄漏资源。
 
@@ -45,9 +46,9 @@ npm run check
 
 配置字段分布在多个文件，新增或改名字段时要一起检查：
 
-1. `lib/config-schema.js`：声明字段、类型、默认值、数值范围、`.volatile()`。
-2. `lib/config.js`：`DEFAULTS`、`normalizeConfig()` 的解析/校验/返回字段；若涉及对话默认值，改 `lib/dialogue/templates.js` 的 `DIALOGUE_DEFAULTS`。
-3. `client.js`：`zh`/`en` 词典、`DIALOGUE_DEFAULTS` 副本（如有）、`makeDraft()`、`validateDraft()`、`buildOperations()`，以及表单控件在 `CONFIG_TABS` 里所属的分类页签（连接与账号/通知对象/通话与短信/语音合成/语音识别/AI 电话/高级）。
+1. `lib/core/config/config-schema.js`：声明字段、类型、默认值、数值范围、`.volatile()`。
+2. `lib/core/config/config.js`：`DEFAULTS`、`normalizeConfig()` 的解析/校验/返回字段；若涉及对话默认值，改 `lib/conversation/dialogue/templates.js` 的 `DIALOGUE_DEFAULTS`。
+3. `src/client/`：`i18n/locale.js` 的 `zh`/`en` 词典、`config/defaults.js` 的 `DIALOGUE_DEFAULTS` 副本与数值范围、`config/draft.js` 的 `makeDraft()`/`validateDraft()`/`buildOperations()`，以及 `config/form.js` 中表单控件在 `CONFIG_TABS` 里所属的分类页签（连接与账号/通知对象/通话与短信/语音合成/语音识别/AI 电话/高级）；改完运行 `npm run build:client`。
 4. `test/client.test.js`、`test/dialogue.test.js`、`test/plugin.test.js` 中对应的默认值/校验/保存测试。
 5. `README.md` 配置字段表、`config.example.yml`（示例需要时），以及受影响的 `docs/` 文档。
 
@@ -55,14 +56,14 @@ npm run check
 
 ## 修改语音合成引擎
 
-- `ttsProvider` 默认 `dsh`，保持 DSH `textToSpeech` 行为；`xiaomi` 只在 `lib/speech/dsh-speech.js` 的入口分流到 `lib/speech/xiaomi-tts.js`，**只替换 TTS**，STT 与 LLM 判定/概述仍走 DSH。
+- `ttsProvider` 默认 `dsh`，保持 DSH `textToSpeech` 行为；`xiaomi` 只在 `lib/speech/providers/dsh-speech.js` 的入口分流到 `lib/speech/providers/xiaomi-tts.js`，**只替换 TTS**，STT 与 LLM 判定/概述仍走 DSH。
 - 小米适配层统一返回 `{ rawPcm, sampleRate }` 单声道 PCM16LE，要求 WAV 为 16-bit PCM、单声道或双声道（下混）、采样率不低于 8000；`ttsTimeoutMs` 与取消信号同时生效，HTTP/解析错误必须变成可读错误，不能静默回退到 DSH 合成。
-- `xiaomiTtsApiKey` 只放进 `api-key` 请求头，不写入错误信息、日志、工具返回或模型输入；`xiaomiTtsVoiceSampleFile` 只读绝对路径的 `.mp3`/`.wav`，Base64 后不超过 10 MB。模型/音色白名单与 `lib/config.js`、`config-schema.js`、`client.js` 保持一致。
+- `xiaomiTtsApiKey` 只放进 `api-key` 请求头，不写入错误信息、日志、工具返回或模型输入；`xiaomiTtsVoiceSampleFile` 只读绝对路径的 `.mp3`/`.wav`，Base64 后不超过 10 MB。模型/音色白名单与 `lib/core/config/config.js`、`config-schema.js`、`src/client/config/defaults.js` 保持一致。
 - 修改请求形状（`messages` 的 user/assistant 角色、`audio.format`、预置/文本设计/音频复刻三种模型参数）时，同步 `test/notify.test.js` 的小米 TTS 用例和 README 的“语音合成引擎”一节。
 
 ## 修改对话或审批行为
 
-- 结果语义的源头在 `DialogueService`（`askDecision` / `askApproval` / `notifyCompletion`）和 `lib/approval/phone-bridge.js`。
+- 结果语义的源头在 `DialogueService`（`askDecision` / `askApproval` / `notifyCompletion`）和 `lib/conversation/approval/phone-bridge.js`。
 - 必须保持的不变量：
   - 三个开关默认关闭，关闭时不拨号；
   - 校验失败、未登记收件人、缺少模型/STT/TTS 服务、概述后仍超长都在合成或拨号前失败；问题/结果/审批原因超长或以英文为主时只先做概述/翻译，对外返回原始 `question`/`result`，不改变选项、判定或授权语义；
@@ -84,9 +85,9 @@ npm run check
 
 ## 修改联系人模块
 
-- 存储与校验在 `lib/phone/contact-store.js`：字段限额、SIP 用户字符、号码唯一性、最多 5000 条；写盘用临时文件原子替换，失败要回滚内存；`callLogEnabled` 不影响联系人存储，联系人也不写入日志或模型工具的收件人白名单。
+- 存储与校验在 `lib/telephony/phone/contact-store.js`：字段限额、SIP 用户字符、号码唯一性、最多 5000 条；写盘用临时文件原子替换，失败要回滚内存；`callLogEnabled` 不影响联系人存储，联系人也不写入日志或模型工具的收件人白名单。
 - `SipPhoneService` 每次 `state()` 用 `mergeContacts()` 把配置 `recipients` 与存档按号码合并（配置别名优先保留，自定义姓名/公司/备注/标签叠加到同一项）；`contact-save`/`contact-delete` 经 `/action` 进入。联系人号码只能用于面板拨号、短信与 AI 接听范围（`aiAnswerScope: "contacts"` 同时匹配配置对象、白名单与联系人），不能放开 `sip_notify` 等工具的别名校验。
-- 客户端统一用 `contactSummary()` / `contactPrimary()` 从快照联系人解析展示名与元信息；号码出现的任何位置（拨号快捷项、通话记录、短信会话与气泡、AI 会话与详情、来电/活跃通话条、全局弹窗与未接提示）都应带入姓名/公司，不要直接回退成裸号码。新增联系人动作要同步 `client.js` 的 `ContactManager` 与中英词典。
+- 客户端统一用 `src/client/phone/contacts.js` 的 `contactSummary()` / `contactPrimary()` 从快照联系人解析展示名与元信息；号码出现的任何位置（拨号快捷项、通话记录、短信会话与气泡、AI 会话与详情、来电/活跃通话条、全局弹窗与未接提示）都应带入姓名/公司，不要直接回退成裸号码。新增联系人动作要同步 `src/client/phone/contact-manager.js` 的 `ContactManager` 与中英词典，并重新构建 `client.js`。
 - `AiReceptionService` 通过 `contactFor` 回调读取合并联系人，仅将姓名/公司复制进客户资料和提示词，不注入备注或号码；新增联系人字段时检查 `test/contact.test.js` 与 `test/ai-reception.test.js`。
 
 ## 维护 `vendor/vexyl-sip`

@@ -28,6 +28,10 @@ const SKIPPED_DIRECTORIES = new Set([
 ]);
 // 只检查运行时/脚本 JS 源文件；不把 JSON、Markdown 等交给 node --check。
 const SOURCE_EXTENSIONS = ['.js', '.mjs'];
+// src/client/ 下的文件是拼接进 client.js 工厂作用域的源码片段，单独解析必然
+// 不完整；它们由 `scripts/build-client.mjs --check` 验证拼接结果，再由这里
+// 检查生成后的 client.js。
+const FRAGMENT_DIRECTORY = path.join(ROOT, 'src', 'client');
 
 /**
  * 递归收集指定目录下所有普通 `.js`/`.mjs` 文件的绝对路径。
@@ -45,7 +49,7 @@ function collect(directory, files) {
     }
     const fullPath = path.join(directory, entry.name);
     if (entry.isDirectory()) {
-      if (!SKIPPED_DIRECTORIES.has(entry.name)) {
+      if (!SKIPPED_DIRECTORIES.has(entry.name) && fullPath !== FRAGMENT_DIRECTORY) {
         collect(fullPath, files);
       }
       continue;
