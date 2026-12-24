@@ -3158,7 +3158,62 @@ test('cancelled outbound live calls are logged once without losing the outcome',
     assert.equal(records[0].ok, false);
     assert.equal(notifier.getLiveCalls().length, 0);
   } finally {
+    // 留下一个事件循环回合让刚发出的 CANCEL 客户端事务完成 nextTick 入队，
+    // 避免同步 dispose 落在 vendored 事务创建与启动之间。
+    await new Promise((resolve) => setImmediate(resolve));
     await notifier.dispose();
     await server.close();
+  }
+});
+
+// 对端对 INVITE/CANCEL 都不回应时，本地挂断仍必须在有限时间内结束待决 Dialog，
+// 释放 RTP socket、端口与栈的单通名额；否则后续拨号会一直报并发已满。
+test('cancelled outbound live call cleans up a pending dialog without a server response', async () => {
+  const silentServer = dgram.createSocket('udp4');
+  await new Promise((resolve, reject) => {
+    silentServer.once('error', reject);
+    silentServer.bind(0, '127.0.0.1', resolve);
+  });
+  const rtpBase = 56000 + Math.floor(Math.random() * 100) * 2;
+  const notifier = new SipNotifier({
+    config: normalizeConfig({
+      server: '127.0.0.1',
+      port: silentServer.address().port,
+      localPort: 64000 + Math.floor(Math.random() * 500),
+      username: 'notify',
+      password: 'test-password',
+      register: false,
+      recipients: { 测试员: '1001' },
+      ringTimeoutMs: 5000,
+      hangupWaitMs: 300,
+      rtpPortMin: rtpBase,
+      rtpPortMax: rtpBase + 20,
+    }),
+    log: () => {},
+  });
+  try {
+    const settled = notifier.startLiveCall({ target: { number: '1001', alias: '测试员' } })
+      .then((value) => ({ ok: true, value }), (error) => ({ ok: false, error }));
+    let dialing = null;
+    for (let index = 0; index < 100 && !dialing; index += 1) {
+      dialing = notifier.getLiveCalls().find((call) => call.direction === 'outbound') || null;
+      if (!dialing) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(dialing, 'outbound call should be tracked while dialing');
+    assert.equal(Object.keys(notifier._stack._dialogs).length, 1);
+    assert.equal(await notifier.hangupLiveCall(dialing.callId), true);
+    for (let index = 0; index < 150 && Object.keys(notifier._stack._dialogs).length > 0; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(Object.keys(notifier._stack._dialogs).length, 0, 'pending dialog must be released locally');
+    assert.equal(notifier.getLiveCalls().length, 0);
+    assert.equal(notifier.busy, false);
+    assert.equal(notifier._stack.active, true);
+    const outcome = await settled;
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.error?.message || '', /取消/);
+  } finally {
+    silentServer.close();
+    await notifier.dispose();
   }
 });

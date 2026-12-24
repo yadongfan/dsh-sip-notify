@@ -236,7 +236,7 @@ test('the Host registers the call log, phone state, and action routes when conne
 
 // WebSocket 音频桥：浏览器 PCM 转交 notifier.sendCallAudio；notifier 的 call-audio
 // 事件再广播回页面；只传 PCM 数据，不落盘。
-test('the media bridge forwards PCM audio in both directions', async () => {
+test('the media bridge forwards PCM audio in both directions and clears call audio on hangup', async () => {
   const notifier = new EventEmitter();
   const sent = [];
   notifier.sendCallAudio = (callId, pcm) => {
@@ -278,6 +278,21 @@ test('the media bridge forwards PCM audio in both directions', async () => {
     assert.deepEqual(await bridge.receive('c2', 100), Buffer.from([9, 8, 7, 6]));
     assert.equal(bridge.sendPcm('c1', Buffer.from([1, 2])), true);
     assert.equal(sent.length, 2);
+    // 挂断后按 callId 排队的入向 PCM 必须立即释放，不能随历史通话数持续增长。
+    const queuedCall = 'c-ended-queue';
+    notifier.emit('call-audio', { callId: queuedCall, pcm: Buffer.from([1]) });
+    assert.equal(bridge._queues.has(queuedCall), true);
+    notifier.emit('live-call', { callId: queuedCall, state: 'ended' });
+    assert.equal(bridge._queues.has(queuedCall), false);
+    // 尚未取到音频的长轮询也要被挂断事件唤醒，而不是继续等到超时定时器。
+    const waitingCall = 'c-ended-wait';
+    const startedAt = Date.now();
+    const waiting = bridge.receive(waitingCall, 5000);
+    assert.equal(bridge._waiters.has(waitingCall), true);
+    notifier.emit('live-call', { callId: waitingCall, state: 'ended' });
+    assert.equal(await waiting, null);
+    assert.ok(Date.now() - startedAt < 500, '挂断应立即唤醒长轮询');
+    assert.equal(bridge._waiters.has(waitingCall), false);
   } finally {
     ws.close();
     await new Promise((resolve) => server.close(resolve));

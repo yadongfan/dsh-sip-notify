@@ -759,3 +759,140 @@ test('owner task failure stores stage, message and execution context for the UI'
     await fixture.cleanup();
   }
 });
+
+test('ending an AI call aborts in-flight TTS and releases the run promptly', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-ai-hangup-tts-'));
+  const file = path.join(dir, 'sessions.json');
+  const dialog = new FakeDialog();
+  const notifier = new EventEmitter();
+  notifier.getLiveDialog = () => dialog;
+  notifier.getLiveCalls = () => (dialog.state === 'active'
+    ? [{ callId: 'call-end-tts', state: 'active', audioPayloadType: 0, ai: true }]
+    : []);
+  notifier.hangupLiveCall = async () => false;
+  notifier.setLiveTranscript = () => {};
+  notifier.setLiveBroadcastText = () => {};
+  let startedResolve;
+  const started = new Promise((resolve) => { startedResolve = resolve; });
+  let synthesizingAborted = false;
+  const tts = {
+    resolve: () => ({ provider: { info: { audio: { encoding: 'pcm-s16le', sampleRate: 8000 } } } }),
+    async *synthesize(_spec, signal) {
+      startedResolve();
+      await new Promise((resolve, reject) => {
+        if (signal.aborted) {
+          synthesizingAborted = true;
+          reject(new Error('aborted'));
+          return;
+        }
+        signal.addEventListener('abort', () => {
+          synthesizingAborted = true;
+          reject(new Error('aborted'));
+        }, { once: true });
+      });
+    },
+  };
+  const ctx = {
+    get(name) {
+      return name === 'textToSpeech' ? tts : undefined;
+    },
+  };
+  const cfg = config({ ttsTimeoutMs: 5000, aiOwnerPeers: '' });
+  const store = new AiSessionStore({ getConfig: () => cfg, file });
+  const reception = new AiReceptionService({ ctx, getConfig: () => cfg, notifier, store, log: () => {} });
+  try {
+    reception.startAiCall({
+      callId: 'call-end-tts',
+      call: { peer: '1001', peerAlias: '店长', answeredAt: new Date().toISOString() },
+    });
+    await started;
+    const run = reception._runs.get('call-end-tts');
+    assert.ok(run, 'the greeting synthesis should still be tracked');
+    dialog.state = 'ended';
+    notifier.emit('live-call', { callId: 'call-end-tts', state: 'ended', endedAt: new Date().toISOString() });
+    assert.equal(run.controller.signal.aborted, true, 'hangup must abort the run controller');
+    assert.equal(reception._runs.has('call-end-tts'), false, 'ended call must not remain in the run map');
+    const finalized = await waitFor(async () => {
+      await store.load();
+      const found = findCall(store.snapshot(), 'call-end-tts');
+      return Boolean(synthesizingAborted && found && found.call.status !== 'talking');
+    }, 1000);
+    assert.equal(finalized, true, 'in-flight synthesis and call finalization should stop without waiting for timeout');
+  } finally {
+    await reception.dispose();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('ending an owner call cancels the agent task and closes its session promptly', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-ai-hangup-owner-'));
+  const file = path.join(dir, 'sessions.json');
+  const dialog = new FakeDialog();
+  const notifier = new EventEmitter();
+  let followupResolve;
+  const followupStarted = new Promise((resolve) => { followupResolve = resolve; });
+  let settleIdle;
+  const idle = new Promise((resolve) => { settleIdle = resolve; });
+  let cancelCount = 0;
+  let disposeCount = 0;
+  const ctx = makeOwnerContext(async () => ({
+    agent: {
+      session: { seq: 0, readEvents: async () => [] },
+      followup() {
+        followupResolve();
+      },
+      whenIdle: () => idle,
+      cancel() {
+        cancelCount += 1;
+        settleIdle();
+      },
+    },
+    dispose: async () => {
+      disposeCount += 1;
+    },
+  }));
+  const paced = [];
+  notifier.getLiveDialog = () => dialog;
+  notifier.getLiveCalls = () => (dialog.state === 'active'
+    ? [{ callId: 'call-end-owner', state: 'active', audioPayloadType: 0, ai: true }]
+    : []);
+  notifier.hangupLiveCall = async () => false;
+  notifier.setLiveTranscript = () => {};
+  notifier.setLiveBroadcastText = () => {};
+  notifier.sendLiveAudioPaced = async (_callId, pcm) => {
+    paced.push(Buffer.from(pcm));
+    if (paced.length === 1) setTimeout(() => dialog.afterFirstSpeech(), 20);
+    return 1;
+  };
+  const cfg = config({
+    inboundGreeting: '您好，机主。',
+    aiOwnerPeers: '1001',
+    aiOwnerMaxTurns: 1,
+    aiOwnerMaxDurationMs: 30000,
+    listenTimeoutMs: 1000,
+    silenceTimeoutMs: 100,
+  });
+  const store = new AiSessionStore({ getConfig: () => cfg, file });
+  const reception = new AiReceptionService({ ctx, getConfig: () => cfg, notifier, store, log: () => {} });
+  try {
+    reception.startAiCall({
+      callId: 'call-end-owner',
+      call: { peer: '1001', peerAlias: '机主', answeredAt: new Date().toISOString() },
+    });
+    await followupStarted;
+    const run = reception._runs.get('call-end-owner');
+    assert.ok(run, 'the owner task should be tracked while the agent is running');
+    const pacedAtHangup = paced.length;
+    dialog.state = 'ended';
+    notifier.emit('live-call', { callId: 'call-end-owner', state: 'ended', endedAt: new Date().toISOString() });
+    assert.equal(run.controller.signal.aborted, true, 'hangup must abort the owner run');
+    assert.equal(reception._runs.has('call-end-owner'), false);
+    const stopped = await waitFor(() => cancelCount >= 1 && disposeCount >= 1, 1000);
+    assert.equal(stopped, true, 'agent.cancel and session dispose should both run after hangup');
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(paced.length, pacedAtHangup, 'no further TTS may start after the call ended');
+  } finally {
+    await reception.dispose();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
