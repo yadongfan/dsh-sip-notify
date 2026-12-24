@@ -27,7 +27,7 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
-    "test": "node test/notify.test.js && node test/dialogue.test.js && node test/plugin.test.js && node --no-warnings test/client.test.js",
+    "test": "node test/notify.test.js && node test/dialogue.test.js && node test/contact.test.js && node test/plugin.test.js && node test/ai-mode.test.js && node test/ai-reception.test.js && node --no-warnings test/client.test.js",
     "check": "node scripts/check-syntax.mjs"
   },
   "engines": {

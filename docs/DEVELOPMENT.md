@@ -12,7 +12,7 @@ npm test
 npm run check
 ```
 
-- `npm test` 依次运行 `test/notify.test.js`、`test/dialogue.test.js`、`test/plugin.test.js` 和 `test/client.test.js`。全部是离线测试，使用本地模拟 SIP 服务器与测试专用自签证书，不需要真实 SIP 账号。
+- `npm test` 依次运行 `test/notify.test.js`、`test/dialogue.test.js`、`test/plugin.test.js`、`test/ai-mode.test.js`、`test/ai-reception.test.js` 和 `test/client.test.js`。全部是离线测试，使用本地模拟 SIP 服务器与测试专用自签证书，不需要真实 SIP 账号。
 - `npm run check` 调用 `scripts/check-syntax.mjs`，递归找到仓库内所有 `.js` / `.mjs`（跳过 `.git`、`node_modules`、`secrets`、缓存目录和 `test/.tmp-*`），逐个运行 `node --check`。不依赖 shell 通配符，Windows / macOS / Linux 行为一致。
 - 如果 `G.722 16 kHz is negotiated ...` 显示为 skipped，说明当前机器没有带 G.722 编码器的 ffmpeg；这不算失败。
 
@@ -23,7 +23,9 @@ npm run check
 | `test/notify.test.js` | 音频重采样/抗混叠/响度/WAV、RTP 20 ms 绝对节拍、配置与密码校验、`Config` schema、volatile 配置重读、小米 MiMo TTS 配置校验/请求形状/WAV 解码/取消与错误路径、连接参数变化重建 SIP 栈、启动预热注册与退避清理、SIP 注册认证、注册过期补注册、旧栈迟到响应防护、续期退避与清理、服务器断流作废注册并立即重注册、403 重注册后仅重试一次（含二次失败继续报错）、注册流保活/非注册空闲回收、vendored TCP 断流上报、呼叫日志 JSONL 追加/路径切换/失败隔离/卸载清理/元数据脱敏、日志尾部读取与只读 HTTP 路由、直接 INVITE、无人接听取消、TLS + SRTP、Opus/G.722/PCMU 双向媒体、回复识别、同一通电话两轮对话、SNI 与 TLS 失败处理、入站 INVITE 振铃/接听（含启动后未外呼即可接听、Opus-only 与 PCMA+SDES-SRTP 协商）、未接通来电（拒接/超时/主叫取消）与未接通外呼（本地取消）的呼叫记录与 `missed-call` 事件、实时外呼 PCMU RTP、AI 外呼播报原文/转写日志、SIP MESSAGE 收发与中文编码 |
 | `test/dialogue.test.js` | 对话默认值/校验、选项归一化、模板变量与字数、LLM 分类解析与路由、两轮澄清、不明确/静音/ASR/模型失败、完成通知、长/英文确认问题与完成结果概述/翻译、审批原因概述与失败回退、审批电话结果映射、宽限期、取消与忙线桥接、裁决后撤回桌面待审批提示 |
 | `test/plugin.test.js` | 三个开关默认关闭、三个工具/三个技能/前置审批监听器注册、关闭时拒绝、关闭时委托、呼叫日志/状态/动作路由注册与真实注册快照字段、手机服务 403 重注册重试一次、运行期未接来电列表与 `ack-missed` 确认/去重 |
-| `test/client.test.js` | 客户端注册（含 `settings.section` 的 SIP 分区与 `sidebar.panellist.trailing` 角标；测试用严格上下文代理模拟 Cordis 的注入门禁，未 inject 直读 `configForms` 等服务会抛错）与双语词典、分类设置表单渲染（七个页签与字段归属，语音合成/识别各自独立成页且不混入通话页，含小米 TTS 引擎与按模型显隐的字段，设置表单根节点自身纵向滚动并保留滚动条）、只读/加载/不可用状态、保存全部字段、传输联动与校验、小米 API Key/音色设计必填校验、客户端/ Host 默认值一致、齿轮直接打开面板内设置视图并经共享 `configForms` 控制器保存/同步/返回、配置服务缺席时的插件页降级、原生设置分区的只读渲染、左侧入口、拨号盘、来电控制、面板 SIP 状态点、通话记录（含未接/拒接/取消/无人接听标签）与短信会话渲染、全局未接来电提示与确认、左侧入口红点在未接来电确认/短信会话查看后出现与消失、新短信全局通知与点击通知后经 `ctx.layout` 打开面板并选中会话（含面板未挂载/已挂载两条路径）、未读短信在联系人/标签/会话列表的角标与未读气泡样式、停留后自动标已读、已读存档跨刷新保持、短信输入框 Enter 发送/Shift+Enter 与输入法组合拦截 |
+| `test/contact.test.js` | `ContactStore` 字段/长度/号码校验、新增编辑删除与号码唯一性、磁盘重建与损坏/缺失文件回退，`mergeContacts` 保留配置别名并叠加联系人资料，`SipPhoneService` 的 `contact-save`/`contact-delete` 动作、快照合并、拨号按联系人号码解析、`aiAnswerScope: "contacts"` 认联系人档案、不写回 `recipients` |
+| `test/ai-mode.test.js` / `test/ai-reception.test.js` | AI 配置默认值与枚举/范围校验、接听范围（全部/联系人/白名单/机主）、振铃即触发 `incoming-call` 与立即 AI 接听、AI 模式即使开启延迟开关仍立即接听、状态快照在 AI 模式标记 `aiAutoAnswer`/`aiAutoAnswerDelayMs: 0`、实时通话模式开启延迟时标记等待秒数、实时通话延迟转 AI 的等待/手动接听取消/结束清理/切到 AI 模式立即接听/最新范围复核与超时上限、客户接待多轮概要与会话记忆隔离、客户记忆注入选择（AI 档案优先、手记新的优先、1200 字预算、最近 3 通概要）与快照里生效/超出预算口径、`parseOrganizedMemory` 校验非空/清理空白/≤800 字、AI 记忆整理预览不落盘/审批式应用/stale 签名拒绝/撤销与编辑后不可撤销/仅手记超 500 字拒绝、多轮助手历史按 DSH Message 契约携带 model 来源（严格模拟 `llm.stream()` 的 `message.source.replayState` 读取，回归助手消息缺 `source` 导致模型回复失败） |
+| `test/client.test.js` | 客户端注册（含 `settings.section` 的 SIP 分区与 `sidebar.panellist.trailing` 角标；测试用严格上下文代理模拟 Cordis 的注入门禁，未 inject 直读 `configForms` 等服务会抛错）与双语词典、分类设置表单渲染（七个页签与字段归属，语音合成/识别各自独立成页且不混入通话页，含小米 TTS 引擎与按模型显隐的字段，设置表单根节点自身纵向滚动并保留滚动条）、只读/加载/不可用状态、保存全部字段、传输联动与校验、小米 API Key/音色设计必填校验、客户端/ Host 默认值一致、齿轮直接打开面板内设置视图并经共享 `configForms` 控制器保存/同步/返回、配置服务缺席时的插件页降级、原生设置分区的只读渲染、左侧入口（图标与标题后的弱化模式状态随实时通话/AI 模式切换、模式状态与红点叠加；展开态带 `sip-sidebar-badge-wide` 并由 `data-slot` 样式收回标题后、去掉底色药丸，收起态不带该标记）、拨号盘（分段按钮切换后选中态与提示更新，且不重复显示当前模式药丸）、联系人页（表单新增/编辑/删除经 Host 动作提交，合并联系人快捷项/通话记录/短信会话/AI 会话/全局来电弹窗展示客户姓名与公司）、AI 自动接听提示（AI 模式立即接听时全局层/主面板不弹手动接听与“AI 接听”按钮，仅显示自动接听状态与“来电已由 AI 接听”通知；实时通话模式的延迟等待保留接听/AI 接听/拒接并显示等待秒数）、AI 会话页（左右两栏各自滚动、超长概要与对话记录完整渲染并展开自滚、默认选中最近会话、切换会话重置详情滚动；客户记忆收进详情头部入口打开的独立弹窗，覆盖容量卡统计与进度条、AI 整理预览/编辑/应用、AI 档案标签与压缩元信息、撤销整理、超预算新增自动整理与取消预览、生效/超出预算标记、手记新增/编辑/删除二次确认与默认选中会话的 threadKey）、来电控制、面板状态药丸（模式与连接状态合一、颜色随状态切换）、通话记录（含未接/拒接/取消/无人接听标签）与短信会话渲染、全局未接来电提示与确认、左侧入口红点在未接来电确认/短信会话查看后出现与消失、新短信全局通知与点击通知后经 `ctx.layout` 打开面板并选中会话（含面板未挂载/已挂载两条路径）、未读短信在联系人/标签/会话列表的角标与未读气泡样式、停留后自动标已读、已读存档跨刷新保持、短信输入框 Enter 发送/Shift+Enter 与输入法组合拦截 |
 | `test/mock-sip-server.js` | 测试用 SIP 服务（非测试文件），独立实现 Digest、SRTP 与 MESSAGE 对端校验，支持注入回复音频 |
 
 测试会启动本地端口并使用随机化的 SIP/RTP 端口。若并行运行多个测试进程，可能发生端口冲突，建议串行执行 `npm test`。测试临时目录固定为 `test/.tmp-*` 并已被 `.gitignore` 排除。
@@ -36,7 +38,7 @@ npm run check
 - 自身代码使用 2 空格缩进、单引号、分号、尾随逗号；`vendor/` 沿用上游风格。源文件统一 LF 换行（见 `.gitattributes` / `.editorconfig`）。
 - `lib/` 按职责分层：`lib/dialogue/` 不处理 SIP，`lib/sip/` 不处理选项/模型，`lib/media/` 不接触 DSH 服务，`lib/tools/` 只做工具层校验和结果渲染；新增功能优先放在已有分层中，不要把业务逻辑堆回 `index.js`。
 - `client.js` 必须保持单文件 UMD 工厂：DSH 通过 `window.__ModuleLoader__.load()` 加载它，不能拆成浏览器端 ESM 依赖。
-- 运行时不要读写仓库内文件；只有 `passwordFile`、`tlsCaFile`、`tlsCertFile`、`tlsKeyFile`、`xiaomiTtsVoiceSampleFile` 按用户配置的绝对路径读取；呼叫日志默认开启，只向默认路径（`$DSH_HOME/logs/sip-notify-calls.jsonl`）或用户配置的 `callLogFile` 绝对路径追加呼叫元数据、短信记录（含正文）与 AI 通话的播报原文/转写；普通通知、确认与审批电话不记录口播正文或转写。`callLogEnabled: false` 时完全不写；不记录原始音频、密码或完整号码。
+- 运行时不要读写仓库内文件；只有 `passwordFile`、`tlsCaFile`、`tlsCertFile`、`tlsKeyFile`、`xiaomiTtsVoiceSampleFile` 按用户配置的绝对路径读取；呼叫日志默认开启，只向默认路径（`$DSH_HOME/logs/sip-notify-calls.jsonl`）或用户配置的 `callLogFile` 绝对路径追加呼叫元数据、短信记录（含正文）与 AI 通话的播报原文/转写；普通通知、确认与审批电话不记录口播正文或转写。`callLogEnabled: false` 时完全不写；不记录原始音频、密码或完整号码。联系人档案是单独的用户维护数据，只写默认路径 `$DSH_HOME/logs/sip-notify-contacts.json`，保存号码、姓名、公司/单位与备注，不受 `callLogEnabled` 控制，也不改变配置中的通知对象白名单。
 - 所有外部输入（模型参数、配置、SIP 对端数据、语音转写、LLM 输出）都要在边界处做形状/范围校验；新增错误路径时确保不放行、不遗留忙标志、不泄漏资源。
 
 ## 修改配置项
@@ -79,6 +81,13 @@ npm run check
 - 挂断：出站最多两次直连 BYE；入站直连超时（≤1200 ms）后临时把目标/路由改为配置的 SIP 服务器重发一次（≤1500 ms），结束后恢复路由字段；最终结果写入 `_lastByeResult`，由 `_recordCall()` 记入 `byeStatus`/`byeVia`/`byeError`/`byeTarget`/`byeRouteCount`，超时仍须本地清理并释放 `_busy`。
 - 实时通话在 `_finishLiveCall()` 无论是否接通都记一条日志（`declined`/`missed`/`cancelled`/`no-answer`/`failed` 或 `completed`）；只有 `missed` 发 `missed-call` 事件，`SipPhoneService` 在内存保存最近 50 条供 `missed` 状态与 `ack-missed` 使用，不依赖日志开关、不跨重启恢复。
 - 呼叫/短信日志内容边界：短信正文、AI 通话 `broadcastText`/`transcript` 与实时通话挂断诊断可写入；普通通知、确认与审批电话不写入口播正文或转写，任何模式都不记录原始音频、密码、完整号码或 SIP 认证头。写入失败只记诊断日志，不得改变呼叫结果。
+
+## 修改联系人模块
+
+- 存储与校验在 `lib/phone/contact-store.js`：字段限额、SIP 用户字符、号码唯一性、最多 5000 条；写盘用临时文件原子替换，失败要回滚内存；`callLogEnabled` 不影响联系人存储，联系人也不写入日志或模型工具的收件人白名单。
+- `SipPhoneService` 每次 `state()` 用 `mergeContacts()` 把配置 `recipients` 与存档按号码合并（配置别名优先保留，自定义姓名/公司/备注/标签叠加到同一项）；`contact-save`/`contact-delete` 经 `/action` 进入。联系人号码只能用于面板拨号、短信与 AI 接听范围（`aiAnswerScope: "contacts"` 同时匹配配置对象、白名单与联系人），不能放开 `sip_notify` 等工具的别名校验。
+- 客户端统一用 `contactSummary()` / `contactPrimary()` 从快照联系人解析展示名与元信息；号码出现的任何位置（拨号快捷项、通话记录、短信会话与气泡、AI 会话与详情、来电/活跃通话条、全局弹窗与未接提示）都应带入姓名/公司，不要直接回退成裸号码。新增联系人动作要同步 `client.js` 的 `ContactManager` 与中英词典。
+- `AiReceptionService` 通过 `contactFor` 回调读取合并联系人，仅将姓名/公司复制进客户资料和提示词，不注入备注或号码；新增联系人字段时检查 `test/contact.test.js` 与 `test/ai-reception.test.js`。
 
 ## 维护 `vendor/vexyl-sip`
 

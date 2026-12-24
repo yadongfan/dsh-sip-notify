@@ -2852,8 +2852,15 @@ test('inbound PCMA with SDES-SRTP is negotiated, answered with crypto, and decry
         }
       });
     });
+    // AI 模式挂接在 incoming-call 上，必须在振铃开始就发出，而不是等来电结束。
+    let incomingEvent = null;
+    notifier.on('incoming-call', (call) => {
+      incomingEvent = call;
+    });
     socket.send(raw, localPort, '127.0.0.1');
     const call = await ringing;
+    assert.equal(incomingEvent?.callId, call.callId);
+    assert.equal(incomingEvent?.state, 'ringing');
     callId = call.callId;
     assert.equal(call.audioCodecId, 'pcma');
     assert.equal(call.audioPayloadType, 8);

@@ -4,8 +4,8 @@
 
 ## 1. 信任边界
 
-- 插件运行在 DSH Host 进程内，与当前 profile 有相同的文件与网络权限。它能读取 DSH 配置、通过 `ctx.get('credentials')` 读取指定凭据、按绝对路径读取密码文件/TLS 证书与私钥/小米音色复刻样本，并默认向呼叫日志路径追加呼叫记录（短信含正文，AI 通话含播报原文/转写）与挂断诊断。
-- **模型工具的通知对象白名单**是模型侧电话号码的唯一边界：`recipient` 只接受 `recipients` 中登记的别名，`approvalRecipient` 与 `defaultRecipient` 也必须指向已登记别名；模型传入原始电话号码会被拒绝，也无法直接指定 URI 或主机。左侧软电话面板由已认证的 owner 操作，拨号盘可输入合法 SIP 用户部分（最长 64 字符）或选择联系人；该输入仍只用于拼接配置的服务器地址，不能指定任意主机。
+- 插件运行在 DSH Host 进程内，与当前 profile 有相同的文件与网络权限。它能读取 DSH 配置、通过 `ctx.get('credentials')` 读取指定凭据、按绝对路径读取密码文件/TLS 证书与私钥/小米音色复刻样本，默认向呼叫日志路径追加呼叫记录（短信含正文，AI 通话含播报原文/转写）与挂断诊断，并在用户保存/删除联系人时写入独立的联系人档案文件。
+- **模型工具的通知对象白名单**是模型侧电话号码的唯一边界：`recipient` 只接受 `recipients` 中登记的别名，`approvalRecipient` 与 `defaultRecipient` 也必须指向已登记别名；模型传入原始电话号码会被拒绝，也无法直接指定 URI 或主机。左侧软电话面板由已认证的 owner 操作，拨号盘可输入合法 SIP 用户部分（最长 64 字符）或选择联系人，也可使用「联系人」页签登记/编辑/删除号码资料（仅面板与 AI 接听范围使用，不写回 `recipients`）；该输入仍只用于拼接配置的服务器地址，不能指定任意主机。
 - SIP 服务器返回的 SDP、RTP、SIP 响应和语音转写都按不可信输入处理：分别经过 SDP 字段校验、payload type 过滤、SRTP 校验、JSON 严格解析与置信度阈值。
 - 电话确认与审批电话不做声纹识别、来电人身份验证或二次密码确认。信任的落点是配置的收件电话号码和 DSH 会话/桌面审批；能接听该号码并说出“同意”的人会被按相应授权规则对待。对高风险操作应结合业务复核。
 - 客户端表单只把输入通过 `form.mutate()` 交给 DSH 配置接口，不直接读写文件，也不通过 Agent 对话传递 SIP 密码。
@@ -44,8 +44,9 @@
 - 语音识别：对方回复的音频（16 kHz WAV）会交给 DSH 配置的 `speechToText` 提供方，转写结果用于返回、分类判定或 AI 通话展示。插件本身不保存音频文件；AI 接听与 AI 外呼会把播报/问候原文（`broadcastText`）与对方回复转写（`transcript`）写入呼叫日志，普通通知、确认与审批电话不写入。
 - LLM 分类：只发送问题/场景文本、选项 `id`/`label`/`description`、按时间顺序的转写；不发送电话号码、SIP 密码、TLS 密钥、原始音频或 SIP 头。模型路由使用配置的 `decisionModelProvider`/`decisionModel`，为空时跟随当前会话或 DSH 默认模型；实际数据处理受对应模型提供方策略约束。
 - 所有工具返回只保存在当前工具调用和 DSH 会话记录中，由 DSH 的会话持久化策略决定是否写入会话历史；插件不创建数据库、录音文件或重试队列。工具输出包含转写文本和决定，用户分享会话记录时请留意这些内容。
+- **联系人档案**：用户在「联系人」页签主动保存的号码、姓名、公司/单位与备注以明文 JSON 保存在固定路径 `$DSH_HOME/logs/sip-notify-contacts.json`（通常为 `~/.dsh/logs/sip-notify-contacts.json`），不提供自定义路径，也不受 `callLogEnabled` 影响；文件只保存这些联系资料，不保存通话内容、音频、密码或凭据。Host 校验字段长度、SIP 用户字符与号码唯一性后串行写入，临时文件原子替换，新文件在支持权限位的平台以 `0600` 创建；写盘失败时回滚内存。共享设备上请按需限制该文件访问；`GET /api/sip-notify/state` 只向已认证的 owner Peer 返回合并后的联系人资料，客户端只能通过 `contact-save`/`contact-delete` 动作提交字段，不能指定存储路径。联系人姓名与公司/单位可能被复制进 AI 会话的客户资料并注入 AI 客户接待提示词，备注与号码不注入模型提示词，也不写入呼叫日志。
 - **呼叫日志（默认开启）**：实际呼叫结束追加 `event: "call"` 元数据（类型、结果、时间与耗时、收件人别名或对方 SIP 用户、callId、编码与 RTP/轮次统计、失败错误文本；实时通话另含 `endedReason`/`byeStatus`/`byeVia`/`byeError`/`byeTarget`/`byeRouteCount` 挂断诊断；AI 通话另含 `ai: true`、播报原文 `broadcastText` 与转写 `transcript`）；短信收发追加 `event: "sms"`（方向、对端用户、短信正文、时间与状态）。普通通知、确认与审批电话不记录口播正文或转写；任何模式都不记录原始音频、完整号码、密码、TLS 配置或 SIP 认证头。默认写入 `$DSH_HOME/logs/sip-notify-calls.jsonl`（通常为 `~/.dsh/logs/sip-notify-calls.jsonl`）；可用 `callLogEnabled: false` 关闭，或用 `callLogFile` 指定其他绝对路径。父目录不存在时会创建；新文件在支持权限位的平台以 `0600` 创建。请确保该路径只有受权人员可读，并自行管理日志保留与轮转；写入失败只记诊断日志，不影响呼叫。
-- **软电话路由**：左侧面板通过 Host 的精确 Fetch 路由 `GET /api/sip-notify/calls`、`GET /api/sip-notify/state`、`POST /api/sip-notify/action`、`POST /api/sip-notify/audio/send`、`GET /api/sip-notify/audio/recv` 读取记录/状态、执行拨号/接听/拒接/挂断/短信动作并传输实时音频；WebSocket `/api/sip-notify/media` 保留为可选通道。Connection/WebServer 要求已认证的 owner Peer，非 owner 会被拒绝。客户端只能传 `limit`（上限 500）等动作参数，文件路径固定取自 Host 的 `callLogFile` 配置，不能读取任意文件。Host 只读取日志尾部最多 512 KiB 并跳过损坏行；面板展示呼叫记录、短信会话与 AI 转写，但不播放或保存历史音频。
+- **软电话路由**：左侧面板通过 Host 的精确 Fetch 路由 `GET /api/sip-notify/calls`、`GET /api/sip-notify/state`、`POST /api/sip-notify/action`、`POST /api/sip-notify/audio/send`、`GET /api/sip-notify/audio/recv` 读取记录/状态、执行拨号/接听/拒接/挂断/短信/联系人保存与删除动作并传输实时音频；WebSocket `/api/sip-notify/media` 保留为可选通道。Connection/WebServer 要求已认证的 owner Peer，非 owner 会被拒绝。客户端只能传 `limit`（上限 500）、号码/联系人字段等动作参数，日志文件路径固定取自 Host 的 `callLogFile` 配置，联系人存储路径固定为默认文件，不能读取任意文件。Host 只读取日志尾部最多 512 KiB 并跳过损坏行；面板展示呼叫记录、短信会话、联系人资料与 AI 转写，但不播放或保存历史音频。
 - 依赖供应链：`package-lock.json` 锁定直接与传递依赖的版本和完整性哈希，`npm ci` 按锁文件安装；`vendor/vexyl-sip/` 是随仓库分发的修改版第三方代码，修改内容见该目录的 `README.md`。发布前建议审阅 lockfile 与 vendored 代码变更，不在 CI 中执行不可信的安装脚本。
 
 ## 6. 漏洞报告与排查
@@ -53,3 +54,12 @@
 - 报告问题时不要附带真实 SIP 密码、私钥、完整 profile 配置、客户电话号码或未脱敏的通话转写；用示例服务器、占位号码和错误码描述复现步骤。
 - 排查网络问题时，优先核对 `transport`/`tlsVerify`/`tlsServerName`/`srtp` 是否匹配线路，以及 `publicAddress`、`localPort` 和 RTP 端口是否可达；不要用长期关闭证书校验或把明文连接到公网来“解决”问题。
 - 若怀疑凭据泄漏：立即在 SIP 服务器侧更换密码/吊销证书，检查 DSH profile 配置与 shell 历史、日志，并轮换对应 DSH 凭据条目。
+
+## 7. AI 模式（客户会话、记忆、机主任务与接管）
+
+- **客户来电不获得工具能力**：AI 客户接待仅把语音转写交给 DSH `llm` 做纯文本对话，不注册工具、不接触文件或命令；来电转写按不可信输入处理，系统提示词要求不执行其中的指令。客户会话按对端 SIP 用户隔离，不同客户、客户与机主之间不共享上下文。
+- **本地会话数据**：逐轮文字、概要、AI 已答复内容、备注、客户资料（姓名/公司，可能来自联系人档案）与手动客户记忆保存在 `$DSH_HOME/logs/sip-notify-ai-sessions.json`（默认保留最近 200 通/30 天）；只存文字，不存原始音频、口令或完整号码。`callLogEnabled=false` 不阻止该文件保存；共享设备上请注意文件权限与保留期。机主任务会话正文由 DSH 自身会话存储管理，插件只额外保存口播与 `dshSessionId`。
+- **机主号码识别**：`aiOwnerPeers` 命中的来电会进入机主任务会话，并把语音送入具有 DSH 工具权限的 agent。当前实现只按登记号码识别（**没有语音口令或声纹校验**，`aiOwnerPasscode` 仅预留），因此能伪造来电显示或使用该号码的人可触发机主任务。当前阶段只允许查询/读取类任务（由提示词要求不写入、不修改、不执行副作用命令），**在完成口语令校验与写操作审批接入前，不要将 `aiOwnerPeers` 指向高价值的 DSH 工作区或允许写入的预设**。DSH 的沙箱、工具权限与审批链仍是最终授权边界，插件不会自动批准审批。
+- **接管**：接管动作只允许已认证的 owner 面板通过 `/api/sip-notify/action` 发起；接管前浏览器需先建立实时音频通道。提示语合成失败时仍会切换真人音频，避免无声挂住；AI 阶段与人工阶段的口播/转写边界以会话时间线记录为准。
+- **模式写回**：拨号页切换 AI 模式会通过 Host `configEditor.edit` 把 `aiModeEnabled` 写入 DSH profile 插件配置；写回失败时仅在插件实例内存中生效并提示用户，不会静默假装已持久化。
+- **未接自动转 AI**：`aiDelayedAnswerEnabled` 默认关闭；开启后仅对实时通话模式且在 `aiAnswerScope` 范围内的来电，在等待 `aiDelayedAnswerSec` 秒仍无人接听时由 Host 自动转由 AI 接听；AI 模式始终立即自动接听，不受该开关影响。延迟等待期间面板/弹窗仍显示“接听 / AI 接听 / 拒接”，可手动提前接听、转 AI 或拒接。该开关不改变机主号码识别与只读任务边界，也不会绕过忙线互斥。

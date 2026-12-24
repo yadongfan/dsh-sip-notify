@@ -16,6 +16,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import TestRenderer from 'react-test-renderer';
 
 import { DIALOGUE_DEFAULTS } from '../lib/dialogue/templates.js';
+import { DEFAULT_AI_RECEPTION_PROMPT } from '../lib/ai/defaults.js';
 import {
   XIAOMI_TTS_MODELS,
   XIAOMI_TTS_VOICES,
@@ -185,6 +186,8 @@ function sampleValue(overrides = {}) {
     approvalPhoneDelayMs: 12000,
     approvalRecipient: '值班',
     approvalPromptTemplate: '有一项操作需要您确认：{{reason}}。同意请说同意，不同意请说不同意。',
+    aiDelayedAnswerEnabled: true,
+    aiDelayedAnswerSec: 20,
     ...overrides,
   };
 }
@@ -259,7 +262,7 @@ test('client plugin registers the row configuration slot and bilingual dictionar
   assert.equal(sidebar.options.order, 20);
   assert.equal(sidebar.options.locale, 'sipNotifyConfig');
   assert.equal(sidebar.options.label(), 'panel');
-  // 同一 id 的 trailing 角标在展开态排在行尾、收起态叠在图标右上角。
+  // 同一 id 的 trailing 角标在展开态紧跟标题文字、收起态叠在图标右上角。
   const badge = registered.find((entry) => entry.slot === 'sidebar.panellist.trailing');
   assert.equal(badge.options.name, 'sidebar.panellist.trailing');
   assert.equal(badge.options.id, 'sip-notify');
@@ -358,6 +361,9 @@ test('configuration page renders seven tabs with independent speech, call and ad
   assert.match(calls, /SIP 来电/);
   assert.match(calls, /id="sip-notify-inboundEnabled"/);
   assert.match(calls, /id="sip-notify-inboundGreeting"/);
+  assert.match(calls, /id="sip-notify-aiDelayedAnswerEnabled"/);
+  assert.match(calls, /id="sip-notify-aiDelayedAnswerSec"/);
+  assert.match(calls, /未接自动转 AI 接听/);
   assert.match(calls, /id="sip-notify-smsEnabled"/);
   assert.match(calls, /id="sip-notify-smsMaxChars"/);
   assert.match(calls, /id="sip-notify-smsTimeoutMs"/);
@@ -587,6 +593,15 @@ test('client fallback defaults stay in sync with the Host dialogue defaults', ()
   }
 });
 
+// AI 助理设定的默认文案在 Host 与客户端各存一份：用缺省快照强制走客户端回退，
+// 再比对渲染出的文本域内容与 Host 默认值，防止只改一端导致设置页显示旧文案。
+test('client fallback AI reception prompt stays in sync with the Host default', () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const html = renderConfigHtml(registered[0].component, t, sampleValue({ aiReceptionPrompt: undefined }), { initialTab: 'dialogue', revision: 2 });
+  assert.ok(html.includes(`>${DEFAULT_AI_RECEPTION_PROMPT}</textarea>`));
+});
+
 // 覆盖传输方式条件渲染与英文界面：UDP 快照下不应出现仅 TLS 使用的字段，
 // 英文词典应输出对应分区与保存按钮；summary 视图返回英文简介。
 test('configuration page hides TLS-only fields for UDP and renders an English summary', () => {
@@ -740,6 +755,8 @@ test('saving the visual form submits the SIP, password, TLS/SRTP and recipient f
   assert.equal(byPath.get('shortSpeechMaxChars'), 100);
   assert.equal(byPath.get('approvalPhoneDelayMs'), 12000);
   assert.equal(byPath.get('approvalRecipient'), '值班');
+  assert.equal(byPath.get('aiDelayedAnswerEnabled'), true);
+  assert.equal(byPath.get('aiDelayedAnswerSec'), 20);
   assert.equal(byPath.get('decisionPromptTemplate'), '{{question}} 请回答：{{options}}。');
   // mutate 返回 true 后应显示成功提示，让用户知道保存已被接受。
   const status = renderer.root.findAllByType('p').find((node) => node.children.includes('已保存。'));
@@ -987,8 +1004,401 @@ test('the sidebar panel renders the dial pad and call records from the Host stat
   }
 });
 
-// 面板状态点必须反映真实 SIP 注册快照：栈已启动但尚未注册时显示“注册中”，
-// 只有注册有效（或无需注册且栈已启动）时才显示“就绪”，栈未启动显示“未连接”。
+// 联系人模块：表单通过 Host 动作保存/编辑/删除，状态轮询后同步列表与错误提示。
+test('the contact manager creates, edits, and deletes contacts through Host actions', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  let state = {
+    ok: true,
+    live: [],
+    incoming: [],
+    contacts: [{
+      id: '',
+      alias: '店长',
+      number: '1001',
+      name: '店长',
+      organization: '',
+      note: '',
+      source: 'recipient',
+    }],
+    messages: [],
+    calls: [],
+    missed: [],
+    features: { inbound: true, sms: true },
+  };
+  const actions = [];
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).includes('/api/sip-notify/action')) {
+      const body = JSON.parse(init.body);
+      actions.push(body);
+      if (body.action === 'contact-save') {
+        const input = body.contact;
+        const existing = state.contacts.find((item) => (
+          (input.id && item.id === input.id) || (!input.id && item.number === input.number)
+        )) || null;
+        const record = {
+          id: input.id || existing?.id || `c-${input.number}`,
+          alias: existing?.alias || '',
+          number: input.number,
+          name: input.name,
+          organization: input.organization || '',
+          note: input.note || '',
+          source: existing?.alias ? 'both' : 'book',
+        };
+        state = {
+          ...state,
+          contacts: existing
+            ? state.contacts.map((item) => (item === existing ? record : item))
+            : [...state.contacts, record],
+        };
+        return Response.json({ ok: true, contact: record });
+      }
+      if (body.action === 'contact-delete') {
+        state = { ...state, contacts: state.contacts.filter((item) => item.id !== body.id) };
+        return Response.json({ ok: true });
+      }
+      return Response.json({ ok: true });
+    }
+    return Response.json(state);
+  };
+  const fullText = (node) => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (!node || !Array.isArray(node.children)) return '';
+    return node.children.map(fullText).join(' ');
+  };
+  let renderer;
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const contactsTab = renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-tab')
+      && node.children.join('') === '联系人'
+    ));
+    assert.ok(contactsTab);
+    await TestRenderer.act(async () => {
+      contactsTab.props.onClick();
+    });
+    assert.ok(renderer.root.findAllByType('h4').some((node) => node.children.join('') === '新增联系人'));
+
+    const inputByPlaceholder = (placeholder) => renderer.root.findAllByType('input')
+      .find((node) => node.props.placeholder === placeholder);
+    const noteInput = () => renderer.root.findByType('textarea');
+    await TestRenderer.act(async () => {
+      inputByPlaceholder('输入 SIP 号码或分机号').props.onChange({ target: { value: '2002' } });
+      inputByPlaceholder('例如：王经理').props.onChange({ target: { value: '李工' } });
+      inputByPlaceholder('例如：星河科技').props.onChange({ target: { value: '研发部' } });
+      noteInput().props.onChange({ target: { value: '负责售后' } });
+    });
+    const saveButton = () => buttonByText(renderer.root, '保存联系人');
+    await TestRenderer.act(async () => {
+      saveButton().props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(actions[0].action, 'contact-save');
+    assert.deepEqual(actions[0].contact, {
+      number: '2002',
+      name: '李工',
+      organization: '研发部',
+      note: '负责售后',
+    });
+    const cards = () => renderer.root.findAllByType('article')
+      .filter((node) => String(node.props.className || '').includes('sip-phone-contact-card'));
+    const liCard = () => cards().find((node) => fullText(node).includes('李工'));
+    assert.ok(liCard());
+    assert.match(fullText(liCard()), /研发部/);
+    assert.match(fullText(liCard()), /2002/);
+    assert.match(fullText(liCard()), /负责售后/);
+
+    const editButton = liCard().findAllByType('button').find((node) => fullText(node) === '编辑');
+    await TestRenderer.act(async () => {
+      editButton.props.onClick();
+    });
+    assert.ok(renderer.root.findAllByType('h4').some((node) => node.children.join('') === '编辑联系人'));
+    await TestRenderer.act(async () => {
+      inputByPlaceholder('例如：王经理').props.onChange({ target: { value: '李工改' } });
+      inputByPlaceholder('例如：星河科技').props.onChange({ target: { value: '运营部' } });
+    });
+    await TestRenderer.act(async () => {
+      saveButton().props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(actions[1].contact.id, 'c-2002');
+    assert.equal(actions[1].contact.name, '李工改');
+    assert.equal(actions[1].contact.organization, '运营部');
+    const updatedCard = cards().find((node) => fullText(node).includes('李工改'));
+    assert.ok(updatedCard);
+    assert.match(fullText(updatedCard), /运营部/);
+
+    const deleteButton = updatedCard.findAllByType('button').find((node) => fullText(node) === '删除');
+    await TestRenderer.act(async () => {
+      deleteButton.props.onClick();
+    });
+    const confirmButton = buttonByText(renderer.root, '确认删除该联系人？');
+    assert.ok(confirmButton);
+    await TestRenderer.act(async () => {
+      confirmButton.props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(actions[2].action, 'contact-delete');
+    assert.equal(actions[2].id, 'c-2002');
+    assert.equal(renderer.root.findAllByType('article')
+      .some((node) => fullText(node).includes('李工改')), false);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
+    if (originalFetch === undefined) delete globalThis.fetch;
+    else globalThis.fetch = originalFetch;
+  }
+});
+
+// 所有展示号码的位置都带上客户姓名/公司：拨号快捷联系人、通话记录、短信会话与 AI 会话。
+test('contact profiles appear next to phone numbers across dial, history, SMS, and AI chats', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  const contacts = [
+    {
+      id: 'c-1001',
+      alias: '店长',
+      number: '1001',
+      name: '王强',
+      organization: '星河科技',
+      note: '老客户',
+      source: 'both',
+    },
+    {
+      id: 'c-2002',
+      alias: '',
+      number: '2002',
+      name: '李工',
+      organization: '研发部',
+      note: '',
+      source: 'book',
+    },
+  ];
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  globalThis.fetch = async () => Response.json({
+    ok: true,
+    live: [],
+    incoming: [],
+    contacts,
+    messages: [
+      { id: 'm1', direction: 'in', peer: '1001', text: '明天几点开会？', timestamp: '2026-12-23T00:00:00.000Z' },
+    ],
+    calls: [
+      {
+        kind: 'dial',
+        outcome: 'completed',
+        ok: true,
+        recipient: '店长',
+        durationMs: 1200,
+        endedAt: '2026-12-23T00:00:01.000Z',
+      },
+      {
+        kind: 'inbound',
+        outcome: 'missed',
+        ok: false,
+        recipient: '2002',
+        durationMs: 0,
+        endedAt: '2026-12-23T00:01:00.000Z',
+      },
+    ],
+    missed: [],
+    aiThreads: [{
+      key: '1001',
+      displayName: '店长',
+      kind: 'customer',
+      unread: false,
+      lastCallAt: '2026-12-23T00:02:00.000Z',
+      profile: { name: '', organization: '' },
+      calls: [{
+        id: 'ai-1',
+        peer: '1001',
+        startedAt: '2026-12-23T00:02:00.000Z',
+        status: 'done',
+        unread: false,
+        turns: [],
+        summary: { request: '咨询订单' },
+      }],
+    }],
+    features: { inbound: true, sms: true },
+  });
+  const fullText = (node) => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (!node || !Array.isArray(node.children)) return '';
+    return node.children.map(fullText).join(' ');
+  };
+  const clickTab = async (label) => {
+    const tab = renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-tab')
+      && node.children.join('') === label
+    ));
+    assert.ok(tab, `missing tab ${label}`);
+    await TestRenderer.act(async () => {
+      tab.props.onClick();
+    });
+  };
+  let renderer;
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const chips = () => renderer.root.findAllByType('button')
+      .filter((node) => String(node.props.className || '').includes('sip-phone-chip'));
+    assert.ok(chips().some((node) => {
+      const text = fullText(node);
+      return text.includes('王强') && text.includes('星河科技') && text.includes('1001');
+    }));
+    assert.ok(chips().some((node) => {
+      const text = fullText(node);
+      return text.includes('李工') && text.includes('研发部') && text.includes('2002');
+    }));
+
+    await clickTab('通话记录');
+    const callRows = renderer.root.findAllByType('article')
+      .filter((node) => String(node.props.className || '').includes('sip-phone-call-row'));
+    assert.equal(callRows.length, 2);
+    assert.ok(callRows.some((node) => {
+      const text = fullText(node);
+      return text.includes('王强') && text.includes('星河科技') && text.includes('店长') && text.includes('1001');
+    }));
+    assert.ok(callRows.some((node) => {
+      const text = fullText(node);
+      return text.includes('李工') && text.includes('研发部') && text.includes('2002');
+    }));
+
+    await clickTab('短信');
+    const threads = renderer.root.findAllByType('button')
+      .filter((node) => String(node.props.className || '').includes('sip-phone-thread'));
+    assert.ok(threads.some((node) => fullText(node).includes('王强')));
+    const conversation = renderer.root.findAllByType('section')
+      .find((node) => String(node.props.className || '').includes('sip-phone-conversation'));
+    assert.ok(conversation);
+    assert.match(fullText(conversation), /王强/);
+    assert.match(fullText(conversation), /星河科技/);
+    assert.match(fullText(conversation), /1001/);
+
+    await clickTab('AI 会话');
+    const aiThreads = renderer.root.findAllByType('button')
+      .filter((node) => String(node.props.className || '').includes('sip-phone-thread'));
+    assert.ok(aiThreads.some((node) => fullText(node).includes('王强')));
+    const detail = renderer.root.findAllByType('section')
+      .find((node) => String(node.props.className || '').includes('sip-phone-ai-detail'));
+    assert.ok(detail);
+    assert.match(fullText(detail), /王强/);
+    assert.match(fullText(detail), /星河科技/);
+    assert.match(fullText(detail), /1001/);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
+    if (originalFetch === undefined) delete globalThis.fetch;
+    else globalThis.fetch = originalFetch;
+  }
+});
+
+// 全局来电弹窗也使用同一份联系人资料，号码旁带出姓名与公司。
+test('the global incoming call overlay includes the customer contact profile', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const overlay = registered.find((entry) => entry.slot === 'shell.overlay');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  globalThis.fetch = async () => Response.json({
+    ok: true,
+    live: [{
+      callId: 'in-1',
+      direction: 'inbound',
+      state: 'ringing',
+      peer: '1001',
+      peerAlias: '店长',
+    }],
+    incoming: [{
+      callId: 'in-1',
+      direction: 'inbound',
+      state: 'ringing',
+      peer: '1001',
+      peerAlias: '店长',
+    }],
+    contacts: [{
+      id: 'c-1001',
+      alias: '店长',
+      number: '1001',
+      name: '王强',
+      organization: '星河科技',
+      note: '老客户',
+      source: 'both',
+    }],
+    messages: [],
+    calls: [],
+    missed: [],
+    features: { inbound: true, sms: true },
+  });
+  const fullText = (node) => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (!node || !Array.isArray(node.children)) return '';
+    return node.children.map(fullText).join(' ');
+  };
+  let renderer;
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(overlay.component, {
+        t,
+        openSmsThread: () => {},
+      }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const heading = renderer.root.findAllByType('h2')
+      .find((node) => String(node.props.className || '').includes('sip-global-caller'));
+    assert.ok(heading);
+    assert.equal(fullText(heading).trim(), '王强');
+    const sub = renderer.root.findAllByType('p')
+      .find((node) => String(node.props.className || '').includes('sip-global-sub'));
+    assert.ok(sub);
+    assert.match(fullText(sub), /星河科技/);
+    assert.match(fullText(sub), /店长/);
+    assert.match(fullText(sub), /1001/);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
+    if (originalFetch === undefined) delete globalThis.fetch;
+    else globalThis.fetch = originalFetch;
+  }
+});
+
+// 面板状态药丸必须反映真实 SIP 注册快照：栈已启动但尚未注册时显示“注册中”，
+// 只有注册有效（或无需注册且栈已启动）时才显示“就绪”，栈未启动显示“未连接”；
+// 模式与连接状态合并为一枚药丸（模式在前、状态在后），颜色随状态切换。
 test('the sidebar panel status follows the real SIP registration snapshot', async () => {
   const { registered, dictionaries } = makePlugin();
   const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
@@ -1015,7 +1425,7 @@ test('the sidebar panel status follows the real SIP registration snapshot', asyn
   }), { status: 200, headers: { 'content-type': 'application/json' } });
   let renderer;
   const statusNode = () => renderer.root.findAllByType('span').find((node) => (
-    String(node.props.className || '').includes('sip-phone-status-dot')
+    String(node.props.className || '').includes('sip-phone-state-pill')
   ));
   const refresh = async () => {
     const button = renderer.root.findAllByType('button').find((node) => node.children.join('') === '刷新');
@@ -1031,7 +1441,7 @@ test('the sidebar panel status follows the real SIP registration snapshot', asyn
     await TestRenderer.act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    assert.equal(statusNode().children.join(''), '注册中');
+    assert.equal(statusNode().children.join(''), '实时通话 · 注册中');
     assert.match(String(statusNode().props.className), /pending/);
 
     registration = {
@@ -1042,8 +1452,9 @@ test('the sidebar panel status follows the real SIP registration snapshot', asyn
       expiresAt: '2026-12-23T01:00:00.000Z',
     };
     await refresh();
-    assert.equal(statusNode().children.join(''), '就绪');
+    assert.equal(statusNode().children.join(''), '实时通话 · 就绪');
     assert.equal(String(statusNode().props.className).includes('pending'), false);
+    assert.equal(String(statusNode().props.className).includes('offline'), false);
 
     registration = {
       configured: true,
@@ -1053,7 +1464,7 @@ test('the sidebar panel status follows the real SIP registration snapshot', asyn
       expiresAt: null,
     };
     await refresh();
-    assert.equal(statusNode().children.join(''), '未连接');
+    assert.equal(statusNode().children.join(''), '实时通话 · 未连接');
     assert.match(String(statusNode().props.className), /offline/);
   } finally {
     if (renderer) {
@@ -1411,6 +1822,268 @@ test('the shell overlay answers a call and sends hangup from the active bar', as
     assert.equal(actions[1].callId, 'in-answer');
     assert.equal(renderer.root.findAllByType('div').some((node) => (
       String(node.props.className || '').includes('sip-global-active')
+    )), false);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+// AI 模式立即自动接听的来电不应弹出“接听 / AI 接听 / 拒接”振铃对话框：
+// 立即接听阶段只显示正在自动接听状态，接通后弹出“来电已由 AI 接听”通知；
+// 实时通话模式下（含无人接听延迟等待中）仍保留手动接听 / AI 接听 / 拒接按钮。
+test('the shell overlay reports AI auto-answered calls without manual ring buttons', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const overlay = registered.find((entry) => entry.slot === 'shell.overlay');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  let phase = 'auto-answering';
+  const baseCall = {
+    callId: 'call-ai-auto',
+    direction: 'inbound',
+    peer: '1001',
+    peerAlias: '店长',
+    startedAt: '2026-12-23T00:00:00.000Z',
+    answeredAt: null,
+    endedAt: null,
+    transcript: '',
+    ai: false,
+  };
+  const snapshot = () => {
+    if (phase === 'auto-answering') {
+      const call = { ...baseCall, state: 'ringing', aiAutoAnswer: true, aiAutoAnswerDelayMs: 0 };
+      return { live: [call], incoming: [call] };
+    }
+    if (phase === 'ai-active') {
+      return {
+        live: [{ ...baseCall, state: 'active', ai: true, answeredAt: '2026-12-23T00:00:01.000Z' }],
+        incoming: [],
+      };
+    }
+    const call = {
+      ...baseCall,
+      callId: 'call-ai-delayed',
+      state: 'ringing',
+      aiAutoAnswer: true,
+      aiAutoAnswerDelayMs: 15000,
+    };
+    return { live: [call], incoming: [call] };
+  };
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    ok: true,
+    ...snapshot(),
+    contacts: [],
+    messages: [],
+    features: { inbound: true, sms: true, aiMode: phase === 'auto-answering' },
+    calls: [],
+    missed: [],
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  let renderer;
+  const textOf = (node) => node.children.map((child) => (
+    typeof child === 'string' ? child : textOf(child)
+  )).join('');
+  const sectionsWith = (className) => renderer.root.findAllByType('section')
+    .filter((node) => String(node.props.className || '').includes(className));
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(overlay.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(sectionsWith('sip-global-ring').length, 0);
+    assert.equal(buttonByText(renderer.root, '接听'), undefined);
+    assert.equal(buttonByText(renderer.root, 'AI 接听'), undefined);
+    const pending = sectionsWith('sip-global-ai-notice').find((node) => (
+      String(node.props.className || '').includes('pending')
+    ));
+    assert.ok(pending);
+    assert.match(textOf(pending), /AI 正在自动接听来电/);
+    assert.match(textOf(pending), /店长/);
+
+    phase = 'ai-active';
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    });
+    assert.equal(sectionsWith('sip-global-ring').length, 0);
+    const answered = sectionsWith('sip-global-ai-notice').find((node) => (
+      textOf(node).includes('来电已由 AI 接听')
+    ));
+    assert.ok(answered);
+    assert.match(textOf(answered), /店长/);
+
+    phase = 'delayed';
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    });
+    const rings = sectionsWith('sip-global-ring');
+    assert.equal(rings.length, 1);
+    assert.match(textOf(rings[0]), /约 15 秒后若无人接听/);
+    assert.ok(buttonByText(renderer.root, '接听'));
+    assert.ok(buttonByText(renderer.root, '拒接'));
+    assert.ok(buttonByText(renderer.root, 'AI 接听'));
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+// 主面板与全局弹窗保持一致：AI 立即自动接听时只显示状态卡，不要求用户手动点接听或AI接听。
+test('the phone panel shows AI auto-answering status without manual answer buttons', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  const call = {
+    callId: 'panel-ai-auto',
+    direction: 'inbound',
+    state: 'ringing',
+    peer: '1001',
+    peerAlias: '店长',
+    startedAt: '2026-12-23T00:00:00.000Z',
+    answeredAt: null,
+    endedAt: null,
+    transcript: '',
+    ai: false,
+    aiAutoAnswer: true,
+    aiAutoAnswerDelayMs: 0,
+  };
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    ok: true,
+    live: [call],
+    incoming: [call],
+    contacts: [],
+    messages: [],
+    features: { inbound: true, sms: true, aiMode: true },
+    calls: [],
+    missed: [],
+    aiModeEnabled: true,
+    aiThreads: [],
+    aiUnread: 0,
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  let renderer;
+  const textOf = (node) => node.children.map((child) => (
+    typeof child === 'string' ? child : (child?.children ? textOf(child) : '')
+  )).join('');
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const autoCard = renderer.root.findAllByType('div').find((node) => (
+      String(node.props.className || '').includes('sip-phone-ai-auto')
+    ));
+    assert.ok(autoCard);
+    assert.equal(autoCard.findAllByType('button').length, 0);
+    assert.match(textOf(autoCard), /AI 正在自动接听来电/);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+// 实时通话模式的无人接听延迟等待仍按普通来电展示：显示倒计时，并保留“AI 接听”按钮，
+// 用户可提前手动接听、转 AI 或拒接。
+test('the phone panel keeps manual answer and AI buttons during a live-mode delayed transfer', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  const call = {
+    callId: 'panel-live-delay',
+    direction: 'inbound',
+    state: 'ringing',
+    peer: '1001',
+    peerAlias: '店长',
+    startedAt: '2026-12-23T00:00:00.000Z',
+    answeredAt: null,
+    endedAt: null,
+    transcript: '',
+    ai: false,
+    aiAutoAnswer: true,
+    aiAutoAnswerDelayMs: 15000,
+  };
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    ok: true,
+    live: [call],
+    incoming: [call],
+    contacts: [],
+    messages: [],
+    features: { inbound: true, sms: true, aiMode: false },
+    calls: [],
+    missed: [],
+    aiModeEnabled: false,
+    aiThreads: [],
+    aiUnread: 0,
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  let renderer;
+  const textOf = (node) => node.children.map((child) => (
+    typeof child === 'string' ? child : (child?.children ? textOf(child) : '')
+  )).join('');
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const ringing = renderer.root.findAllByType('div').find((node) => (
+      String(node.props.className || '').includes('sip-phone-ringing')
+    ));
+    assert.ok(ringing);
+    assert.match(textOf(ringing), /约 15 秒后若无人接听/);
+    assert.ok(buttonByText(renderer.root, '接听'));
+    assert.ok(buttonByText(renderer.root, 'AI 接听'));
+    assert.ok(buttonByText(renderer.root, '拒接'));
+    assert.equal(renderer.root.findAllByType('div').some((node) => (
+      String(node.props.className || '').includes('sip-phone-ai-auto')
     )), false);
   } finally {
     if (renderer) {
@@ -1997,6 +2670,262 @@ test('the sidebar badge shows a red dot for unread SMS until the thread is viewe
   }
 });
 
+// 侧栏入口必须能一眼看出当前接听模式：实时通话是“听筒 + 声波”，AI 模式换成
+// “听筒 + 星芒”；展开态在标题文字后紧跟弱化的小号模式状态（无底色药丸、不再
+// 靠右），未接来电红点与模式状态可叠加，收起态只保留红点并把模式交给图标表达。
+test('the sidebar icon and mode pill follow the current AI or live mode', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const overlay = registered.find((entry) => entry.slot === 'shell.overlay');
+  const badge = registered.find((entry) => entry.slot === 'sidebar.panellist.trailing');
+  const icon = registered.find((entry) => entry.slot === 'sidebar.panellist');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  let state = {
+    ok: true,
+    live: [],
+    incoming: [],
+    contacts: [],
+    messages: [],
+    calls: [],
+    missed: [],
+    aiModeEnabled: false,
+    features: { inbound: true, sms: true },
+  };
+  globalThis.fetch = async () => new Response(JSON.stringify(state), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+  let renderer;
+  const iconNode = () => renderer.root.findAllByType('svg').find((node) => (
+    String(node.props.className || '').includes('sip-sidebar-icon')
+  ));
+  const badgeNodes = () => renderer.root.findAllByType('span').filter((node) => (
+    String(node.props.className || '').includes('sip-sidebar-badge')
+    && !String(node.props.className || '').includes('sip-sidebar-badge-dot')
+    && !String(node.props.className || '').includes('sip-sidebar-badge-label')
+  ));
+  const textOf = (node) => node.children.map((child) => (
+    typeof child === 'string' ? child : textOf(child)
+  )).join('');
+  const pillText = (node) => node.findAllByType('span')
+    .filter((span) => String(span.props.className || '').includes('sip-sidebar-mode-pill'))
+    .map(textOf);
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(React.Fragment, null,
+        React.createElement(overlay.component, { t }),
+        React.createElement(icon.component, { size: 16 }),
+        React.createElement(badge.component, { t, wide: true, active: false }),
+        React.createElement(badge.component, { t, wide: false, active: false })));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.ok(iconNode());
+    assert.equal(String(iconNode().props.className).includes('sip-sidebar-icon-ai'), false);
+    const [wideBadge] = badgeNodes();
+    // 收起态且没有提醒时不渲染节点，模式由图标表达。
+    assert.equal(badgeNodes().length, 1);
+    assert.ok(wideBadge);
+    // 展开态角标通过稳定 data-slot 锚点收回标题后的文档流，不再被宿主 margin-left:auto
+    // 推到行尾，也不在悬停让位时整体消失；收起态不带该标记，样式不会命中。
+    assert.ok(String(wideBadge.props.className).includes('sip-sidebar-badge-wide'));
+    const badgeStyle = wideBadge.findAllByType('style')
+      .map((node) => node.children.join(''))
+      .join('\n');
+    assert.match(badgeStyle, /\[data-slot="sidebar\.panellist\.trailing"\]/);
+    assert.match(badgeStyle, /margin-left:\s*0/);
+    assert.match(badgeStyle, /min-width:\s*0/);
+    assert.match(badgeStyle, /justify-content:\s*flex-start/);
+    assert.match(badgeStyle, /opacity:\s*1/);
+    const firstPill = wideBadge.findAllByType('span')
+      .find((span) => String(span.props.className || '').includes('sip-sidebar-mode-pill'));
+    assert.ok(firstPill);
+    // 模式状态缩小存在感：去掉底色药丸与粗体，只留小圆点 + 小号弱化文字。
+    assert.equal(firstPill.props.style.padding, 0);
+    assert.equal(firstPill.props.style.background, 'transparent');
+    assert.equal(firstPill.props.style.fontSize, 10);
+    assert.equal(firstPill.props.style.fontWeight, 500);
+    assert.equal(firstPill.props.style.lineHeight, '14px');
+    assert.deepEqual(pillText(wideBadge), ['实时']);
+    const modeLabel = (node) => node.findAllByType('span')
+      .find((span) => String(span.props.className || '').includes('sip-sidebar-badge-label'));
+    assert.equal(modeLabel(wideBadge)?.children.join(''), '当前模式：实时通话');
+
+    state = { ...state, aiModeEnabled: true };
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    });
+    assert.ok(String(iconNode().props.className).includes('sip-sidebar-icon-ai'));
+    // AI 模式图标里应当有一颗实心星芒，而不只是原听筒。
+    const sparkle = iconNode().findAllByType('path').find((node) => node.props.stroke === 'none');
+    assert.ok(sparkle);
+    assert.ok(String(sparkle.props.fill).startsWith('var(--dsw-alias-brand-primary'));
+    const aiWide = badgeNodes()[0];
+    assert.deepEqual(pillText(aiWide), ['AI']);
+    assert.equal(modeLabel(aiWide)?.children.join(''), '当前模式：AI 模式');
+
+    state = {
+      ...state,
+      missed: [{
+        callId: 'missed-mode',
+        peer: '1001',
+        startedAt: '2026-12-23T00:00:00.000Z',
+        endedAt: '2026-12-23T00:00:05.000Z',
+        reason: 'ring-timeout',
+      }],
+    };
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    });
+    assert.equal(badgeNodes().length, 2);
+    const alertBadges = badgeNodes();
+    const expandedBadge = alertBadges.find((node) => pillText(node).length > 0);
+    const collapsedAlertBadge = alertBadges.find((node) => pillText(node).length === 0);
+    assert.ok(expandedBadge && collapsedAlertBadge);
+    assert.deepEqual(pillText(expandedBadge), ['AI']);
+    assert.ok(String(expandedBadge.props.className).includes('sip-sidebar-badge-wide'));
+    assert.equal(String(collapsedAlertBadge.props.className).includes('sip-sidebar-badge-wide'), false);
+    const expandedDot = expandedBadge.findAllByType('span').find((node) => (
+      String(node.props.className || '').includes('sip-sidebar-badge-dot')
+    ));
+    assert.ok(expandedDot);
+    assert.equal(expandedDot.props.style.width, 6);
+    assert.equal(expandedDot.props.style.height, 6);
+    assert.ok(collapsedAlertBadge.findAllByType('span').some((node) => (
+      String(node.props.className || '').includes('sip-sidebar-badge-dot')
+    )));
+    assert.equal(
+      modeLabel(expandedBadge)?.children.join(''),
+      '有未接来电或未读短信；当前模式：AI 模式',
+    );
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+// 面板标题区只保留一枚状态药丸（模式 · 连接状态），拨号页不再重复摆“当前模式”
+// 药丸；切换分段按钮后药丸文案、选中态一起变化，并提示切换结果。
+test('the phone panel shows the active mode and updates it after switching', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  let aiMode = false;
+  const actions = [];
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).includes('/api/sip-notify/action')) {
+      const body = JSON.parse(init.body);
+      actions.push(body);
+      if (body.action === 'set-ai-mode') {
+        aiMode = body.enabled === true;
+        return new Response(JSON.stringify({ ok: true, aiModeEnabled: aiMode }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({
+      ok: true,
+      live: [],
+      incoming: [],
+      contacts: [],
+      messages: [],
+      calls: [],
+      missed: [],
+      aiModeEnabled: aiMode,
+      aiAnswerScope: 'all',
+      aiThreads: [],
+      aiUnread: 0,
+      features: { inbound: true, sms: true, aiMode },
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  let renderer;
+  const textOf = (node) => node.children.map((child) => (
+    typeof child === 'string' ? child : textOf(child)
+  )).join('');
+  const pills = () => renderer.root.findAllByType('span').filter((node) => (
+    String(node.props.className || '').includes('sip-phone-state-pill')
+  ));
+  const segmentButton = (label) => renderer.root.findAllByType('button').find((node) => (
+    String(node.props.className || '').includes('sip-phone-segment')
+    || (node.children.length === 1 && node.children[0] === label
+      && node.props['aria-pressed'] !== undefined)
+  ));
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(pills().length, 1);
+    assert.ok(pills().every((node) => String(node.props.className).includes('softphone')));
+    assert.ok(pills().every((node) => textOf(node).includes('实时通话')));
+    assert.ok(pills().every((node) => textOf(node).includes('就绪')));
+    // 拨号页模式卡不再重复显示“当前模式”药丸，只在分段按钮上体现选中态。
+    assert.equal(renderer.root.findAllByType('span').filter((node) => (
+      textOf(node).includes('当前模式')
+    )).length, 0);
+    assert.equal(segmentButton('实时通话').props['aria-pressed'], true);
+    assert.equal(segmentButton('AI 模式').props['aria-pressed'], false);
+
+    await TestRenderer.act(async () => {
+      segmentButton('AI 模式').props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert.deepEqual(actions, [{ action: 'set-ai-mode', enabled: true }]);
+    assert.equal(pills().length, 1);
+    assert.ok(pills().every((node) => String(node.props.className).includes('ai')));
+    assert.ok(pills().every((node) => textOf(node).includes('AI 模式')));
+    assert.ok(pills().every((node) => textOf(node).includes('就绪')));
+    assert.equal(segmentButton('AI 模式').props['aria-pressed'], true);
+    assert.equal(segmentButton('实时通话').props['aria-pressed'], false);
+    assert.ok(renderer.root.findAllByType('div').some((node) => (
+      String(node.props.className || '').includes('sip-phone-toast')
+      && node.findAllByType('span').some((span) => span.children.includes('已切换到 AI 模式：来电由 AI 自动接听。'))
+    )));
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
 // 收到新的入站短信时，全局弹窗弹出可点击通知；点击后经 ctx.layout 切到 SIP 面板，
 // 并选中该对端的短信会话。历史短信与出站短信只进基线，不触发通知。
 test('the shell overlay pops an SMS notice and clicking it opens the selected thread', async () => {
@@ -2027,10 +2956,11 @@ test('the shell overlay pops an SMS notice and clicking it opens the selected th
       timestamp: '2026-12-23T00:00:00.000Z',
     },
   ];
+  let incoming = [];
   globalThis.fetch = async () => new Response(JSON.stringify({
     ok: true,
     live: [],
-    incoming: [],
+    incoming,
     contacts: [
       { alias: '店长', number: '1001' },
       { alias: '值班', number: '1002' },
@@ -2080,14 +3010,45 @@ test('the shell overlay pops an SMS notice and clicking it opens the selected th
     });
     const notices = smsNotices(overlayRenderer);
     assert.equal(notices.length, 1);
-    const noticeText = notices[0].findAllByType('span').map((span) => span.children.join('')).join(' ');
+    // 通知栈固定在顶部居中，避开右上角的宿主窗口关闭按钮。
+    const globalStyle = overlayRenderer.root.findAllByType('style').map((node) => node.children.join('')).join('\n');
+    assert.match(globalStyle, /\.sip-global-topstack\s*\{[^}]*left:\s*50%[^}]*transform:\s*translateX\(-50%\)/);
+    assert.doesNotMatch(globalStyle, /\.sip-global-topstack\s*\{[^}]*right:\s*16px/);
+    assert.match(globalStyle, /\.sip-global-backdrop\s*\{[^}]*flex-direction:\s*column/);
+    assert.match(globalStyle, /\.sip-global-backdrop \.sip-global-topstack\s*\{[^}]*position:\s*static/);
+
+    // 振铃弹窗出现时，顶部通知栈并入遮罩列排在弹窗下方，避免盖住接听弹窗。
+    incoming = [{
+      callId: 'in-ringing',
+      direction: 'inbound',
+      state: 'ringing',
+      peer: '1003',
+      peerAlias: '前台',
+    }];
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1150));
+    });
+    const backdrop = overlayRenderer.root.findAllByType('div').find((node) => (
+      String(node.props.className || '').includes('sip-global-backdrop')
+    ));
+    assert.ok(backdrop);
+    const noticeStacks = overlayRenderer.root.findAllByType('div').filter((node) => (
+      String(node.props.className || '').includes('sip-global-topstack')
+    ));
+    assert.equal(noticeStacks.length, 1);
+    assert.equal(backdrop.findAllByType('div').filter((node) => (
+      String(node.props.className || '').includes('sip-global-topstack')
+    )).length, 1);
+    const noticesInRing = smsNotices(overlayRenderer);
+    assert.equal(noticesInRing.length, 1);
+    const noticeText = noticesInRing[0].findAllByType('span').map((span) => span.children.join('')).join(' ');
     assert.match(noticeText, /新短信/);
     assert.match(noticeText, /值班/);
     assert.match(noticeText, /请回电确认明天的安排/);
     assert.doesNotMatch(noticeText, /已发送/);
     assert.doesNotMatch(noticeText, /之前就收到/);
 
-    const openNotice = notices[0].findAllByType('button').find((node) => (
+    const openNotice = noticesInRing[0].findAllByType('button').find((node) => (
       String(node.props.className || '').includes('sip-global-sms-notice-open')
     ));
     assert.ok(openNotice);
@@ -2492,6 +3453,543 @@ test('Enter sends the SMS composer text while Shift and IME Enter keep editing',
     });
     assert.equal(prevented, 1);
     assert.deepEqual(actions, [{ action: 'sms', to: '1001', text: '九点见' }]);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+// AI 会话页：宿主裁掉主区域溢出时，面板自身收口、内容区独立滚动；
+// 左列表与右详情各自滚动，超长概要/对话记录必须完整换行并可展开滚动；
+// 客户记忆收进独立弹窗，从详情头部打开，可新增/编辑/删除且不挤压对话区。
+test('AI chats use independently scrollable list and detail panes for long content', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  const longText = '客户需要确认下周的送货安排并补充发票抬头信息。'.repeat(40);
+  const aiThreads = [
+    {
+      key: '1001',
+      // 旧会话的 displayName 可能还是来电号码；联系人改名/后补资料后，
+      // 列表、详情与记忆弹窗都应按当前联系人资料显示姓名。
+      displayName: '1001',
+      kind: 'customer',
+      unread: true,
+      lastCallAt: '2026-12-23T10:00:00.000Z',
+      profile: { organization: '测试公司' },
+      memories: [{ id: 'm1', source: 'manual', text: longText }],
+      memoryUsage: {
+        manualCount: 1,
+        manualChars: Array.from(longText).length,
+        manualBudgetChars: 800,
+        injectedManualIds: [],
+        injectedManualCount: 0,
+        injectedManualChars: 0,
+        summaryLimit: 3,
+        summaryBudgetChars: 800,
+        summaryChars: 0,
+        summaries: [],
+      },
+      calls: [{
+        id: 'c1',
+        status: 'need',
+        startedAt: '2026-12-23T10:00:00.000Z',
+        durationMs: 65000,
+        summary: {
+          request: longText,
+          details: [longText, longText],
+          urgency: 'high',
+          callback: '1001',
+          commitments: [longText],
+        },
+        turns: [
+          { role: 'caller', text: longText },
+          { role: 'ai', text: '好的，已记录。' },
+          { role: 'system', text: '通话结束' },
+        ],
+        note: longText,
+      }],
+    },
+    {
+      key: '1002',
+      displayName: '值班',
+      kind: 'customer',
+      unread: false,
+      lastCallAt: '2026-12-22T10:00:00.000Z',
+      memories: [],
+      memoryUsage: {
+        manualCount: 0,
+        manualChars: 0,
+        manualBudgetChars: 800,
+        injectedManualIds: [],
+        injectedManualCount: 0,
+        injectedManualChars: 0,
+        summaryLimit: 3,
+        summaryBudgetChars: 800,
+        summaryChars: 0,
+        summaries: [],
+      },
+      calls: [],
+    },
+  ];
+  const snapshot = {
+    ok: true,
+    live: [],
+    incoming: [],
+    contacts: [{
+      id: 'contact-1',
+      alias: '',
+      number: '1001',
+      name: '店长',
+      organization: '测试公司',
+      note: '',
+      source: 'book',
+    }],
+    messages: [],
+    calls: [],
+    missed: [],
+    aiModeEnabled: true,
+    aiThreads,
+    aiUnread: 1,
+    features: { inbound: true, sms: true, aiMode: true },
+  };
+  const actions = [];
+  globalThis.fetch = async (url, init) => {
+    const href = String(url);
+    if (href.includes('/action')) {
+      actions.push(JSON.parse(init?.body || '{}'));
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify(snapshot), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  let renderer;
+  const textOf = (node) => node.children.map((child) => (
+    typeof child === 'string' ? child : (child?.children ? textOf(child) : '')
+  )).join('');
+  const byClass = (className) => renderer.root.findAll((node) => (
+    String(node.props?.className || '').split(/\s+/).includes(className)
+  ));
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const aiTab = renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-tab') && textOf(node).includes('AI 会话')
+    ));
+    assert.ok(aiTab);
+    await TestRenderer.act(async () => {
+      aiTab.props.onClick();
+    });
+
+    // 面板根与内容区：根收口，内容区滚动；AI 页由两栏各自滚动。
+    const styleText = renderer.root.findAllByType('style').map((node) => node.children.join('')).join('\n');
+    assert.match(styleText, /\.sip-phone\s*\{[^}]*height:\s*100%[^}]*overflow:\s*hidden/);
+    assert.match(styleText, /\.sip-phone \.sip-phone-body\s*\{[^}]*overflow-y:\s*auto/);
+    assert.match(styleText, /\.sip-phone \.sip-phone-ai-scroll\s*\{[^}]*overflow-y:\s*auto/);
+    assert.match(styleText, /\.sip-phone \.sip-phone-ai-thread-list\s*\{[^}]*overflow-y:\s*auto/);
+    assert.match(styleText, /\.sip-phone \.sip-phone-ai-turns\s*\{[^}]*overflow-y:\s*auto/);
+    assert.match(styleText, /\.sip-phone \.sip-phone-ai-field\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    assert.match(styleText, /\.sip-phone \.sip-phone-body-ai\s*\{[^}]*overflow-y:\s*auto/);
+    assert.ok(byClass('sip-phone-body-ai').length > 0);
+    assert.ok(byClass('sip-phone-ai-layout').length > 0);
+    assert.ok(byClass('sip-phone-ai-list-pane').length > 0);
+    assert.ok(byClass('sip-phone-ai-detail').length > 0);
+
+    // 未手动选择时默认展示最近会话，避免有会话却显示空详情。
+    const threadButtons = byClass('sip-phone-thread');
+    assert.equal(threadButtons.length, 2);
+    assert.ok(String(threadButtons[0].props.className).includes('active'));
+    const detail = byClass('sip-phone-ai-detail')[0];
+    assert.match(textOf(detail), /店长/);
+    assert.match(textOf(detail), /测试公司/);
+    const scroll = byClass('sip-phone-ai-scroll')[0];
+    assert.equal(scroll.props['data-ai-thread'], '1001');
+    // 超长概要、备注与通话卡片完整渲染，由滚动区承载而不是被截断；
+    // 记忆不再内联在滚动区里占位。
+    assert.ok(textOf(scroll).includes(longText));
+    assert.ok(byClass('sip-phone-ai-call').length > 0);
+    assert.equal(scroll.findAll((node) => String(node.props?.className || '').includes('sip-phone-ai-memory')).length, 0);
+    assert.equal(byClass('sip-phone-ai-memory-dialog').length, 0);
+
+    // 详情头部有「客户记忆」入口（带手动记忆条数），点击打开独立弹窗。
+    const memoryButton = renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-ai-memory-open')
+    ));
+    assert.ok(memoryButton);
+    assert.match(textOf(memoryButton), /客户记忆/);
+    assert.match(textOf(memoryButton), /1/);
+    await TestRenderer.act(async () => {
+      memoryButton.props.onClick();
+    });
+    const dialog = byClass('sip-phone-ai-memory-dialog')[0];
+    assert.ok(dialog);
+    assert.equal(dialog.props.role, 'dialog');
+    assert.equal(dialog.props['aria-modal'], 'true');
+    assert.match(textOf(dialog), /客户记忆 · 店长/);
+    // 超长手动记忆超过 800 字预算：标为未生效并给出提示，不再挤压对话列表。
+    const memoryItem = byClass('sip-phone-ai-memory-item')[0];
+    assert.ok(memoryItem);
+    assert.match(String(memoryItem.props.className), /is-inactive/);
+    assert.ok(textOf(memoryItem).includes(longText));
+    assert.match(textOf(memoryItem), /超出预算/);
+    assert.match(textOf(dialog), /已生效 0\/1 条 · 0\/800 字/);
+    assert.match(textOf(dialog), /自动参考/);
+    assert.equal(scroll.findAllByProps({ className: 'sip-phone-ai-memory-dialog' }).length, 0);
+
+    // 新增记忆：默认选中的最近会话也要把正确的 threadKey 发给 Host。
+    const composer = dialog.findAllByType('textarea').find((node) => (
+      node.props.placeholder === '补充这个客户的信息、偏好或背景…'
+    ));
+    assert.ok(composer);
+    const addButton = () => dialog.findAllByType('button').find((node) => textOf(node) === '添加记忆');
+    assert.equal(addButton().props.disabled, true);
+    await TestRenderer.act(async () => {
+      composer.props.onChange({ target: { value: '称呼王总，偏好周末联系' } });
+    });
+    assert.equal(addButton().props.disabled, false);
+    await TestRenderer.act(async () => {
+      addButton().props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.deepEqual(actions.find((body) => body.action === 'ai-memory-add'), {
+      action: 'ai-memory-add',
+      threadKey: '1001',
+      text: '称呼王总，偏好周末联系',
+    });
+    assert.equal(dialog.findAllByType('textarea').find((node) => (
+      node.props.placeholder === '补充这个客户的信息、偏好或背景…'
+    )).props.value, '');
+
+    // 编辑记忆：行内编辑并有字数计数，保存带 memoryId。
+    const editButton = dialog.findAllByType('button').find((node) => textOf(node) === '编辑');
+    assert.ok(editButton);
+    await TestRenderer.act(async () => {
+      editButton.props.onClick();
+    });
+    const editArea = dialog.findAllByType('textarea').find((node) => node.props.value === longText);
+    assert.ok(editArea);
+    await TestRenderer.act(async () => {
+      editArea.props.onChange({ target: { value: '称呼王老师' } });
+    });
+    const saveButton = dialog.findAllByType('button').find((node) => textOf(node) === '保存');
+    assert.ok(saveButton);
+    await TestRenderer.act(async () => {
+      saveButton.props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.deepEqual(actions.find((body) => body.action === 'ai-memory-update'), {
+      action: 'ai-memory-update',
+      threadKey: '1001',
+      memoryId: 'm1',
+      text: '称呼王老师',
+    });
+
+    // 删除记忆：先点「删除」出现二次确认，再点「确认删除」才提交。
+    const deleteButton = () => dialog.findAllByType('button').find((node) => textOf(node) === '删除');
+    await TestRenderer.act(async () => {
+      deleteButton().props.onClick();
+    });
+    assert.equal(actions.some((body) => body.action === 'ai-memory-delete'), false);
+    const confirmButton = dialog.findAllByType('button').find((node) => textOf(node) === '确认删除');
+    assert.ok(confirmButton);
+    await TestRenderer.act(async () => {
+      confirmButton.props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.deepEqual(actions.find((body) => body.action === 'ai-memory-delete'), {
+      action: 'ai-memory-delete',
+      threadKey: '1001',
+      memoryId: 'm1',
+    });
+
+    // 关闭弹窗后回到会话详情，仍可展开对话记录。
+    const closeButton = dialog.findAllByType('button').find((node) => node.props['aria-label'] === '关闭');
+    assert.ok(closeButton);
+    await TestRenderer.act(async () => {
+      closeButton.props.onClick();
+    });
+    assert.equal(byClass('sip-phone-ai-memory-dialog').length, 0);
+
+    // 展开对话记录：每条发言独立成气泡，长文本完整保留。
+    const transcriptButton = renderer.root.findAllByType('button').find((node) => (
+      textOf(node).includes('对话记录')
+    ));
+    assert.ok(transcriptButton);
+    await TestRenderer.act(async () => {
+      transcriptButton.props.onClick();
+    });
+    const turns = byClass('sip-phone-ai-turns')[0];
+    assert.ok(turns);
+    assert.equal(byClass('sip-phone-ai-turn').length, 3);
+    assert.ok(textOf(turns).includes(longText));
+    assert.match(textOf(turns), /对方/);
+    assert.match(textOf(turns), /AI/);
+
+    // 切换会话后详情滚动区重建（回到顶部），并展示新会话内容。
+    await TestRenderer.act(async () => {
+      threadButtons[1].props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const nextScroll = byClass('sip-phone-ai-scroll')[0];
+    assert.equal(nextScroll.props['data-ai-thread'], '1002');
+    assert.match(textOf(byClass('sip-phone-ai-detail')[0]), /值班/);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+// 客户记忆工作台：容量可感知、AI 整理先预览可编辑、应用后生效并可撤销，超预算新增会自动触发整理。
+test('AI memory dialog previews and applies an editable AI consolidation, supports undo, and auto-organizes on overflow', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  const previewText = '【称呼与身份】王总\n【沟通偏好】周末联系';
+  const previewNotes = ['合并重复的称呼与公司信息', '删去重复表述'];
+  const initialThread = {
+    key: '1001',
+    displayName: '店长',
+    kind: 'customer',
+    unread: false,
+    lastCallAt: '2026-12-23T10:00:00.000Z',
+    profile: { organization: '某公司' },
+    memoryUndoAvailable: false,
+    memories: [
+      { id: 'm1', source: 'manual', text: '旧'.repeat(500), createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
+      { id: 'm2', source: 'manual', text: '中'.repeat(600), createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z' },
+      { id: 'm3', source: 'manual', text: '新'.repeat(400), createdAt: '2026-12-03T00:00:00.000Z', updatedAt: '2026-12-03T00:00:00.000Z' },
+    ],
+    memoryUsage: {
+      manualCount: 3,
+      manualChars: 1500,
+      manualBudgetChars: 1200,
+      injectedManualIds: ['m2', 'm3'],
+      injectedManualCount: 2,
+      injectedManualChars: 1000,
+      summaryLimit: 3,
+      summaryBudgetChars: 800,
+      summaryChars: 18,
+      summaries: [{ callId: 'c1', time: '2026-12-22 10:00', request: '确认报价单', details: ['周日下午方便'] }],
+    },
+    calls: [],
+  };
+  const snapshot = {
+    ok: true,
+    live: [],
+    incoming: [],
+    contacts: [],
+    messages: [],
+    calls: [],
+    missed: [],
+    aiModeEnabled: true,
+    aiThreads: [initialThread],
+    aiUnread: 0,
+    features: { inbound: true, sms: true, aiMode: true },
+  };
+  const actions = [];
+  const jsonResponse = (value) => new Response(JSON.stringify(value), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+  globalThis.fetch = async (url, init) => {
+    const href = String(url);
+    if (href.includes('/action')) {
+      const body = JSON.parse(init?.body || '{}');
+      actions.push(body);
+      if (body.action === 'ai-memory-organize') {
+        return jsonResponse({
+          ok: true,
+          preview: {
+            text: previewText,
+            notes: previewNotes,
+            chars: Array.from(previewText).length,
+            maxChars: 800,
+            signature: 'sig-1',
+            sourceCount: 3,
+            sourceChars: 1500,
+            summaryCount: 1,
+          },
+        });
+      }
+      if (body.action === 'ai-memory-organize-apply') {
+        const chars = Array.from(previewText).length;
+        snapshot.aiThreads[0] = {
+          ...initialThread,
+          memoryUndoAvailable: true,
+          memories: [{
+            id: 'ai1',
+            source: 'ai',
+            text: body.text,
+            createdAt: '2026-12-23T12:00:00.000Z',
+            updatedAt: '2026-12-23T12:00:00.000Z',
+            organizedFrom: { count: 3, chars: 1500 },
+          }],
+          memoryUsage: {
+            ...initialThread.memoryUsage,
+            manualCount: 1,
+            manualChars: chars,
+            injectedManualIds: ['ai1'],
+            injectedManualCount: 1,
+            injectedManualChars: chars,
+          },
+        };
+        return jsonResponse({ ok: true, memoryId: 'ai1' });
+      }
+      if (body.action === 'ai-memory-organize-undo') {
+        snapshot.aiThreads[0] = initialThread;
+        return jsonResponse({ ok: true });
+      }
+      if (body.action === 'ai-memory-add') {
+        return jsonResponse({ ok: true, overBudget: true });
+      }
+      return jsonResponse({ ok: true });
+    }
+    return jsonResponse(snapshot);
+  };
+  let renderer;
+  const textOf = (node) => node.children.map((child) => (
+    typeof child === 'string' ? child : (child?.children ? textOf(child) : '')
+  )).join('');
+  const byClass = (className) => renderer.root.findAll((node) => (
+    String(node.props?.className || '').split(/\s+/).includes(className)
+  ));
+  const flush = async (ms = 20) => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  };
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await flush(0);
+    });
+    const aiTab = renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-tab') && textOf(node).includes('AI 会话')
+    ));
+    await TestRenderer.act(async () => {
+      aiTab.props.onClick();
+    });
+    const memoryOpen = byClass('sip-phone-ai-memory-open')[0];
+    await TestRenderer.act(async () => {
+      memoryOpen.props.onClick();
+    });
+    const dialog = () => byClass('sip-phone-ai-memory-dialog')[0];
+    assert.ok(dialog());
+    // 容量卡一眼说明已生效/未带入字数，并给出 AI 整理入口。
+    assert.match(textOf(dialog()), /已生效 2\/3 条 · 1000\/1200 字/);
+    assert.match(textOf(dialog()), /还有 500 字未带入/);
+    assert.match(textOf(dialog()), /有 1 条暂未带入 AI/);
+    const meter = byClass('sip-phone-ai-memory-meter')[0];
+    assert.equal(meter.props['aria-valuenow'], 1000);
+    assert.equal(meter.props['aria-valuemax'], 1200);
+    const aiButton = () => byClass('sip-phone-ai-memory-ai-btn')[0];
+    assert.match(textOf(aiButton()), /AI 整理/);
+    assert.equal(aiButton().props.disabled, false);
+    await TestRenderer.act(async () => {
+      aiButton().props.onClick();
+      await flush();
+    });
+    assert.ok(actions.some((body) => body.action === 'ai-memory-organize' && body.threadKey === '1001'));
+    // 预览先展示压缩前后与 AI 整理说明，且不提前改动记忆。
+    assert.match(textOf(dialog()), /AI 整理好了/);
+    assert.match(textOf(dialog()), /3 条 · 1500 字/);
+    assert.match(textOf(dialog()), new RegExp(`1 份 · ${Array.from(previewText).length} 字`));
+    assert.ok(textOf(dialog()).includes('合并重复的称呼与公司信息'));
+    const previewArea = () => byClass('sip-phone-ai-memory-preview-input')[0];
+    assert.equal(previewArea().props.value, previewText);
+    assert.equal(dialog().findAllByType('textarea').some((node) => node.props.placeholder === '补充这个客户的信息、偏好或背景…'), false);
+    // 可以直接改 AI 草稿，应用时带上编辑后的正文、预览签名与整理说明。
+    const editedText = `${previewText}\n【注意事项】先预约`;
+    await TestRenderer.act(async () => {
+      previewArea().props.onChange({ target: { value: editedText } });
+    });
+    assert.equal(previewArea().props.value, editedText);
+    const applyButton = () => dialog().findAllByType('button').find((node) => textOf(node) === '应用整理');
+    assert.equal(applyButton().props.disabled, false);
+    await TestRenderer.act(async () => {
+      applyButton().props.onClick();
+      await flush();
+    });
+    const applyBody = actions.find((body) => body.action === 'ai-memory-organize-apply');
+    assert.deepEqual(applyBody, {
+      action: 'ai-memory-organize-apply',
+      threadKey: '1001',
+      text: editedText,
+      signature: 'sig-1',
+      notes: previewNotes,
+    });
+    // 应用后展示 AI 档案、压缩元信息与撤销入口。
+    assert.equal(dialog().findAll((node) => String(node.props?.className || '').includes('sip-phone-ai-memory-preview')).length, 0);
+    const aiItem = byClass('sip-phone-ai-memory-item')[0];
+    assert.match(String(aiItem.props.className), /is-ai/);
+    assert.ok(textOf(aiItem).includes(editedText));
+    assert.match(textOf(aiItem), /AI 整理/);
+    assert.match(textOf(aiItem), /3 条合并为 1 份 · 1500 → \d+ 字/);
+    const undoButton = () => dialog().findAllByType('button').find((node) => textOf(node) === '撤销整理');
+    assert.ok(undoButton());
+    await TestRenderer.act(async () => {
+      undoButton().props.onClick();
+      await flush();
+    });
+    assert.ok(actions.some((body) => body.action === 'ai-memory-organize-undo' && body.threadKey === '1001'));
+    assert.equal(byClass('sip-phone-ai-memory-item').some((node) => String(node.props.className).includes('is-ai')), false);
+    assert.ok(textOf(dialog()).includes('旧'.repeat(500)));
+    // 新增导致超预算时会自动发起 AI 整理，并标明是自动触发；取消预览仍保留原记忆。
+    const composer = dialog().findAllByType('textarea').find((node) => (
+      node.props.placeholder === '补充这个客户的信息、偏好或背景…'
+    ));
+    await TestRenderer.act(async () => {
+      composer.props.onChange({ target: { value: '新增备注：对账走邮箱' } });
+    });
+    const addButton = () => dialog().findAllByType('button').find((node) => textOf(node) === '添加记忆');
+    await TestRenderer.act(async () => {
+      addButton().props.onClick();
+      await flush(30);
+    });
+    assert.ok(actions.some((body) => body.action === 'ai-memory-add' && body.text === '新增备注：对账走邮箱'));
+    assert.equal(actions.filter((body) => body.action === 'ai-memory-organize').length, 2);
+    assert.match(textOf(dialog()), /添加后记忆超出预算，AI 已自动帮你整理/);
+    const cancelButton = dialog().findAllByType('button').find((node) => textOf(node) === '保留原样');
+    await TestRenderer.act(async () => {
+      cancelButton.props.onClick();
+    });
+    assert.match(textOf(dialog()), /记忆内容/);
+    assert.equal(dialog().findAllByType('textarea').some((node) => node.props.className.includes('preview-input')), false);
   } finally {
     if (renderer) {
       await TestRenderer.act(async () => {

@@ -90,3 +90,24 @@
     # 也不记录原始音频、密码或完整号码。
     # callLogEnabled: true
     # callLogFile: "C:\\sip-logs\\calls.jsonl"   # 留空使用默认路径
+
+    # ── AI 模式（默认关闭；拨号页切换 AI 模式时会写回 aiModeEnabled）──────
+    # aiModeEnabled: false            # 来电自动接听；由拨号页模式切换持久化
+    # aiAnswerScope: all              # all | contacts | allowlist；范围外正常振铃
+    # aiAnswerAllowlist: ""           # 仅 allowlist 时生效，逗号/换行分隔
+    # aiDelayedAnswerEnabled: false   # 未接自动转 AI 接听（实时通话模式生效；AI 模式始终立即接听）
+    # aiDelayedAnswerSec: 15          # 实时通话模式开启后先振铃等待的秒数（3–120）
+    # aiReceptionPrompt: ""           # 留空使用内置默认设定；最长 4000 字
+    # aiReplyMaxChars: 60             # 20–200
+    # aiMaxTurns: 6                   # 1–12
+    # aiMaxDurationMs: 180000         # 30000–600000
+    # aiTakeoverAnnouncement: "您好，我已经回来了，接下来由我本人接听。"
+    # aiOwnerPeers: ""                # 机主号码/SIP 用户；仅这些号码进入机主任务会话（当前只读查询）
+    # aiOwnerPasscode: ""             # 预留给高危操作语音口令校验，当前未启用
+    # aiOwnerSessionMode: new         # new 每通新建 DSH 会话 | single 续用同一会话
+    # aiOwnerPreset: ""               # 机主任务使用的 DSH agent 预设 id；留空默认预设
+    # aiOwnerCwd: ""                  # 绝对路径；留空 DSH 默认工作目录
+    # aiOwnerMaxTurns: 12             # 1–30
+    # aiOwnerMaxDurationMs: 600000    # 30000–1800000
+    # aiSessionRetentionDays: 30      # AI 会话/记忆保留天数（本地 JSON，不存音频）
+    # aiSessionMaxRecords: 200        # 跨客户保留的最近通话条数（20–1000）
