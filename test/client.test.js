@@ -4008,3 +4008,126 @@ test('AI memory dialog previews and applies an editable AI consolidation, suppor
     }
   }
 });
+
+// 失败任务卡片必须可以直接点击展开原因与上下文，而不是只显示一句不可操作的提示。
+test('failed AI task cards reveal failure stage, reason, context and session id on click', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  const failure = {
+    stage: 'owner-task',
+    message: '机主任务处理超时（已等待 90 秒，上限 90 秒）。',
+    at: '2026-12-24T14:56:00.000Z',
+    elapsedMs: 90000,
+    timeoutMs: 90000,
+    context: ['已调用工具：pwsh、Get-ChildItem', '最近进展：正在计算 11 月总额'],
+  };
+  const snapshot = {
+    ok: true,
+    live: [],
+    incoming: [],
+    contacts: [],
+    messages: [],
+    calls: [],
+    missed: [],
+    aiModeEnabled: true,
+    aiThreads: [{
+      key: 'owner:1001',
+      displayName: '机主',
+      kind: 'owner',
+      unread: true,
+      lastCallAt: '2026-12-24T14:54:03.071Z',
+      profile: { name: '机主', organization: '' },
+      memories: [],
+      calls: [{
+        id: 'owner-call-1',
+        mode: 'owner',
+        peer: '1001',
+        startedAt: '2026-12-24T14:54:03.071Z',
+        endedAt: '2026-12-24T14:57:01.985Z',
+        durationMs: 178914,
+        status: 'failed',
+        unread: true,
+        summaryError: '机主任务异常：机主任务处理失败：机主任务处理超时（已等待 90 秒，上限 90 秒）。',
+        failure,
+        dshSessionId: 'd9551c1a-fadf-4ee2-92da-8bd094411afb',
+        summary: { need: false, request: '看一下整个 11 月的进出口总额是多少' },
+        turns: [
+          { role: 'caller', text: '看一下整个 11 月的进出口总额是多少' },
+          { role: 'system', text: '机主任务失败，需要人工查看' },
+        ],
+        note: '',
+      }],
+    }],
+    aiUnread: 1,
+    features: { inbound: true, sms: true, aiMode: true },
+  };
+  globalThis.fetch = async () => new Response(JSON.stringify(snapshot), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+  let renderer;
+  const textOf = (node) => node.children.map((child) => (
+    typeof child === 'string' ? child : (child?.children ? textOf(child) : '')
+  )).join('');
+  const byClass = (className) => renderer.root.findAll((node) => (
+    String(node.props?.className || '').split(/\s+/).includes(className)
+  ));
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const aiTab = renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-tab') && textOf(node).includes('AI 会话')
+    ));
+    assert.ok(aiTab);
+    await TestRenderer.act(async () => {
+      aiTab.props.onClick();
+    });
+    assert.match(textOf(byClass('sip-phone-ai-call')[0]), /查看失败详情/);
+    assert.equal(byClass('sip-phone-ai-failure').length, 0, '失败详情默认收起');
+    const toggle = byClass('sip-phone-ai-failure-toggle')[0];
+    assert.ok(toggle);
+    assert.equal(toggle.type, 'button');
+    assert.equal(toggle.props['aria-expanded'], false);
+    await TestRenderer.act(async () => {
+      toggle.props.onClick();
+    });
+    const details = byClass('sip-phone-ai-failure')[0];
+    assert.ok(details, '点击后应展开失败详情');
+    assert.equal(details.props.role, 'region');
+    const detailsText = textOf(details);
+    assert.match(detailsText, /失败阶段：机主任务执行/);
+    assert.match(detailsText, /失败原因：机主任务处理超时（已等待 90 秒，上限 90 秒）/);
+    assert.match(detailsText, /已耗时：/);
+    assert.match(detailsText, /执行上下文：/);
+    assert.match(detailsText, /已调用工具：pwsh、Get-ChildItem/);
+    assert.match(detailsText, /最近进展：正在计算 11 月总额/);
+    assert.match(detailsText, /请求内容：看一下整个 11 月的进出口总额是多少/);
+    assert.match(detailsText, /DSH 会话：d9551c1a-fadf-4ee2-92da-8bd094411afb/);
+    assert.equal(byClass('sip-phone-ai-failure-toggle')[0].props['aria-expanded'], true);
+    assert.match(textOf(byClass('sip-phone-ai-failure-toggle')[0]), /收起/);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});

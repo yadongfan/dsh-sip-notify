@@ -21,6 +21,7 @@
       const [dialMessage, setDialMessage] = useState('');
       const [aiSelectedThread, setAiSelectedThread] = useState('');
       const [aiExpanded, setAiExpanded] = useState({});
+      const [aiFailureExpanded, setAiFailureExpanded] = useState({});
       const [aiMemoryText, setAiMemoryText] = useState('');
       const [aiMemoryEditId, setAiMemoryEditId] = useState('');
       const [aiMemoryEditText, setAiMemoryEditText] = useState('');
@@ -830,12 +831,34 @@
         if (status === 'done') return t('phoneAiHandled');
         return t('phoneAiTalking');
       };
+      const aiFailureStageLabel = (stage) => {
+        if (stage === 'owner-task') return t('phoneAiStageOwnerTask');
+        if (stage === 'capture') return t('phoneAiStageCapture');
+        if (stage === 'model') return t('phoneAiStageModel');
+        if (stage === 'tts') return t('phoneAiStageTts');
+        if (stage === 'summary') return t('phoneAiStageSummary');
+        if (stage === 'no-request') return t('phoneAiStageNoRequest');
+        if (stage === 'unexpected') return t('phoneAiStageUnexpected');
+        return String(stage || t('phoneAiStageUnexpected'));
+      };
       const renderAiCallCard = (call) => {
         const expanded = aiExpanded[call.id] === true;
+        const failureOpen = aiFailureExpanded[call.id] === true;
         const summary = call.summary || null;
         const turns = Array.isArray(call.turns) ? call.turns : [];
         const isOwner = call.mode === 'owner';
         const status = call.status || 'talking';
+        const failure = call.failure && typeof call.failure === 'object' ? call.failure : null;
+        const failureMessage = call.summaryError || failure?.message || '';
+        const callerRequest = turns.filter((turn) => turn.role === 'caller' && turn.text)
+          .map((turn) => turn.text).join('；') || summary?.request || '';
+        const failureRow = (label, value, className = '') => (value
+          ? h('div', { className: `sip-phone-ai-failure-row${className ? ` ${className}` : ''}` },
+            h('strong', null, `${label}：`),
+            h('span', null, value))
+          : null);
+        const failureStage = failure?.stage
+          || (status === 'failed' ? (isOwner ? 'owner-task' : 'unexpected') : '');
         return h('article', { key: call.id, className: 'sip-phone-ai-call' },
           h('div', { className: 'sip-phone-ai-call-head' },
             h('span', { className: `sip-phone-ai-status is-${status}` }, aiStatusLabel(status)),
@@ -843,7 +866,36 @@
             call.durationMs ? h('span', { className: 'sip-phone-ai-meta' }, formatCallDuration(call.durationMs)) : null,
             isOwner ? h('span', { className: 'sip-phone-ai-tag' }, t('phoneAiOwner')) : null,
             call.takenOver ? h('span', { className: 'sip-phone-ai-meta' }, `· ${t('phoneAiTakeover')} ${formatCallTime(call.takenOverAt)}`) : null),
-          call.summaryError ? h('p', { className: 'sip-phone-ai-warning' }, call.summaryError) : null,
+          (failureMessage || status === 'failed')
+            ? h('button', {
+              type: 'button',
+              className: `sip-phone-ai-warning sip-phone-ai-failure-toggle${failureOpen ? ' is-open' : ''}`,
+              'aria-expanded': failureOpen,
+              onClick: () => setAiFailureExpanded((prev) => ({ ...prev, [call.id]: !prev[call.id] })),
+            },
+              h('span', { className: 'sip-phone-ai-warning-text' }, failureMessage || t('phoneAiFailureFallback')),
+              h('span', { className: 'sip-phone-ai-warning-action' },
+                failureOpen ? t('phoneAiHideFailure') : t('phoneAiViewFailure')))
+            : null,
+          failureOpen
+            ? h('div', {
+              className: 'sip-phone-ai-failure',
+              role: 'region',
+              'aria-label': t('phoneAiFailureTitle'),
+            },
+              failureRow(t('phoneAiFailureStage'), failureStage ? aiFailureStageLabel(failureStage) : ''),
+              failureRow(t('phoneAiFailureMessage'), failure?.message || failureMessage),
+              failureRow(t('phoneAiFailureTime'), failure?.at ? formatCallTime(failure.at) : ''),
+              failureRow(t('phoneAiFailureElapsed'), failure?.elapsedMs ? formatCallDuration(failure.elapsedMs) : ''),
+              failureRow(t('phoneAiFailureLimit'), failure?.timeoutMs ? formatCallDuration(failure.timeoutMs) : ''),
+              failureRow(t('phoneAiFailureRequest'), callerRequest),
+              failureRow(
+                t('phoneAiFailureContext'),
+                Array.isArray(failure?.context) && failure.context.length > 0 ? failure.context.join('\n') : '',
+                'is-context',
+              ),
+              failureRow(t('phoneAiFailureSession'), call.dshSessionId || ''))
+            : null,
           summary
             ? h('div', { className: 'sip-phone-ai-summary' },
               summary.request ? h('div', { className: 'sip-phone-ai-field' }, h('strong', null, `${t('phoneAiRequest')}：`), summary.request) : null,

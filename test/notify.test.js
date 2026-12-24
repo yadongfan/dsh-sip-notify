@@ -337,6 +337,41 @@ test('RTP frames follow a 20 ms absolute schedule instead of drifting with timer
   assert.ok(averageGap < 25, `average RTP gap should be near 20 ms, got ${averageGap}`);
 });
 
+// AI 接听回归：SipNotifier 的实时语音发送必须走绝对时钟节拍器并带首帧 marker，
+// 不能回退到 vendored Dialog.sendAudioPaced 的相对 setTimeout（Windows 上会拖成约 31 ms/帧）。
+test('AI live speech uses the absolute RTP pacer and skips ended calls', async () => {
+  const notifier = new SipNotifier({ config: {} });
+  const sent = [];
+  const markers = [];
+  const rtp = {
+    active: true,
+    codec: { frameSize: 160, frameDuration: 20 },
+    sendPcm(_frame, options) {
+      sent.push(performance.now());
+      markers.push(options?.marker);
+    },
+  };
+  notifier._liveCalls.set('ai-1', {
+    state: 'active',
+    dialog: { state: 'active', rtpSession: rtp },
+  });
+  const started = performance.now();
+  const count = await notifier.sendLiveAudioPaced('ai-1', Buffer.alloc(320 * 20));
+  const elapsed = performance.now() - started;
+  assert.equal(count, 20);
+  assert.equal(sent.length, 20);
+  assert.equal(markers[0], 1, 'AI 语音首帧应带 RTP marker');
+  assert.ok(markers.slice(1).every((marker) => marker === 0));
+  assert.ok(elapsed >= 380 && elapsed < 560, `20 frames should take about 400 ms, got ${Math.round(elapsed)} ms`);
+  const averageGap = (sent[sent.length - 1] - sent[0]) / (sent.length - 1);
+  assert.ok(averageGap < 25, `average AI RTP gap should be near 20 ms, got ${averageGap}`);
+  // 已结束或未知通话不能再发帧。
+  notifier._liveCalls.get('ai-1').state = 'ended';
+  assert.equal(await notifier.sendLiveAudioPaced('ai-1', Buffer.alloc(320 * 5)), 0);
+  assert.equal(await notifier.sendLiveAudioPaced('missing', Buffer.alloc(320 * 5)), 0);
+  assert.equal(sent.length, 20);
+});
+
 // DSH 语音识别输入契约：8 kHz PCM 上采样两倍后包成标准 16 kHz 单声道 PCM16 WAV，
 // 逐字段核对 44 字节头与 data/RIFF 长度，避免真实 STT 因格式不符拒收。
 test('call audio becomes canonical 16 kHz mono PCM16 WAV for DSH speech recognition', () => {

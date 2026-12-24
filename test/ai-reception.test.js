@@ -7,8 +7,11 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { chatComplete, turnsToMessages } from '../lib/ai/reception/chat.js';
+import { isHangupIntent } from '../lib/ai/reception/hangup-intent.js';
+import { OwnerAgentSession, summarizeAgentEvents } from '../lib/ai/reception/owner-agent.js';
 import { AiReceptionService } from '../lib/ai/reception/reception.js';
 import { AiSessionStore, findCall } from '../lib/ai/reception/session-store.js';
+import { getHoldMusicPcm8k, HOLD_MUSIC_SLICE_BYTES } from '../lib/telephony/media/hold-audio.js';
 
 class FakeDialog extends EventEmitter {
   constructor() {
@@ -17,25 +20,31 @@ class FakeDialog extends EventEmitter {
     this.sent = [];
   }
 
-  async sendAudioPaced(pcm) {
-    this.sent.push(pcm);
-    if (this.sent.length === 1) {
-      // 第一次问候语播完后模拟对方说话：连续 8 帧高电平 PCM（约 160 ms）足以触发 VAD。
-      setTimeout(() => {
-        if (this.state !== 'active') return;
-        for (let i = 0; i < 8; i += 1) {
-          const frame = Buffer.alloc(320, 0x40);
-          this.emit('audio', frame, { payloadType: 0 });
-        }
-      }, 120);
+  // 回归保护：AI 语音不能走 vendored Dialog.sendAudioPaced（相对 setTimeout 在 Windows
+  // 上每帧约 31 ms，会把语音拉长）；必须由 SipNotifier 的绝对时钟节拍器发送。
+  async sendAudioPaced() {
+    throw new Error('AI 语音不应调用 Dialog.sendAudioPaced。');
+  }
+
+  afterFirstSpeech() {
+    // 第一次问候语播完后模拟对方说话：连续 8 帧高电平 PCM（约 160 ms）足以触发 VAD。
+    if (this.state !== 'active') return;
+    for (let i = 0; i < 8; i += 1) {
+      const frame = Buffer.alloc(320, 0x40);
+      this.emit('audio', frame, { payloadType: 0 });
     }
   }
 }
 
-function fakeCtx({ onSystem } = {}) {
+function fakeCtx({ onSystem, sttTexts = null } = {}) {
   const pcm = Buffer.alloc(320, 0x01);
+  const ttsTexts = [];
+  let sttIndex = 0;
   const tts = {
-    resolve: () => ({ provider: { info: { audio: { encoding: 'pcm-s16le', sampleRate: 8000 } } } }),
+    resolve: (args = {}) => {
+      ttsTexts.push(String(args?.text ?? ''));
+      return { provider: { info: { audio: { encoding: 'pcm-s16le', sampleRate: 8000 } } } };
+    },
     async *synthesize() {
       yield pcm;
     },
@@ -43,7 +52,10 @@ function fakeCtx({ onSystem } = {}) {
   const stt = {
     resolve: () => ({}),
     async transcribe() {
-      return { text: '我明天下午想请你们来修空调，不急，回这个电话就行。' };
+      const defaultText = '我明天下午想请你们来修空调，不急，回这个电话就行。';
+      const text = sttTexts ? sttTexts[Math.min(sttIndex, sttTexts.length - 1)] : defaultText;
+      sttIndex += 1;
+      return { text };
     },
   };
   let calls = 0;
@@ -97,6 +109,7 @@ function fakeCtx({ onSystem } = {}) {
       return undefined;
     },
     llm,
+    ttsTexts,
   };
 }
 
@@ -149,6 +162,15 @@ test('customer AI reception completes a turn, records summary, reads memory into
     : []);
   notifier.setLiveTranscript = () => {};
   notifier.setLiveBroadcastText = () => {};
+  const pacedCalls = [];
+  notifier.sendLiveAudioPaced = async (callId, pcm) => {
+    pacedCalls.push({ callId, pcm });
+    if (pacedCalls.length === 1) {
+      // 第一次问候语播完后模拟对方说话。
+      setTimeout(() => dialog.afterFirstSpeech(), 120);
+    }
+    return 1;
+  };
   notifier.hangupLiveCall = async () => {
     if (dialog.state !== 'active') return false;
     dialog.state = 'ended';
@@ -189,6 +211,8 @@ test('customer AI reception completes a turn, records summary, reads memory into
     assert.equal(call.summary.callerName, '王总');
     assert.ok(call.turns.some((turn) => turn.role === 'caller' && turn.text.includes('修空调')));
     assert.ok(call.turns.some((turn) => turn.role === 'ai' && turn.text.includes('转告机主')));
+    assert.ok(pacedCalls.length >= 1, 'AI 语音应通过 SipNotifier 的绝对节拍器发送');
+    assert.ok(pacedCalls.every((item) => item.callId === 'call-1' && item.pcm.length > 0));
     assert.equal(found.thread.unread, true);
     assert.equal(found.thread.profile.name, '王总');
     assert.ok(systems.some((system) => system.includes('默认助理设定') && system.includes('称呼他王总') && system.includes('这位客户')));
@@ -402,4 +426,336 @@ test('chatComplete sends rebuildable assistant history through DSH llm.stream', 
   assert.equal(seen[0].provider, 'p');
   assert.equal(seen[0].model, 'm');
   assert.equal(seen[0].messages, history);
+});
+
+test('cached greeting audio skips repeated TTS synthesis and invalidates on voice change', async () => {
+  const ctx = fakeCtx();
+  let cfg = config({ inboundGreeting: '您好，这里是缓存测试。' });
+  const notifier = new EventEmitter();
+  const sent = [];
+  notifier.sendLiveAudioPaced = async (_callId, pcm) => {
+    sent.push(Buffer.from(pcm));
+    return 1;
+  };
+  notifier.setLiveBroadcastText = () => {};
+  const store = {
+    load: async () => {},
+    snapshot: () => ({ threads: [], ownerSessionId: '' }),
+    dispose: async () => {},
+  };
+  const reception = new AiReceptionService({ ctx, getConfig: () => cfg, notifier, store, log: () => {} });
+  try {
+    const run = { callId: 'cache-call', dialog: { state: 'active' }, controller: new AbortController() };
+    await reception._playSpeech(run, '您好，这里是缓存测试。', undefined, { cache: true });
+    await reception._playSpeech(run, '您好，这里是缓存测试。', undefined, { cache: true });
+    assert.equal(ctx.ttsTexts.filter((text) => text === '您好，这里是缓存测试。').length, 1);
+    assert.equal(sent.length, 2);
+    assert.deepEqual(sent[0], sent[1], '第二次应直接复用同一份电话 PCM');
+    // 音色/配置变化后 key 变化，必须重新合成，不能继续播旧音色。
+    cfg = config({ inboundGreeting: '您好，这里是缓存测试。', xiaomiTtsVoice: '另一个音色' });
+    await reception._playSpeech(run, '您好，这里是缓存测试。', undefined, { cache: true });
+    assert.equal(ctx.ttsTexts.filter((text) => text === '您好，这里是缓存测试。').length, 2);
+  } finally {
+    await reception.dispose();
+  }
+});
+
+test('owner task timeout carries diagnostics instead of silently dropping context', async () => {
+  const events = [
+    {
+      type: 'assistant/message',
+      data: {
+        message: {
+          content: [
+            { type: 'text', text: '我先看一下桌面的进出口数据。' },
+            { type: 'tool-call', toolName: 'pwsh' },
+          ],
+        },
+      },
+    },
+    { type: 'tool/result', data: { name: 'Get-ChildItem' } },
+  ];
+  let resolveIdle;
+  let idle = new Promise((resolve) => { resolveIdle = resolve; });
+  let cancelCount = 0;
+  const agent = {
+    session: { seq: 0, readEvents: async () => events },
+    followup() {},
+    whenIdle() { return idle; },
+    cancel() {
+      cancelCount += 1;
+      resolveIdle();
+      idle = Promise.resolve();
+    },
+  };
+  const session = new OwnerAgentSession({ ctx: {}, store: null, log: () => {} });
+  session._handle = { agent, dispose: async () => {} };
+  await assert.rejects(
+    () => session.ask('帮我看一下桌面上的数据', undefined, { timeoutMs: 60 }),
+    (error) => {
+      assert.match(error.message, /机主任务处理超时/);
+      assert.equal(error.failure.stage, 'owner-task');
+      assert.equal(error.failure.timeoutMs, 60);
+      assert.ok(error.failure.elapsedMs >= 40);
+      assert.match(error.failure.message, /已等待/);
+      assert.match(error.failure.context.join('\n'), /pwsh/);
+      assert.match(error.failure.context.join('\n'), /Get-ChildItem/);
+      assert.match(error.failure.context.join('\n'), /最近进展/);
+      return true;
+    },
+  );
+  assert.ok(cancelCount >= 1);
+  assert.deepEqual(summarizeAgentEvents(events).tools, ['pwsh', 'Get-ChildItem']);
+});
+
+function makeOwnerContext(createAgent, { sttTexts = null } = {}) {
+  const base = fakeCtx({ sttTexts });
+  const agents = { create: createAgent };
+  return {
+    get(name) {
+      if (name === 'agents') return agents;
+      if (name === 'agentDefaultModel') {
+        return { currentSelection: () => ({ provider: 'p', model: 'm' }) };
+      }
+      return base.get(name);
+    },
+    ttsTexts: base.ttsTexts,
+  };
+}
+
+async function startOwnerReception({ ctx, configOverrides = {}, onPaced = null }) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-ai-owner-'));
+  const file = path.join(dir, 'sessions.json');
+  const dialog = new FakeDialog();
+  const notifier = new EventEmitter();
+  const paced = [];
+  const broadcasts = [];
+  let hangupCalls = 0;
+  notifier.getLiveDialog = () => dialog;
+  notifier.getLiveCalls = () => (dialog.state === 'active'
+    ? [{ callId: 'owner-1', state: 'active', audioPayloadType: 0, ai: true }]
+    : []);
+  notifier.setLiveBroadcastText = (_callId, text) => {
+    broadcasts.push(String(text));
+  };
+  notifier.setLiveTranscript = () => {};
+  notifier.sendLiveAudioPaced = async (callId, pcm) => {
+    const item = {
+      callId,
+      pcm: Buffer.from(pcm),
+      afterText: broadcasts[broadcasts.length - 1] || '',
+    };
+    paced.push(item);
+    if (onPaced) onPaced({ ...item, count: paced.length, dialog });
+    else if (paced.length === 1) setTimeout(() => dialog.afterFirstSpeech(), 60);
+    return 1;
+  };
+  notifier.hangupLiveCall = async () => {
+    if (dialog.state !== 'active') return false;
+    hangupCalls += 1;
+    dialog.state = 'ended';
+    dialog.emit('end', 'local-bye');
+    notifier.emit('live-call', { callId: 'owner-1', state: 'ended', endedAt: new Date().toISOString() });
+    return true;
+  };
+  const cfg = config({
+    inboundGreeting: '您好，机主。',
+    aiOwnerPeers: '1001',
+    aiOwnerMaxTurns: 1,
+    aiOwnerMaxDurationMs: 300000,
+    listenTimeoutMs: 1000,
+    silenceTimeoutMs: 150,
+    ...configOverrides,
+  });
+  const store = new AiSessionStore({ getConfig: () => cfg, file });
+  const reception = new AiReceptionService({ ctx, getConfig: () => cfg, notifier, store, log: () => {} });
+  reception.startAiCall({
+    callId: 'owner-1',
+    call: { peer: '1001', peerAlias: '机主', answeredAt: new Date().toISOString() },
+  });
+  const finished = await waitFor(async () => {
+    await store.load();
+    const found = findCall(store.snapshot(), 'owner-1');
+    return Boolean(found && found.call.status !== 'talking');
+  }, 9000);
+  const found = findCall(store.snapshot(), 'owner-1');
+  return {
+    finished,
+    call: found?.call || null,
+    paced,
+    broadcasts,
+    get hangupCalls() {
+      return hangupCalls;
+    },
+    async cleanup() {
+      await reception.dispose();
+      await fs.rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+test('owner task plays wait prompt and hold audio while the agent is still working', async () => {
+  const resultText = '11 月进出口总额是 100 万元。';
+  const ctx = makeOwnerContext(async () => {
+    const events = [];
+    let resolveIdle;
+    const idle = new Promise((resolve) => { resolveIdle = resolve; });
+    setTimeout(() => {
+      events.push({
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'text', text: resultText }] } },
+      });
+      resolveIdle();
+    }, 1300);
+    return {
+      agent: {
+        session: { seq: 0, readEvents: async () => events },
+        followup() {},
+        whenIdle: () => idle,
+        cancel: () => {},
+      },
+      dispose: async () => {},
+    };
+  });
+  const fixture = await startOwnerReception({ ctx });
+  try {
+    // 真实 SipNotifier 的等待音频是 8 kHz PCM16 的固定切片，测试也校验其存在与内容。
+    assert.equal(getHoldMusicPcm8k().length, 8000 * 4 * 2);
+    assert.ok(getHoldMusicPcm8k().some((byte) => byte !== 0));
+    assert.equal(fixture.finished, true, '机主任务通话应正常结束');
+    assert.equal(fixture.call.status, 'done');
+    assert.equal(fixture.call.failure ?? null, null);
+    const progressIndex = fixture.broadcasts.findIndex((text) => text.includes('正在为您查询'));
+    const answerIndex = fixture.broadcasts.findIndex((text) => text === resultText);
+    assert.ok(progressIndex >= 0, '任务较慢时应先播等待提示语');
+    assert.ok(answerIndex > progressIndex, '等待提示语应先于最终结果');
+    assert.ok(fixture.paced.some((item) => item.pcm.length === HOLD_MUSIC_SLICE_BYTES), '等待期间应发送等待音');
+    const holdCount = fixture.paced.filter((item) => item.pcm.length === HOLD_MUSIC_SLICE_BYTES).length;
+    assert.ok(holdCount >= 1);
+    assert.ok(fixture.paced.every((item) => item.callId === 'owner-1'));
+    assert.ok(fixture.paced.some((item) => item.pcm.length < HOLD_MUSIC_SLICE_BYTES), '等待提示语与最终回答也应发送');
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test('hangup intent recognizes explicit farewells without ending on negated or task requests', () => {
+  for (const text of [
+    '好的，再见。',
+    '好的，谢谢。',
+    '先挂了吧',
+    '帮我挂了吧',
+    '拜拜',
+    'goodbye',
+    "that's all, hang up",
+  ]) {
+    assert.equal(isHangupIntent(text), true, `应识别为挂断意图：${text}`);
+  }
+  for (const text of [
+    '先别挂，我还有事',
+    '别挂断',
+    '等一下，我还有问题',
+    '帮我查一下“再见”这个词',
+    '帮我看一下天气，看完再说再见',
+    '这首歌叫《再见》',
+    '请问再见英语怎么说',
+  ]) {
+    assert.equal(isHangupIntent(text), false, `不应识别为挂断意图：${text}`);
+  }
+});
+
+test('owner call says goodbye and hangs up after caller farewell without starting another agent turn', async () => {
+  const resultText = '微博热搜前三名是甲、乙、丙。';
+  const tasks = [];
+  let followupCount = 0;
+  const ctx = makeOwnerContext(async () => {
+    const events = [];
+    let resolveIdle;
+    const idle = new Promise((resolve) => { resolveIdle = resolve; });
+    setTimeout(() => {
+      events.push({
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'text', text: resultText }] } },
+      });
+      resolveIdle();
+    }, 120);
+    return {
+      agent: {
+        session: { seq: 0, readEvents: async () => events },
+        followup(message) {
+          followupCount += 1;
+          tasks.push(message);
+        },
+        whenIdle: () => idle,
+        cancel: () => {},
+      },
+      dispose: async () => {},
+    };
+  }, { sttTexts: ['帮我看一下微博热搜前三名。', '好的，再见。'] });
+  const fixture = await startOwnerReception({
+    ctx,
+    configOverrides: { aiOwnerMaxTurns: 3, listenTimeoutMs: 2000, silenceTimeoutMs: 150 },
+    onPaced: ({ count, afterText, dialog }) => {
+      // 问候语后模拟第一轮任务请求；最终结果播完后模拟来电人道别。
+      if (count === 1 || afterText === resultText) setTimeout(() => dialog.afterFirstSpeech(), 30);
+    },
+  });
+  try {
+    assert.equal(fixture.finished, true, '道别后的机主通话应自动结束');
+    assert.equal(fixture.call.status, 'done');
+    assert.equal(followupCount, 1, '道别语不应再送给机主 agent 当成新任务');
+    const aiTexts = fixture.call.turns.filter((turn) => turn.role === 'ai').map((turn) => turn.text);
+    assert.equal(aiTexts[aiTexts.length - 1], '好的，再见。');
+    assert.equal(fixture.broadcasts[fixture.broadcasts.length - 1], '好的，再见。');
+    assert.ok(fixture.hangupCalls >= 1, '播报道别后必须由 Host 主动挂断，不能等待对端 BYE');
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test('owner task failure stores stage, message and execution context for the UI', async () => {
+  const ctx = makeOwnerContext(async () => {
+    const events = [
+      {
+        type: 'assistant/message',
+        data: {
+          message: {
+            content: [
+              { type: 'text', text: '正在检查桌面上的文件。' },
+              { type: 'tool-call', toolName: 'pwsh' },
+            ],
+          },
+        },
+      },
+      { type: 'tool/result', data: { name: 'python' } },
+    ];
+    return {
+      agent: {
+        session: { seq: 0, readEvents: async () => events },
+        followup() {},
+        whenIdle: async () => {
+          throw new Error('模型服务暂时不可用。');
+        },
+        cancel: () => {},
+      },
+      dispose: async () => {},
+    };
+  });
+  const fixture = await startOwnerReception({ ctx });
+  try {
+    assert.equal(fixture.finished, true, '失败的机主任务也应正常收尾');
+    assert.equal(fixture.call.status, 'failed');
+    assert.match(fixture.call.summaryError, /模型服务暂时不可用/);
+    assert.equal(fixture.call.failure.stage, 'owner-task');
+    assert.match(fixture.call.failure.message, /模型服务暂时不可用/);
+    assert.deepEqual(fixture.call.failure.context, [
+      '已调用工具：pwsh、python',
+      '最近进展：正在检查桌面上的文件。',
+    ]);
+    assert.ok(fixture.call.dshSessionId, '机主任务应保留 DSH 会话 id');
+    assert.ok(fixture.call.turns.some((turn) => turn.role === 'caller' && turn.text.includes('修空调')));
+    assert.ok(fixture.call.turns.some((turn) => turn.role === 'system' && turn.text.includes('机主任务失败')));
+  } finally {
+    await fixture.cleanup();
+  }
 });

@@ -1629,6 +1629,77 @@
         line-height: 1.5;
         overflow-wrap: anywhere;
       }
+      .sip-phone .sip-phone-ai-failure-toggle {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+        width: 100%;
+        min-width: 0;
+        padding: 8px 10px;
+        border: 1px solid color-mix(in srgb, #b45309 35%, var(--sip-line));
+        border-radius: 10px;
+        background: color-mix(in srgb, #b45309 8%, transparent);
+        font: inherit;
+        font-size: 12px;
+        line-height: 1.5;
+        text-align: left;
+        cursor: pointer;
+      }
+      .sip-phone .sip-phone-ai-failure-toggle:hover,
+      .sip-phone .sip-phone-ai-failure-toggle:focus-visible {
+        border-color: #b45309;
+      }
+      .sip-phone .sip-phone-ai-failure-toggle:focus-visible {
+        outline: 2px solid color-mix(in srgb, #b45309 55%, transparent);
+        outline-offset: 2px;
+      }
+      .sip-phone .sip-phone-ai-warning-text {
+        min-width: 0;
+        flex: 1 1 auto;
+        overflow-wrap: anywhere;
+      }
+      .sip-phone .sip-phone-ai-warning-action {
+        flex: 0 0 auto;
+        color: var(--sip-text);
+        font-weight: 650;
+        white-space: nowrap;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+      }
+      .sip-phone .sip-phone-ai-failure {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        padding: 10px;
+        border: 1px solid var(--sip-line);
+        border-radius: 10px;
+        background: color-mix(in srgb, var(--sip-ink) 35%, transparent);
+        color: var(--sip-text);
+        font-size: 12px;
+        line-height: 1.55;
+      }
+      .sip-phone .sip-phone-ai-failure-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 4px;
+        min-width: 0;
+        overflow-wrap: anywhere;
+        word-break: break-word;
+      }
+      .sip-phone .sip-phone-ai-failure-row strong {
+        flex: 0 0 auto;
+        color: var(--sip-text);
+        font-weight: 650;
+      }
+      .sip-phone .sip-phone-ai-failure-row span {
+        min-width: 0;
+        white-space: pre-wrap;
+      }
+      .sip-phone .sip-phone-ai-failure-row.is-context {
+        flex-direction: column;
+        gap: 2px;
+      }
       .sip-phone .sip-phone-ai-summary {
         display: flex;
         flex-direction: column;

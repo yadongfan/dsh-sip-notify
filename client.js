@@ -368,6 +368,25 @@ window.__ModuleLoader__.load({
       phoneAiMemoryAiChars: '{chars} 字',
       phoneAiMemoryPreviewOver: '已超出 {max} 字上限，请精简后再应用。',
       phoneAiSummaryFailed: '概要未生成',
+      phoneAiViewFailure: '查看失败详情',
+      phoneAiHideFailure: '收起',
+      phoneAiFailureTitle: '失败详情',
+      phoneAiFailureFallback: '通话异常，需要查看',
+      phoneAiFailureStage: '失败阶段',
+      phoneAiFailureMessage: '失败原因',
+      phoneAiFailureTime: '发生时间',
+      phoneAiFailureElapsed: '已耗时',
+      phoneAiFailureLimit: '时间上限',
+      phoneAiFailureRequest: '请求内容',
+      phoneAiFailureContext: '执行上下文',
+      phoneAiFailureSession: 'DSH 会话',
+      phoneAiStageOwnerTask: '机主任务执行',
+      phoneAiStageCapture: '收音',
+      phoneAiStageModel: '模型调用',
+      phoneAiStageTts: '语音合成',
+      phoneAiStageSummary: '概要生成',
+      phoneAiStageNoRequest: '未获取到请求',
+      phoneAiStageUnexpected: '通话异常',
       phoneAiBack: '返回列表',
       phoneAiSessionBadge: '待处理',
       phoneAiRoleCaller: '对方',
@@ -814,6 +833,25 @@ window.__ModuleLoader__.load({
       phoneAiMemoryAiChars: '{chars} chars',
       phoneAiMemoryPreviewOver: 'Exceeds the {max}-character limit. Shorten it before applying.',
       phoneAiSummaryFailed: 'No summary',
+      phoneAiViewFailure: 'View failure details',
+      phoneAiHideFailure: 'Hide',
+      phoneAiFailureTitle: 'Failure details',
+      phoneAiFailureFallback: 'Call failed; review needed',
+      phoneAiFailureStage: 'Stage',
+      phoneAiFailureMessage: 'Reason',
+      phoneAiFailureTime: 'Time',
+      phoneAiFailureElapsed: 'Elapsed',
+      phoneAiFailureLimit: 'Time limit',
+      phoneAiFailureRequest: 'Request',
+      phoneAiFailureContext: 'Context',
+      phoneAiFailureSession: 'DSH session',
+      phoneAiStageOwnerTask: 'Owner task',
+      phoneAiStageCapture: 'Audio capture',
+      phoneAiStageModel: 'Model call',
+      phoneAiStageTts: 'Speech synthesis',
+      phoneAiStageSummary: 'Summary generation',
+      phoneAiStageNoRequest: 'No request captured',
+      phoneAiStageUnexpected: 'Unexpected error',
       phoneAiBack: 'Back to list',
       phoneAiSessionBadge: 'Pending',
       phoneAiRoleCaller: 'Caller',
@@ -4149,6 +4187,77 @@ window.__ModuleLoader__.load({
         line-height: 1.5;
         overflow-wrap: anywhere;
       }
+      .sip-phone .sip-phone-ai-failure-toggle {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+        width: 100%;
+        min-width: 0;
+        padding: 8px 10px;
+        border: 1px solid color-mix(in srgb, #b45309 35%, var(--sip-line));
+        border-radius: 10px;
+        background: color-mix(in srgb, #b45309 8%, transparent);
+        font: inherit;
+        font-size: 12px;
+        line-height: 1.5;
+        text-align: left;
+        cursor: pointer;
+      }
+      .sip-phone .sip-phone-ai-failure-toggle:hover,
+      .sip-phone .sip-phone-ai-failure-toggle:focus-visible {
+        border-color: #b45309;
+      }
+      .sip-phone .sip-phone-ai-failure-toggle:focus-visible {
+        outline: 2px solid color-mix(in srgb, #b45309 55%, transparent);
+        outline-offset: 2px;
+      }
+      .sip-phone .sip-phone-ai-warning-text {
+        min-width: 0;
+        flex: 1 1 auto;
+        overflow-wrap: anywhere;
+      }
+      .sip-phone .sip-phone-ai-warning-action {
+        flex: 0 0 auto;
+        color: var(--sip-text);
+        font-weight: 650;
+        white-space: nowrap;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+      }
+      .sip-phone .sip-phone-ai-failure {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        padding: 10px;
+        border: 1px solid var(--sip-line);
+        border-radius: 10px;
+        background: color-mix(in srgb, var(--sip-ink) 35%, transparent);
+        color: var(--sip-text);
+        font-size: 12px;
+        line-height: 1.55;
+      }
+      .sip-phone .sip-phone-ai-failure-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 4px;
+        min-width: 0;
+        overflow-wrap: anywhere;
+        word-break: break-word;
+      }
+      .sip-phone .sip-phone-ai-failure-row strong {
+        flex: 0 0 auto;
+        color: var(--sip-text);
+        font-weight: 650;
+      }
+      .sip-phone .sip-phone-ai-failure-row span {
+        min-width: 0;
+        white-space: pre-wrap;
+      }
+      .sip-phone .sip-phone-ai-failure-row.is-context {
+        flex-direction: column;
+        gap: 2px;
+      }
       .sip-phone .sip-phone-ai-summary {
         display: flex;
         flex-direction: column;
@@ -6578,6 +6687,7 @@ window.__ModuleLoader__.load({
       const [dialMessage, setDialMessage] = useState('');
       const [aiSelectedThread, setAiSelectedThread] = useState('');
       const [aiExpanded, setAiExpanded] = useState({});
+      const [aiFailureExpanded, setAiFailureExpanded] = useState({});
       const [aiMemoryText, setAiMemoryText] = useState('');
       const [aiMemoryEditId, setAiMemoryEditId] = useState('');
       const [aiMemoryEditText, setAiMemoryEditText] = useState('');
@@ -7387,12 +7497,34 @@ window.__ModuleLoader__.load({
         if (status === 'done') return t('phoneAiHandled');
         return t('phoneAiTalking');
       };
+      const aiFailureStageLabel = (stage) => {
+        if (stage === 'owner-task') return t('phoneAiStageOwnerTask');
+        if (stage === 'capture') return t('phoneAiStageCapture');
+        if (stage === 'model') return t('phoneAiStageModel');
+        if (stage === 'tts') return t('phoneAiStageTts');
+        if (stage === 'summary') return t('phoneAiStageSummary');
+        if (stage === 'no-request') return t('phoneAiStageNoRequest');
+        if (stage === 'unexpected') return t('phoneAiStageUnexpected');
+        return String(stage || t('phoneAiStageUnexpected'));
+      };
       const renderAiCallCard = (call) => {
         const expanded = aiExpanded[call.id] === true;
+        const failureOpen = aiFailureExpanded[call.id] === true;
         const summary = call.summary || null;
         const turns = Array.isArray(call.turns) ? call.turns : [];
         const isOwner = call.mode === 'owner';
         const status = call.status || 'talking';
+        const failure = call.failure && typeof call.failure === 'object' ? call.failure : null;
+        const failureMessage = call.summaryError || failure?.message || '';
+        const callerRequest = turns.filter((turn) => turn.role === 'caller' && turn.text)
+          .map((turn) => turn.text).join('；') || summary?.request || '';
+        const failureRow = (label, value, className = '') => (value
+          ? h('div', { className: `sip-phone-ai-failure-row${className ? ` ${className}` : ''}` },
+            h('strong', null, `${label}：`),
+            h('span', null, value))
+          : null);
+        const failureStage = failure?.stage
+          || (status === 'failed' ? (isOwner ? 'owner-task' : 'unexpected') : '');
         return h('article', { key: call.id, className: 'sip-phone-ai-call' },
           h('div', { className: 'sip-phone-ai-call-head' },
             h('span', { className: `sip-phone-ai-status is-${status}` }, aiStatusLabel(status)),
@@ -7400,7 +7532,36 @@ window.__ModuleLoader__.load({
             call.durationMs ? h('span', { className: 'sip-phone-ai-meta' }, formatCallDuration(call.durationMs)) : null,
             isOwner ? h('span', { className: 'sip-phone-ai-tag' }, t('phoneAiOwner')) : null,
             call.takenOver ? h('span', { className: 'sip-phone-ai-meta' }, `· ${t('phoneAiTakeover')} ${formatCallTime(call.takenOverAt)}`) : null),
-          call.summaryError ? h('p', { className: 'sip-phone-ai-warning' }, call.summaryError) : null,
+          (failureMessage || status === 'failed')
+            ? h('button', {
+              type: 'button',
+              className: `sip-phone-ai-warning sip-phone-ai-failure-toggle${failureOpen ? ' is-open' : ''}`,
+              'aria-expanded': failureOpen,
+              onClick: () => setAiFailureExpanded((prev) => ({ ...prev, [call.id]: !prev[call.id] })),
+            },
+              h('span', { className: 'sip-phone-ai-warning-text' }, failureMessage || t('phoneAiFailureFallback')),
+              h('span', { className: 'sip-phone-ai-warning-action' },
+                failureOpen ? t('phoneAiHideFailure') : t('phoneAiViewFailure')))
+            : null,
+          failureOpen
+            ? h('div', {
+              className: 'sip-phone-ai-failure',
+              role: 'region',
+              'aria-label': t('phoneAiFailureTitle'),
+            },
+              failureRow(t('phoneAiFailureStage'), failureStage ? aiFailureStageLabel(failureStage) : ''),
+              failureRow(t('phoneAiFailureMessage'), failure?.message || failureMessage),
+              failureRow(t('phoneAiFailureTime'), failure?.at ? formatCallTime(failure.at) : ''),
+              failureRow(t('phoneAiFailureElapsed'), failure?.elapsedMs ? formatCallDuration(failure.elapsedMs) : ''),
+              failureRow(t('phoneAiFailureLimit'), failure?.timeoutMs ? formatCallDuration(failure.timeoutMs) : ''),
+              failureRow(t('phoneAiFailureRequest'), callerRequest),
+              failureRow(
+                t('phoneAiFailureContext'),
+                Array.isArray(failure?.context) && failure.context.length > 0 ? failure.context.join('\n') : '',
+                'is-context',
+              ),
+              failureRow(t('phoneAiFailureSession'), call.dshSessionId || ''))
+            : null,
           summary
             ? h('div', { className: 'sip-phone-ai-summary' },
               summary.request ? h('div', { className: 'sip-phone-ai-field' }, h('strong', null, `${t('phoneAiRequest')}：`), summary.request) : null,
