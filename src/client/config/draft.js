@@ -108,6 +108,7 @@
         aiDelayedAnswerSec: text(config.aiDelayedAnswerSec ?? AI_DEFAULTS.aiDelayedAnswerSec),
         aiReceptionPrompt: text(config.aiReceptionPrompt ?? AI_DEFAULTS.aiReceptionPrompt),
         aiReplyMaxChars: text(config.aiReplyMaxChars ?? AI_DEFAULTS.aiReplyMaxChars),
+        aiSmsReplyMaxChars: text(config.aiSmsReplyMaxChars ?? AI_DEFAULTS.aiSmsReplyMaxChars),
         aiMaxTurns: text(config.aiMaxTurns ?? AI_DEFAULTS.aiMaxTurns),
         aiMaxDurationMs: text(config.aiMaxDurationMs ?? AI_DEFAULTS.aiMaxDurationMs),
         aiTakeoverAnnouncement: text(config.aiTakeoverAnnouncement ?? AI_DEFAULTS.aiTakeoverAnnouncement),

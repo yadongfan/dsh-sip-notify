@@ -1037,9 +1037,18 @@ test('the contact manager creates, edits, and deletes contacts through Host acti
       actions.push(body);
       if (body.action === 'contact-save') {
         const input = body.contact;
-        const existing = state.contacts.find((item) => (
-          (input.id && item.id === input.id) || (!input.id && item.number === input.number)
-        )) || null;
+        const existing = input.id
+          ? state.contacts.find((item) => item.id === input.id) || null
+          : null;
+        if (input.id && !existing) {
+          return Response.json({ ok: false, error: '要编辑的联系人不存在。' });
+        }
+        const duplicate = state.contacts.find((item) => (
+          item.number === input.number && item.id !== existing?.id
+        ));
+        if (duplicate) {
+          return Response.json({ ok: false, error: `号码 ${input.number} 已登记给「${duplicate.name}」。` });
+        }
         const record = {
           id: input.id || existing?.id || `c-${input.number}`,
           alias: existing?.alias || '',
@@ -1049,6 +1058,30 @@ test('the contact manager creates, edits, and deletes contacts through Host acti
           note: input.note || '',
           source: existing?.alias ? 'both' : 'book',
         };
+        if (existing && existing.number !== input.number) {
+          // 与 Host 一样：改号时三开关状态整体跟随联系人，新号码原有状态被替换。
+          const oldNumber = existing.number;
+          const owners = splitList(state.aiOwnerPeers);
+          const allow = splitList(state.aiAnswerAllowlist);
+          state.aiOwnerPeers = (owners.includes(oldNumber)
+            ? [...new Set([...owners.filter((value) => value !== oldNumber), input.number])]
+            : owners.filter((value) => value !== input.number)).join(',');
+          state.aiAnswerAllowlist = (allow.includes(oldNumber)
+            ? [...new Set([...allow.filter((value) => value !== oldNumber), input.number])]
+            : allow.filter((value) => value !== input.number)).join(',');
+          const smsPeers = { ...state.aiSmsPeers };
+          const smsOn = smsPeers[oldNumber]?.enabled === true;
+          delete smsPeers[oldNumber];
+          if (smsOn) smsPeers[input.number] = { enabled: true };
+          else delete smsPeers[input.number];
+          state.aiSmsPeers = smsPeers;
+          const phonePeers = { ...state.aiPhonePeers };
+          const blocked = phonePeers[oldNumber]?.enabled === false;
+          delete phonePeers[oldNumber];
+          if (blocked) phonePeers[input.number] = { enabled: false };
+          else delete phonePeers[input.number];
+          state.aiPhonePeers = phonePeers;
+        }
         state = {
           ...state,
           contacts: existing
@@ -1163,6 +1196,521 @@ test('the contact manager creates, edits, and deletes contacts through Host acti
     else globalThis.fetch = originalFetch;
   }
 });
+
+// 联系人卡片三开关（机主 / AI 短信 / AI 电话）：收在操作栏删除按钮后做成小状态开关，
+// 短信会话头部只保留跳转联系人设置的姓名/号码链接；机主开启时电话与短信锁定为开。
+test('contact cards keep compact AI switches after delete and SMS headers link to contact settings', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  const splitList = (raw) => String(raw || '')
+    .split(/[\s,，;；]+/)
+    .map((value) => value.trim())
+    .filter(Boolean);
+  let state = {
+    ok: true,
+    live: [],
+    incoming: [],
+    contacts: [{
+      id: 'c-1001',
+      alias: '店长',
+      number: '1001',
+      name: '店长',
+      organization: '',
+      note: '',
+      source: 'recipient',
+      aiOwnerEnabled: false,
+      aiPhoneEnabled: true,
+      aiSmsEnabled: false,
+    }],
+    messages: [],
+    calls: [],
+    missed: [],
+    features: { inbound: true, sms: true },
+    aiModeEnabled: false,
+    aiAnswerScope: 'all',
+    aiAnswerAllowlist: '',
+    aiOwnerPeers: '',
+    aiPhonePeers: {},
+    aiSmsPeers: {},
+  };
+  // 模拟 Host：机主写 aiOwnerPeers 并隐含电话与短信（且清除屏蔽）；AI 电话联动白名单与
+  // 按号码屏蔽表；AI 短信写 aiSmsPeers。联系人的三个展示字段随状态重新推导。
+  const applySwitches = () => {
+    const owners = splitList(state.aiOwnerPeers);
+    const allow = splitList(state.aiAnswerAllowlist);
+    state.contacts = state.contacts.map((item) => {
+      const owner = owners.includes(item.number);
+      const blocked = state.aiPhonePeers[item.number]?.enabled === false;
+      const phone = owner
+        || allow.includes(item.number)
+        || (state.aiAnswerScope === 'allowlist' ? false : !blocked);
+      return {
+        ...item,
+        aiOwnerEnabled: owner,
+        aiPhoneEnabled: phone,
+        aiSmsEnabled: owner || state.aiSmsPeers[item.number]?.enabled === true,
+      };
+    });
+  };
+  const actions = [];
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).includes('/api/sip-notify/action')) {
+      const body = JSON.parse(init.body);
+      actions.push(body);
+      if (body.action === 'contact-save') {
+        const input = body.contact;
+        const existing = input.id
+          ? state.contacts.find((item) => item.id === input.id) || null
+          : null;
+        if (input.id && !existing) {
+          return Response.json({ ok: false, error: '要编辑的联系人不存在。' });
+        }
+        const duplicate = state.contacts.find((item) => (
+          item.number === input.number && item.id !== existing?.id
+        ));
+        if (duplicate) {
+          return Response.json({ ok: false, error: `号码 ${input.number} 已登记给「${duplicate.name}」。` });
+        }
+        const record = {
+          id: input.id || existing?.id || `c-${input.number}`,
+          alias: existing?.alias || '',
+          number: input.number,
+          name: input.name,
+          organization: input.organization || '',
+          note: input.note || '',
+          source: existing?.alias ? 'both' : 'book',
+        };
+        if (existing && existing.number !== input.number) {
+          // 与 Host 一样：改号时三开关状态整体跟随联系人，新号码原有状态被替换。
+          const oldNumber = existing.number;
+          const owners = splitList(state.aiOwnerPeers);
+          const allow = splitList(state.aiAnswerAllowlist);
+          state.aiOwnerPeers = (owners.includes(oldNumber)
+            ? [...new Set([...owners.filter((value) => value !== oldNumber), input.number])]
+            : owners.filter((value) => value !== input.number)).join(',');
+          state.aiAnswerAllowlist = (allow.includes(oldNumber)
+            ? [...new Set([...allow.filter((value) => value !== oldNumber), input.number])]
+            : allow.filter((value) => value !== input.number)).join(',');
+          const smsPeers = { ...state.aiSmsPeers };
+          const smsOn = smsPeers[oldNumber]?.enabled === true;
+          delete smsPeers[oldNumber];
+          if (smsOn) smsPeers[input.number] = { enabled: true };
+          else delete smsPeers[input.number];
+          state.aiSmsPeers = smsPeers;
+          const phonePeers = { ...state.aiPhonePeers };
+          const blocked = phonePeers[oldNumber]?.enabled === false;
+          delete phonePeers[oldNumber];
+          if (blocked) phonePeers[input.number] = { enabled: false };
+          else delete phonePeers[input.number];
+          state.aiPhonePeers = phonePeers;
+        }
+        state = {
+          ...state,
+          contacts: existing
+            ? state.contacts.map((item) => (item === existing ? { ...item, ...record } : item))
+            : [...state.contacts, record],
+        };
+        applySwitches();
+        return Response.json({ ok: true, contact: record });
+      }
+      if (body.action === 'contact-delete') {
+        const removed = state.contacts.find((item) => item.id === body.id);
+        if (!removed) return Response.json({ ok: false, error: '要删除的联系人不存在。' });
+        const smsPeers = { ...state.aiSmsPeers };
+        const phonePeers = { ...state.aiPhonePeers };
+        delete smsPeers[removed.number];
+        delete phonePeers[removed.number];
+        state = {
+          ...state,
+          contacts: state.contacts.filter((item) => item.id !== body.id),
+          aiSmsPeers: smsPeers,
+          aiPhonePeers: phonePeers,
+          aiOwnerPeers: splitList(state.aiOwnerPeers).filter((value) => value !== removed.number).join(','),
+          aiAnswerAllowlist: splitList(state.aiAnswerAllowlist).filter((value) => value !== removed.number).join(','),
+        };
+        applySwitches();
+        return Response.json({ ok: true });
+      }
+      if (body.action === 'set-ai-owner') {
+        const list = splitList(state.aiOwnerPeers);
+        state.aiOwnerPeers = body.enabled
+          ? [...new Set([...list, body.number])].join(',')
+          : list.filter((value) => value !== body.number).join(',');
+        if (body.enabled) {
+          const peers = { ...state.aiPhonePeers };
+          delete peers[body.number];
+          state.aiPhonePeers = peers;
+        }
+        applySwitches();
+        return Response.json({ ok: true, number: body.number, enabled: body.enabled, persisted: true });
+      }
+      if (body.action === 'set-ai-phone') {
+        const allow = splitList(state.aiAnswerAllowlist);
+        state.aiAnswerAllowlist = body.enabled
+          ? [...new Set([...allow, body.number])].join(',')
+          : allow.filter((value) => value !== body.number).join(',');
+        const peers = { ...state.aiPhonePeers };
+        if (body.enabled) delete peers[body.number];
+        else peers[body.number] = { enabled: false };
+        state.aiPhonePeers = peers;
+        applySwitches();
+        return Response.json({ ok: true, number: body.number, enabled: body.enabled, persisted: true });
+      }
+      if (body.action === 'set-ai-sms') {
+        const peers = { ...state.aiSmsPeers };
+        if (body.enabled) peers[body.number] = { enabled: true };
+        else delete peers[body.number];
+        state.aiSmsPeers = peers;
+        applySwitches();
+        return Response.json({ ok: true, number: body.number, enabled: body.enabled });
+      }
+      return Response.json({ ok: true });
+    }
+    return Response.json(state);
+  };
+  const fullText = (node) => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (!node || !Array.isArray(node.children)) return '';
+    return node.children.map(fullText).join(' ');
+  };
+  let renderer;
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const tabButton = (label) => renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-tab') && node.children.join('') === label
+    ));
+    const cards = () => renderer.root.findAllByType('article')
+      .filter((node) => String(node.props.className || '').includes('sip-phone-contact-card'));
+    const cardByText = (text) => cards().find((node) => fullText(node).includes(text));
+    const switchesIn = (scope) => scope.findAll((node) => (
+      node.type === 'button' && String(node.props.className || '').includes('sip-phone-ai-switch')
+    ));
+    const switchNamed = (scope, label) => switchesIn(scope).find((node) => (
+      node.props['aria-label'] === label
+    ));
+    const settle = async () => {
+      await TestRenderer.act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    };
+    const inputByPlaceholder = (placeholder) => renderer.root.findAllByType('input')
+      .find((node) => node.props.placeholder === placeholder);
+    const clickButton = async (node) => {
+      await TestRenderer.act(async () => {
+        node.props.onClick();
+      });
+      await settle();
+    };
+
+    // 联系人卡片自带三个状态开关；表单不再有勾选框，改为「AI接管设置」三开关。
+    await TestRenderer.act(async () => {
+      tabButton('联系人').props.onClick();
+    });
+    assert.equal(renderer.root.findAllByType('input').some((node) => node.props.type === 'checkbox'), false);
+    const formSection = () => renderer.root.findAllByType('section')[0];
+    assert.match(fullText(formSection()), /AI接管设置/);
+    assert.doesNotMatch(fullText(formSection()), /保存后可在右侧/);
+    assert.deepEqual(switchesIn(formSection()).map((node) => node.props['aria-label']), ['机主', 'AI 短信', 'AI 电话']);
+    assert.equal(switchesIn(formSection()).every((node) => node.props.disabled === false), true);
+    const shopCard = () => cardByText('店长');
+    const actionButtons = (card) => card.findAllByType('button');
+    const shopActions = actionButtons(shopCard());
+    assert.deepEqual(switchesIn(shopCard()).map((node) => node.props['aria-label']), ['机主', 'AI 短信', 'AI 电话']);
+    // 三个开关直接排在删除按钮后面，不再占一块独立的 AI 接管面板。
+    assert.equal(shopActions[3].children.join(''), '删除');
+    assert.equal(shopActions.slice(-3).every((node) => String(node.props.className).includes('sip-phone-ai-switch')), true);
+    assert.equal(renderer.root.findAll((node) => String(node.props?.className || '').includes('sip-phone-ai-panel')).length, 0);
+    assert.equal(switchNamed(shopCard(), '机主').props['aria-checked'], false);
+    assert.equal(switchNamed(shopCard(), 'AI 短信').props['aria-checked'], false);
+    assert.equal(switchNamed(shopCard(), 'AI 电话').props['aria-checked'], true);
+    assert.equal(switchNamed(shopCard(), 'AI 短信').props.disabled, false);
+    assert.doesNotMatch(fullText(shopCard()), /来电由 AI 接听，来信由人工处理/);
+
+    // 保存新联系人只提交资料，不再顺带改写 AI 开关。
+    await TestRenderer.act(async () => {
+      inputByPlaceholder('输入 SIP 号码或分机号').props.onChange({ target: { value: '2002' } });
+      inputByPlaceholder('例如：王经理').props.onChange({ target: { value: '李工' } });
+    });
+    await clickButton(buttonByText(renderer.root, '保存联系人'));
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0].action, 'contact-save');
+    assert.equal(Object.prototype.hasOwnProperty.call(actions[0], 'aiSms'), false);
+    assert.deepEqual(actions[0].contact, {
+      number: '2002',
+      name: '李工',
+      organization: '',
+      note: '',
+    });
+    const liCard = () => cardByText('李工');
+    assert.ok(liCard());
+    // 默认接听范围「全部来电」：新联系人 AI 电话默认开，AI 短信默认关。
+    assert.equal(switchNamed(liCard(), '机主').props['aria-checked'], false);
+    assert.equal(switchNamed(liCard(), 'AI 短信').props['aria-checked'], false);
+    assert.equal(switchNamed(liCard(), 'AI 电话').props['aria-checked'], true);
+
+    // 卡片上打开 AI 短信：直接发 set-ai-sms，状态随之变化。
+    await clickButton(switchNamed(liCard(), 'AI 短信'));
+    assert.equal(actions[1].action, 'set-ai-sms');
+    assert.equal(actions[1].number, '2002');
+    assert.equal(actions[1].enabled, true);
+    assert.equal(switchNamed(liCard(), 'AI 短信').props['aria-checked'], true);
+
+    // 卡片上关闭 AI 电话：发 set-ai-phone，写入按号码屏蔽。
+    await clickButton(switchNamed(liCard(), 'AI 电话'));
+    assert.equal(actions[2].action, 'set-ai-phone');
+    assert.equal(actions[2].number, '2002');
+    assert.equal(actions[2].enabled, false);
+    assert.deepEqual(state.aiPhonePeers['2002'], { enabled: false });
+    assert.equal(switchNamed(liCard(), 'AI 电话').props['aria-checked'], false);
+
+    // 打开机主：写回 aiOwnerPeers，电话与短信两个开关锁定为开，点击不再发动作。
+    await clickButton(switchNamed(liCard(), '机主'));
+    assert.equal(actions[3].action, 'set-ai-owner');
+    assert.equal(actions[3].number, '2002');
+    assert.equal(actions[3].enabled, true);
+    assert.equal(state.aiOwnerPeers, '2002');
+    assert.equal(state.aiPhonePeers['2002'], undefined);
+    assert.equal(switchNamed(liCard(), '机主').props['aria-checked'], true);
+    assert.equal(switchNamed(liCard(), 'AI 短信').props['aria-checked'], true);
+    assert.equal(switchNamed(liCard(), 'AI 电话').props['aria-checked'], true);
+    assert.equal(switchNamed(liCard(), 'AI 短信').props.disabled, true);
+    assert.equal(switchNamed(liCard(), 'AI 电话').props.disabled, true);
+    await TestRenderer.act(async () => {
+      switchNamed(liCard(), 'AI 电话').props.onClick();
+    });
+    await settle();
+    assert.equal(actions.length, 4);
+
+    // 取消机主后恢复按号码/默认范围状态：之前打开的 AI 短信仍然保留，两个开关恢复可单独调整。
+    await clickButton(switchNamed(liCard(), '机主'));
+    assert.equal(actions[4].action, 'set-ai-owner');
+    assert.equal(actions[4].number, '2002');
+    assert.equal(actions[4].enabled, false);
+    assert.equal(state.aiOwnerPeers, '');
+    assert.equal(switchNamed(liCard(), '机主').props['aria-checked'], false);
+    assert.equal(switchNamed(liCard(), 'AI 短信').props['aria-checked'], true);
+    assert.equal(switchNamed(liCard(), 'AI 电话').props['aria-checked'], true);
+    assert.equal(switchNamed(liCard(), 'AI 短信').props.disabled, false);
+    assert.equal(switchNamed(liCard(), 'AI 电话').props.disabled, false);
+
+    // 编辑联系人表单同样显示「AI接管设置」三开关，并与右侧卡片联动。
+    await clickButton(buttonByText(shopCard(), '编辑'));
+    assert.match(fullText(formSection()), /编辑联系人/);
+    assert.deepEqual(switchesIn(formSection()).map((node) => node.props['aria-label']), ['机主', 'AI 短信', 'AI 电话']);
+    assert.equal(switchNamed(formSection(), 'AI 电话').props.disabled, false);
+    assert.equal(switchNamed(formSection(), 'AI 电话').props['aria-checked'], true);
+    await clickButton(switchNamed(formSection(), 'AI 短信'));
+    assert.equal(actions[5].action, 'set-ai-sms');
+    assert.equal(actions[5].number, '1001');
+    assert.equal(actions[5].enabled, true);
+    assert.equal(switchNamed(formSection(), 'AI 短信').props['aria-checked'], true);
+    assert.equal(switchNamed(shopCard(), 'AI 短信').props['aria-checked'], true);
+
+    // 短信界面不再重复放三开关，头部姓名/号码改成打开联系人设置的链接。
+    await TestRenderer.act(async () => {
+      tabButton('短信').props.onClick();
+    });
+    const smsNumberInput = () => renderer.root.findAllByType('input')
+      .find((node) => node.props.placeholder === '输入号码或选择联系人');
+    await TestRenderer.act(async () => {
+      smsNumberInput().props.onChange({ target: { value: '2002' } });
+    });
+    assert.equal(switchesIn(renderer.root).length, 0);
+    const conversationLink = () => renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-conversation-link')
+    ));
+    assert.match(fullText(conversationLink()), /李工/);
+    assert.equal(conversationLink().props.title, '打开联系人设置');
+    await clickButton(conversationLink());
+    // 已有联系人：跳到联系人页并直接打开编辑表单。
+    assert.equal(inputByPlaceholder('输入 SIP 号码或分机号').props.value, '2002');
+    assert.equal(inputByPlaceholder('例如：王经理').props.value, '李工');
+    assert.match(fullText(renderer.root.findAllByType('section')[0]), /编辑联系人/);
+
+    // 陌生号码：跳到联系人页，把号码预填到新增表单。
+    await TestRenderer.act(async () => {
+      tabButton('短信').props.onClick();
+    });
+    await TestRenderer.act(async () => {
+      smsNumberInput().props.onChange({ target: { value: '3003' } });
+    });
+    assert.match(fullText(conversationLink()), /3003/);
+    await clickButton(conversationLink());
+    assert.equal(inputByPlaceholder('输入 SIP 号码或分机号').props.value, '3003');
+    assert.equal(inputByPlaceholder('例如：王经理').props.value, '');
+    assert.match(fullText(renderer.root.findAllByType('section')[0]), /新增联系人/);
+
+    // 新增表单的三开关无需先保存即可点击：先暂存在表单，保存联系人后再写入 Host。
+    assert.equal(switchesIn(formSection()).every((node) => node.props.disabled === false), true);
+    await clickButton(switchNamed(formSection(), 'AI 电话'));
+    await clickButton(switchNamed(formSection(), 'AI 短信'));
+    assert.equal(actions.length, 6);
+    assert.equal(switchNamed(formSection(), 'AI 电话').props['aria-checked'], false);
+    assert.equal(switchNamed(formSection(), 'AI 短信').props['aria-checked'], true);
+    await TestRenderer.act(async () => {
+      inputByPlaceholder('例如：王经理').props.onChange({ target: { value: '赵工' } });
+    });
+    await clickButton(buttonByText(renderer.root, '保存联系人'));
+    assert.equal(actions[6].action, 'contact-save');
+    assert.equal(actions[7].action, 'set-ai-phone');
+    assert.equal(actions[7].number, '3003');
+    assert.equal(actions[7].enabled, false);
+    assert.equal(actions[8].action, 'set-ai-sms');
+    assert.equal(actions[8].number, '3003');
+    assert.equal(actions[8].enabled, true);
+    const zhaoCard = () => cardByText('赵工');
+    assert.ok(zhaoCard());
+    assert.equal(switchNamed(zhaoCard(), 'AI 电话').props['aria-checked'], false);
+    assert.equal(switchNamed(zhaoCard(), 'AI 短信').props['aria-checked'], true);
+
+    // 新增表单也能先打开机主：机主隐含电话与短信，保存后只写 set-ai-owner。
+    await clickButton(switchNamed(formSection(), '机主'));
+    assert.equal(switchNamed(formSection(), '机主').props['aria-checked'], true);
+    assert.equal(switchNamed(formSection(), 'AI 短信').props.disabled, true);
+    assert.equal(switchNamed(formSection(), 'AI 电话').props.disabled, true);
+    await TestRenderer.act(async () => {
+      inputByPlaceholder('输入 SIP 号码或分机号').props.onChange({ target: { value: '3004' } });
+      inputByPlaceholder('例如：王经理').props.onChange({ target: { value: '钱工' } });
+    });
+    await clickButton(buttonByText(renderer.root, '保存联系人'));
+    assert.equal(actions[9].action, 'contact-save');
+    assert.equal(actions[10].action, 'set-ai-owner');
+    assert.equal(actions[10].number, '3004');
+    assert.equal(actions[10].enabled, true);
+    const qianCard = () => cardByText('钱工');
+    assert.ok(qianCard());
+    assert.equal(switchNamed(qianCard(), '机主').props['aria-checked'], true);
+    assert.equal(switchNamed(qianCard(), 'AI 短信').props['aria-checked'], true);
+    assert.equal(switchNamed(qianCard(), 'AI 电话').props['aria-checked'], true);
+
+    // 边界：编辑联系人改号时，三开关仍跟随联系人原号码；保存后全部迁移到新号码。
+    const liCardAfter = () => cardByText('李工');
+    await clickButton(buttonByText(liCardAfter(), '编辑'));
+    assert.match(fullText(formSection()), /编辑联系人/);
+    assert.deepEqual(
+      ['机主', 'AI 短信', 'AI 电话'].map((label) => switchNamed(formSection(), label).props['aria-checked']),
+      [false, true, true],
+    );
+    await TestRenderer.act(async () => {
+      inputByPlaceholder('输入 SIP 号码或分机号').props.onChange({ target: { value: '2005' } });
+    });
+    assert.equal(inputByPlaceholder('输入 SIP 号码或分机号').props.value, '2005');
+    // 输入新号码但尚未保存：开关仍显示并操作原联系人 2002，不提前读取 2005。
+    assert.deepEqual(
+      ['机主', 'AI 短信', 'AI 电话'].map((label) => switchNamed(formSection(), label).props['aria-checked']),
+      [false, true, true],
+    );
+    await clickButton(switchNamed(formSection(), 'AI 短信'));
+    assert.equal(actions[11].action, 'set-ai-sms');
+    assert.equal(actions[11].number, '2002');
+    assert.equal(actions[11].enabled, false);
+    await clickButton(switchNamed(formSection(), 'AI 电话'));
+    assert.equal(actions[12].action, 'set-ai-phone');
+    assert.equal(actions[12].number, '2002');
+    assert.equal(actions[12].enabled, false);
+    await clickButton(buttonByText(renderer.root, '保存联系人'));
+    assert.equal(actions[13].action, 'contact-save');
+    assert.equal(actions[13].contact.id, 'c-2002');
+    assert.equal(actions[13].contact.number, '2005');
+    const renamedCard = () => cardByText('李工');
+    assert.ok(renamedCard());
+    assert.match(fullText(renamedCard()), /2005/);
+    assert.doesNotMatch(fullText(renamedCard()), /2002/);
+    assert.equal(state.contacts.some((item) => item.number === '2002'), false);
+    assert.deepEqual(
+      ['机主', 'AI 短信', 'AI 电话'].map((label) => switchNamed(renamedCard(), label).props['aria-checked']),
+      [false, false, false],
+    );
+    assert.equal(state.aiSmsPeers['2002'], undefined);
+    assert.equal(state.aiSmsPeers['2005'], undefined);
+    assert.equal(state.aiPhonePeers['2002'], undefined);
+    assert.deepEqual(state.aiPhonePeers['2005'], { enabled: false });
+
+    // 删除前把三个开关都打开，确认删除会清理本地覆盖与配置项。
+    await clickButton(switchNamed(renamedCard(), 'AI 短信'));
+    assert.equal(actions[14].action, 'set-ai-sms');
+    assert.equal(actions[14].number, '2005');
+    assert.equal(actions[14].enabled, true);
+    await clickButton(switchNamed(renamedCard(), 'AI 电话'));
+    assert.equal(actions[15].action, 'set-ai-phone');
+    assert.equal(actions[15].number, '2005');
+    assert.equal(actions[15].enabled, true);
+    await clickButton(switchNamed(renamedCard(), '机主'));
+    assert.equal(actions[16].action, 'set-ai-owner');
+    assert.equal(actions[16].number, '2005');
+    assert.equal(actions[16].enabled, true);
+    assert.equal(splitList(state.aiOwnerPeers).includes('2005'), true);
+    assert.equal(splitList(state.aiAnswerAllowlist).includes('2005'), true);
+    assert.equal(state.aiSmsPeers['2005'].enabled, true);
+    // 打开编辑表单后从卡片删除同一联系人：确认删除应同时重置表单。
+    await clickButton(buttonByText(renamedCard(), '编辑'));
+    assert.equal(inputByPlaceholder('输入 SIP 号码或分机号').props.value, '2005');
+    await clickButton(buttonByText(renamedCard(), '删除'));
+    const deleteConfirm = buttonByText(renamedCard(), '确认删除该联系人？');
+    assert.ok(deleteConfirm);
+    await clickButton(deleteConfirm);
+    assert.equal(actions[17].action, 'contact-delete');
+    assert.equal(actions[17].id, 'c-2002');
+    assert.equal(cardByText('李工'), undefined);
+    assert.equal(state.contacts.some((item) => item.number === '2005'), false);
+    assert.equal(state.aiOwnerPeers, '3004');
+    assert.equal(state.aiAnswerAllowlist, '');
+    assert.equal(state.aiSmsPeers['2005'], undefined);
+    assert.equal(state.aiPhonePeers['2005'], undefined);
+    assert.match(fullText(formSection()), /新增联系人/);
+    assert.equal(inputByPlaceholder('输入 SIP 号码或分机号').props.value, '');
+
+    // 删除确认可取消；编辑改号撞到已有联系人时，客户端保留编辑内容与错误提示，不丢原联系人。
+    const zhaoBoundaryCard = () => cardByText('赵工');
+    await clickButton(buttonByText(zhaoBoundaryCard(), '删除'));
+    assert.ok(buttonByText(zhaoBoundaryCard(), '确认删除该联系人？'));
+    await clickButton(buttonByText(zhaoBoundaryCard(), '取消'));
+    assert.equal(buttonByText(zhaoBoundaryCard(), '确认删除该联系人？'), undefined);
+    assert.ok(cardByText('赵工'));
+    const beforeDuplicate = actions.length;
+    await clickButton(buttonByText(zhaoBoundaryCard(), '编辑'));
+    await TestRenderer.act(async () => {
+      inputByPlaceholder('输入 SIP 号码或分机号').props.onChange({ target: { value: '3004' } });
+    });
+    // 改号尚未保存时，表单仍显示原联系人 3003 的开关状态（AI 短信开、AI 电话关）。
+    assert.deepEqual(
+      ['机主', 'AI 短信', 'AI 电话'].map((label) => switchNamed(formSection(), label).props['aria-checked']),
+      [false, true, false],
+    );
+    await clickButton(buttonByText(renderer.root, '保存联系人'));
+    assert.equal(actions.length, beforeDuplicate + 1);
+    assert.equal(actions.at(-1).action, 'contact-save');
+    assert.equal(actions.at(-1).contact.id, 'c-3003');
+    assert.equal(actions.at(-1).contact.number, '3004');
+    assert.match(fullText(formSection()), /已登记给/);
+    assert.match(fullText(formSection()), /编辑联系人/);
+    assert.ok(cardByText('赵工'));
+    assert.ok(cardByText('钱工'));
+    assert.equal(state.contacts.find((item) => item.id === 'c-3003').number, '3003');
+    assert.equal(state.aiSmsPeers['3003'].enabled, true);
+    assert.deepEqual(state.aiPhonePeers['3003'], { enabled: false });
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
+    if (originalFetch === undefined) delete globalThis.fetch;
+    else globalThis.fetch = originalFetch;
+  }
+});
+
 
 // 所有展示号码的位置都带上客户姓名/公司：拨号快捷联系人、通话记录、短信会话与 AI 会话。
 test('contact profiles appear next to phone numbers across dial, history, SMS, and AI chats', async () => {
@@ -2173,6 +2721,12 @@ test('the dial panel opens the SIP settings view directly and saves through conf
     await TestRenderer.act(async () => {
       dialogueTab.props.onClick();
     });
+    // 白名单是号码级明确允许：默认范围「全部来电」下也应保持可编辑。
+    const allowlistInputs = renderer.root.findAll((node) => (
+      node.type === 'input' && node.props.id === 'sip-notify-aiAnswerAllowlist'
+    ));
+    assert.equal(allowlistInputs.length, 1);
+    assert.equal(Boolean(allowlistInputs[0].props.disabled), false);
     const decisionToggle = renderer.root.find((node) => (
       node.type === 'input' && node.props.id === 'sip-notify-decisionEnabled'
     ));

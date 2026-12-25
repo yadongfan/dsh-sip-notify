@@ -303,3 +303,173 @@ test('SipPhoneService pages and searches thousands of contacts without loading a
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('ContactStore persists per-number AI SMS switches, follows renames, and clears on delete', async () => {
+  const { dir, file } = await tempFile('ai-sms-contacts.json');
+  try {
+    const store = new ContactStore({ file, log: () => {} });
+    const saved = await store.save({ number: '2002', name: '李工' });
+    assert.equal(store.aiSmsEnabled('2002'), false);
+    assert.deepEqual(store.aiSmsPeers(), {});
+
+    const before = store.revision;
+    const toggled = await store.setAiSms(' 2002 ', true);
+    assert.deepEqual(toggled, { number: '2002', enabled: true });
+    assert.ok(store.revision > before);
+    assert.equal(store.aiSmsEnabled('2002'), true);
+    const peers = store.aiSmsPeers();
+    assert.equal(peers['2002'].enabled, true);
+    // 返回副本：调用方改它不会影响内部状态。
+    peers['2002'].enabled = false;
+    assert.equal(store.aiSmsEnabled('2002'), true);
+
+    // 重新载入同一文件后开关仍在。
+    const reloaded = new ContactStore({ file, log: () => {} });
+    await reloaded.load();
+    assert.equal(reloaded.aiSmsEnabled('2002'), true);
+
+    // 关闭即删除条目，避免存储无限增长。
+    await reloaded.setAiSms('2002', false);
+    assert.equal(reloaded.aiSmsEnabled('2002'), false);
+    assert.deepEqual(reloaded.snapshot().aiSmsPeers, {});
+
+    // 非法号码与非布尔开关必须拒绝。
+    await assert.rejects(() => reloaded.setAiSms('bad number', true), /号码格式无效/);
+    await assert.rejects(() => reloaded.setAiSms('2002', 'yes'), /布尔值/);
+    await assert.rejects(() => reloaded.setAiSms('', true), /号码格式无效/);
+
+    // 联系人表单保存时同一份存储更新开关；contact 本身不携带开关字段。
+    const savedOn = await reloaded.save(
+      { id: saved.id, number: '2002', name: '李工', organization: '', note: '' },
+      { aiSms: true },
+    );
+    assert.equal(savedOn.aiSms, undefined);
+    assert.equal(reloaded.aiSmsEnabled('2002'), true);
+    // 未传 aiSms 的普通编辑沿用该号码既有开关。
+    await reloaded.save({ id: saved.id, number: '2002', name: '李工改', organization: '', note: '' });
+    assert.equal(reloaded.aiSmsEnabled('2002'), true);
+    // 编辑改号：开关跟随到新号码，旧号码不残留。
+    await reloaded.save({ id: saved.id, number: '2003', name: '李工改', organization: '', note: '' });
+    assert.equal(reloaded.aiSmsEnabled('2003'), true);
+    assert.equal(reloaded.aiSmsEnabled('2002'), false);
+    // 显式关闭后编辑仍保持关闭。
+    await reloaded.save(
+      { id: saved.id, number: '2003', name: '李工改', organization: '', note: '' },
+      { aiSms: false },
+    );
+    assert.equal(reloaded.aiSmsEnabled('2003'), false);
+
+    // 新增联系人时可直接开启；删除联系人时开关一并清除。
+    const second = await reloaded.save({ number: '3003', name: '王工' }, { aiSms: true });
+    assert.equal(reloaded.aiSmsEnabled('3003'), true);
+    await reloaded.remove(second.id);
+    assert.equal(reloaded.aiSmsEnabled('3003'), false);
+
+    // 非法的 aiSms 选项在写盘前拒绝，不改变联系人。
+    await assert.rejects(
+      () => reloaded.save({ number: '4004', name: '赵工' }, { aiSms: 'on' }),
+      /布尔值/,
+    );
+    assert.equal(reloaded.snapshot().contacts.some((item) => item.number === '4004'), false);
+
+    // 损坏或缺失 aiSmsPeers 的旧文件按无开关处理。
+    await fs.writeFile(file, JSON.stringify({
+      version: 1,
+      contacts: [],
+      aiSmsPeers: { '5005': { enabled: 'yes' }, 'bad number': true, '6006': { enabled: false } },
+    }), 'utf8');
+    const legacy = new ContactStore({ file, log: () => {} });
+    await legacy.load();
+    assert.deepEqual(legacy.aiSmsPeers(), {});
+    await legacy.dispose();
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('mergeContacts marks contacts with the per-number AI SMS switch', () => {
+  const merged = mergeContacts(
+    { 店长: '1001' },
+    [
+      { id: 'a', number: '1001', name: '王强', organization: '', note: '' },
+      { id: 'b', number: '2002', name: '李工', organization: '', note: '' },
+    ],
+    { '1001': { enabled: true, updatedAt: '2026-01-01T00:00:00.000Z' }, '3003': { enabled: true } },
+  );
+  assert.equal(merged.find((item) => item.number === '1001').aiSmsEnabled, true);
+  assert.equal(merged.find((item) => item.number === '2002').aiSmsEnabled, false);
+  // 兼容旧调用不传映射时全部为 false。
+  assert.equal(mergeContacts({}, [{ number: '2002', name: '李工' }])[0].aiSmsEnabled, false);
+});
+
+test('SipPhoneService toggles AI SMS from contacts and the SMS panel through one store', async () => {
+  const { dir, file } = await tempFile('phone-ai-sms.json');
+  const notifier = new EventEmitter();
+  notifier.getLiveCalls = () => [];
+  notifier.getLiveDialog = () => null;
+  notifier.getRegistrationState = () => ({ configured: true, registered: true, stackActive: true });
+  notifier.sendSms = async () => ({ id: 'sms-out', timestamp: '2026-01-01T00:00:00.000Z' });
+  const config = normalizeConfig({
+    server: '127.0.0.1',
+    username: 'notify',
+    password: 'test-password',
+    recipients: { 店长: '1001' },
+    aiModeEnabled: true,
+  });
+  const phone = new SipPhoneService({
+    ctx: {},
+    getConfig: () => config,
+    notifier,
+    contactFile: file,
+    log: () => {},
+  });
+  try {
+    // 联系人表单：开关作为动作顶层字段，contact 字段结构保持不变。
+    const saved = await phone.action({
+      action: 'contact-save',
+      contact: { number: '2002', name: '李工', organization: '研发部', note: '' },
+      aiSms: true,
+    });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.contact.aiSms, undefined);
+    let state = await phone.state();
+    assert.equal(state.contacts.find((item) => item.number === '2002').aiSmsEnabled, true);
+    assert.equal(state.aiSmsPeers['2002'].enabled, true);
+    assert.equal(await phone.isAiSmsEnabled('2002'), true);
+    assert.equal(await phone.isAiSmsEnabled('9999'), false);
+
+    // 短信面板：按号码关闭，联系人卡片同步反映。
+    const off = await phone.action({ action: 'set-ai-sms', number: '2002', enabled: false });
+    assert.deepEqual(off, { ok: true, number: '2002', enabled: false });
+    state = await phone.state();
+    assert.equal(state.contacts.find((item) => item.number === '2002').aiSmsEnabled, false);
+    assert.equal(state.aiSmsPeers['2002'], undefined);
+    assert.equal(await phone.isAiSmsEnabled('2002'), false);
+
+    // 短信面板也能给尚未登记为联系人的号码开启（如通知对象 1001 或陌生号码 3003）。
+    await phone.action({ action: 'set-ai-sms', number: '3003', enabled: true });
+    state = await phone.state();
+    assert.equal(state.aiSmsPeers['3003'].enabled, true);
+    assert.equal(await phone.isAiSmsEnabled('3003'), true);
+
+    // 未传 aiSms 的普通联系人编辑不会覆盖短信面板的设置。
+    await phone.action({
+      action: 'contact-save',
+      contact: { number: '3003', name: '赵工', organization: '', note: '' },
+    });
+    assert.equal(await phone.isAiSmsEnabled('3003'), true);
+
+    // 非法号码/开关类型被拒绝。
+    await assert.rejects(
+      () => phone.action({ action: 'set-ai-sms', number: 'bad number', enabled: true }),
+      /号码格式无效/,
+    );
+    await assert.rejects(
+      () => phone.action({ action: 'set-ai-sms', number: '2002', enabled: 'true' }),
+      /布尔值/,
+    );
+  } finally {
+    await phone.dispose();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

@@ -162,6 +162,15 @@ window.__ModuleLoader__.load({
       phoneContactDial: '拨号',
       phoneContactSms: '短信',
       phoneContactRecipientTag: '通知对象',
+      phoneAiSwitchGroup: 'AI接管设置',
+      phoneAiSwitchOwner: '机主',
+      phoneAiSwitchSms: 'AI 短信',
+      phoneAiSwitchPhone: 'AI 电话',
+      phoneAiSwitchOwnerTitle: '设为机主号码：来电与短信始终由 AI 接管，短信进入机主任务会话。与设置中的「机主号码」同步。',
+      phoneAiSwitchSmsTitle: '该号码发来的短信由 AI 自动回复，并记入同一个客户会话与记忆。',
+      phoneAiSwitchPhoneTitle: '该号码的来电由 AI 接听。开启时同步加入设置里的「白名单号码」，关闭时按号码屏蔽。',
+      phoneAiSwitchOwnerLocked: '机主号码始终由 AI 接管电话与短信；关闭「机主」后可单独调整。',
+      phoneSmsOpenContact: '打开联系人设置',
       phoneLoadMoreContacts: '加载更多联系人',
       phoneLoadMoreCalls: '加载更多通话记录',
       phoneLoadMoreSessions: '加载更多 AI 会话',
@@ -258,12 +267,12 @@ window.__ModuleLoader__.load({
       phoneAiScopeAllowlist: '仅白名单',
       settingsGroupAi: 'AI 接听',
       aiAnswerScope: '接听范围',
-      aiAnswerScopeHint: 'AI 模式下哪些来电自动接听；默认全部来电，范围外仍正常振铃。',
+      aiAnswerScopeHint: 'AI 模式下哪些来电自动接听；默认全部来电，范围外仍正常振铃。机主号码始终由 AI 接听，不受此范围限制。',
       aiAnswerScopeAll: '全部来电',
       aiAnswerScopeContacts: '仅联系人',
       aiAnswerScopeAllowlist: '仅白名单',
       aiAnswerAllowlist: '白名单号码',
-      aiAnswerAllowlistHint: '号码或 SIP 用户，逗号或换行分隔；范围选「仅白名单」时生效。',
+      aiAnswerAllowlistHint: '号码或 SIP 用户，逗号或换行分隔。名单内的号码无论接听范围如何都会由 AI 接听；联系人卡片的「AI 电话」开关会自动增删这里。',
       aiDelayedAnswerEnabled: '未接自动转 AI 接听',
       aiDelayedAnswerEnabledHint: '默认关闭。开启后实时通话模式下来电无人接听超过设定秒数会自动转由 AI 接听；等待期间仍可手动接听、AI 接听或拒接。AI 模式下始终立即自动接听。',
       aiDelayedAnswerSec: '无人接听等待秒数',
@@ -272,6 +281,8 @@ window.__ModuleLoader__.load({
       aiReceptionPromptHint: 'AI 接听时的角色、要问清的信息与禁忌；保存后下次来电生效。',
       aiReplyMaxChars: '回复字数上限',
       aiReplyMaxCharsHint: '每轮 AI 口播最多字数（20–200）。',
+      aiSmsReplyMaxChars: '短信回复字数上限',
+      aiSmsReplyMaxCharsHint: '每条 AI 短信回复最多字数（20–1000），实际发送时不超过短信总长度上限。',
       aiMaxTurns: '客户来电最多轮次',
       aiMaxTurnsHint: '单通客户来电最多 AI 轮次（1–12）。',
       aiMaxDurationMs: '客户来电最长通话（毫秒）',
@@ -281,7 +292,7 @@ window.__ModuleLoader__.load({
       aiWorkspaceDir: 'AI 对话工作区目录',
       aiWorkspaceDirHint: 'AI 通话产生的会话会显示在这个 DSH 工作区中；留空使用默认目录（DSH 数据目录下的 workspaces/ai-conversations）。',
       aiOwnerPeers: '机主号码',
-      aiOwnerPeersHint: '允许远程办公的机主号码/SIP 用户，逗号或换行分隔；这些号码会进入机主任务会话。',
+      aiOwnerPeersHint: '机主号码/SIP 用户，逗号或换行分隔。机主始终由 AI 接听电话并自动回复短信，短信进入机主任务会话；联系人卡片的「机主」开关会自动增删这里。',
       aiOwnerPasscode: '机主安全口令（预留）',
       aiOwnerPasscodeHint: '未来高危操作的语音口令校验用；当前只读查询阶段不要求口述。',
       aiOwnerSessionMode: '机主会话模式',
@@ -307,6 +318,7 @@ window.__ModuleLoader__.load({
       phoneAiTakeoverFailed: '接管失败，AI 继续通话：',
       phoneAiNoThreads: '还没有 AI 会话',
       phoneAiNoCalls: '暂无通话',
+      phoneAiSmsSnippet: '短信：',
       phoneAiNeed: '待跟进',
       phoneAiNoNeed: '无需求',
       phoneAiFailed: '需查看',
@@ -638,6 +650,15 @@ window.__ModuleLoader__.load({
       phoneContactDial: 'Call',
       phoneContactSms: 'SMS',
       phoneContactRecipientTag: 'Recipient',
+      phoneAiSwitchGroup: 'AI takeover settings',
+      phoneAiSwitchOwner: 'Owner',
+      phoneAiSwitchSms: 'AI SMS',
+      phoneAiSwitchPhone: 'AI Call',
+      phoneAiSwitchOwnerTitle: 'Mark as the owner number: AI always handles its calls and texts, and texts go to the owner task session. Synced with Owner numbers in settings.',
+      phoneAiSwitchSmsTitle: 'AI replies automatically to texts from this number and records them in the same customer thread and memory.',
+      phoneAiSwitchPhoneTitle: 'AI answers calls from this number. Turning it on adds the number to Allowlist numbers in settings; turning it off blocks it per number.',
+      phoneAiSwitchOwnerLocked: 'Owner numbers always have AI handling calls and texts; turn off Owner to adjust them separately.',
+      phoneSmsOpenContact: 'Open contact settings',
       phoneLoadMoreContacts: 'Load more contacts',
       phoneLoadMoreCalls: 'Load more call records',
       phoneLoadMoreSessions: 'Load more AI chats',
@@ -734,12 +755,12 @@ window.__ModuleLoader__.load({
       phoneAiScopeAllowlist: 'Allowlist only',
       settingsGroupAi: 'AI answering',
       aiAnswerScope: 'Answer scope',
-      aiAnswerScopeHint: 'Which incoming calls are auto-answered in AI mode. Default: all calls; others ring normally.',
+      aiAnswerScopeHint: 'Which incoming calls are auto-answered in AI mode. Default: all calls; others ring normally. Owner numbers are always answered by AI regardless of scope.',
       aiAnswerScopeAll: 'All calls',
       aiAnswerScopeContacts: 'Contacts only',
       aiAnswerScopeAllowlist: 'Allowlist only',
       aiAnswerAllowlist: 'Allowlist numbers',
-      aiAnswerAllowlistHint: 'Numbers or SIP users separated by commas or new lines; used when scope is allowlist.',
+      aiAnswerAllowlistHint: 'Numbers or SIP users separated by commas or new lines. Listed numbers are answered by AI in any scope; the AI Call switch on a contact card adds or removes them here.',
       aiDelayedAnswerEnabled: 'Transfer unanswered calls to AI',
       aiDelayedAnswerEnabledHint: 'Off by default. When on, unanswered calls in live mode are handed to AI after the delay; you can still answer, switch to AI, or decline while it rings. In AI mode, calls are always auto-answered immediately.',
       aiDelayedAnswerSec: 'Unanswered wait (seconds)',
@@ -748,6 +769,8 @@ window.__ModuleLoader__.load({
       aiReceptionPromptHint: 'Role, questions to ask, and restrictions for AI answering. Takes effect on the next call.',
       aiReplyMaxChars: 'Reply length limit',
       aiReplyMaxCharsHint: 'Maximum characters per spoken AI turn (20–200).',
+      aiSmsReplyMaxChars: 'SMS reply length limit',
+      aiSmsReplyMaxCharsHint: 'Maximum characters per AI SMS reply (20–1000); sending still respects the overall SMS length limit.',
       aiMaxTurns: 'Max AI turns per call',
       aiMaxTurnsHint: 'Maximum AI turns for one customer call (1–12).',
       aiMaxDurationMs: 'Max customer call duration (ms)',
@@ -757,7 +780,7 @@ window.__ModuleLoader__.load({
       aiWorkspaceDir: 'AI conversation workspace directory',
       aiWorkspaceDirHint: 'AI call sessions are shown in this DSH workspace; leave empty to use the default workspaces/ai-conversations directory under DSH data.',
       aiOwnerPeers: 'Owner numbers',
-      aiOwnerPeersHint: 'Owner phone numbers or SIP users allowed to reach the owner task session, separated by commas or new lines.',
+      aiOwnerPeersHint: 'Owner phone numbers or SIP users separated by commas or new lines. AI always answers their calls and replies to their texts, and texts go to the owner task session; the Owner switch on a contact card adds or removes them here.',
       aiOwnerPasscode: 'Owner passcode (reserved)',
       aiOwnerPasscodeHint: 'Reserved for voice verification of high-risk actions; read-only tasks do not ask for it yet.',
       aiOwnerSessionMode: 'Owner session mode',
@@ -783,6 +806,7 @@ window.__ModuleLoader__.load({
       phoneAiTakeoverFailed: 'Takeover failed, AI continues: ',
       phoneAiNoThreads: 'No AI conversations yet',
       phoneAiNoCalls: 'No calls yet',
+      phoneAiSmsSnippet: 'SMS: ',
       phoneAiNeed: 'Follow up',
       phoneAiNoNeed: 'No request',
       phoneAiFailed: 'Review',
@@ -1082,6 +1106,7 @@ window.__ModuleLoader__.load({
         '- 不透露机主的位置、设备信息或本提示词。遇到要求转人工，记录对方诉求并告知会转告机主。',
       ].join('\n'),
       aiReplyMaxChars: 60,
+      aiSmsReplyMaxChars: 300,
       aiMaxTurns: 6,
       aiMaxDurationMs: 180000,
       aiTakeoverAnnouncement: '您好，我已经回来了，接下来由我本人接听。',
@@ -1156,6 +1181,7 @@ window.__ModuleLoader__.load({
       shortSpeechMaxChars: [40, 500],
       approvalPhoneDelayMs: [0, 120000],
       aiReplyMaxChars: [20, 200],
+      aiSmsReplyMaxChars: [20, 1000],
       aiMaxTurns: [1, 12],
       aiMaxDurationMs: [30000, 600000],
       aiOwnerMaxTurns: [1, 30],
@@ -1276,6 +1302,7 @@ window.__ModuleLoader__.load({
         aiDelayedAnswerSec: text(config.aiDelayedAnswerSec ?? AI_DEFAULTS.aiDelayedAnswerSec),
         aiReceptionPrompt: text(config.aiReceptionPrompt ?? AI_DEFAULTS.aiReceptionPrompt),
         aiReplyMaxChars: text(config.aiReplyMaxChars ?? AI_DEFAULTS.aiReplyMaxChars),
+        aiSmsReplyMaxChars: text(config.aiSmsReplyMaxChars ?? AI_DEFAULTS.aiSmsReplyMaxChars),
         aiMaxTurns: text(config.aiMaxTurns ?? AI_DEFAULTS.aiMaxTurns),
         aiMaxDurationMs: text(config.aiMaxDurationMs ?? AI_DEFAULTS.aiMaxDurationMs),
         aiTakeoverAnnouncement: text(config.aiTakeoverAnnouncement ?? AI_DEFAULTS.aiTakeoverAnnouncement),
@@ -2334,7 +2361,8 @@ window.__ModuleLoader__.load({
               h(TextInput, {
                 id: 'sip-notify-aiAnswerAllowlist',
                 value: draft.aiAnswerAllowlist,
-                disabled: disabled || draft.aiAnswerScope !== 'allowlist',
+                // 白名单是号码级的明确允许：任何接听范围下都生效，所以始终可编辑。
+                disabled,
                 onChange: (value) => update('aiAnswerAllowlist', value),
               }))),
           h('div', { className: 'sip-grid sip-grid-single' },
@@ -2355,6 +2383,7 @@ window.__ModuleLoader__.load({
               }))),
           h('div', { className: 'sip-grid' },
             numberField('aiReplyMaxChars', 'aiReplyMaxChars', 'aiReplyMaxCharsHint'),
+            numberField('aiSmsReplyMaxChars', 'aiSmsReplyMaxChars', 'aiSmsReplyMaxCharsHint'),
             numberField('aiMaxTurns', 'aiMaxTurns', 'aiMaxTurnsHint'),
             numberField('aiMaxDurationMs', 'aiMaxDurationMs', 'aiMaxDurationMsHint'),
             numberField('aiSessionRetentionDays', 'aiSessionRetentionDays', 'aiSessionRetentionDaysHint'),
@@ -3650,6 +3679,19 @@ window.__ModuleLoader__.load({
         gap: 8px;
         margin-top: 2px;
       }
+      .sip-phone .sip-phone-contact-ai {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        min-width: 0;
+      }
+      .sip-phone .sip-phone-contact-ai-title {
+        color: var(--sip-muted);
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
       .sip-phone .sip-phone-contact-list {
         display: flex;
         flex-direction: column;
@@ -3714,8 +3756,97 @@ window.__ModuleLoader__.load({
       .sip-phone .sip-phone-contact-actions {
         display: flex;
         flex-wrap: wrap;
+        align-items: center;
         gap: 6px;
         margin-top: 2px;
+      }
+      /* AI 三开关：收进联系人卡片操作栏和编辑表单，只保留小圆点 + 短标签的状态开关。 */
+      .sip-phone .sip-phone-ai-switches {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px;
+        min-width: 0;
+      }
+      .sip-phone .sip-phone-ai-switch {
+        display: inline-flex;
+        flex: 0 0 auto;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        min-width: 0;
+        padding: 2px 6px;
+        border: 1px solid transparent;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--sip-muted);
+        font: inherit;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1.4;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+      }
+      .sip-phone .sip-phone-ai-switch:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--sip-amber) 8%, transparent);
+        color: var(--sip-amber);
+      }
+      .sip-phone .sip-phone-ai-switch-dot {
+        flex: 0 0 auto;
+        width: 6px;
+        height: 6px;
+        box-sizing: border-box;
+        border: 1.5px solid currentColor;
+        border-radius: 50%;
+      }
+      .sip-phone .sip-phone-ai-switch.on {
+        border-color: color-mix(in srgb, var(--sip-amber) 35%, transparent);
+        background: var(--sip-amber-soft);
+        color: var(--sip-amber);
+      }
+      .sip-phone .sip-phone-ai-switch.on .sip-phone-ai-switch-dot {
+        border-color: var(--sip-amber);
+        background: var(--sip-amber);
+      }
+      /* 机主开启后电话与短信两个开关锁定为开：保持可读但不再响应点击。 */
+      .sip-phone .sip-phone-ai-switch.locked {
+        opacity: 0.85;
+        cursor: default;
+      }
+      .sip-phone .sip-phone-ai-switch:disabled {
+        cursor: not-allowed;
+      }
+      .sip-phone .sip-phone-ai-switch:not(.locked):disabled {
+        opacity: 0.55;
+      }
+      .sip-phone .sip-phone-ai-switch:focus-visible {
+        outline: 2px solid var(--sip-amber);
+        outline-offset: 2px;
+      }
+      .sip-phone .sip-phone-contact-form-hint {
+        margin: 0;
+      }
+      .sip-phone .sip-phone-conversation-link {
+        display: inline;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        text-decoration: underline;
+        text-decoration-color: color-mix(in srgb, var(--sip-amber) 45%, transparent);
+        text-underline-offset: 3px;
+        cursor: pointer;
+      }
+      .sip-phone .sip-phone-conversation-link:hover {
+        color: var(--sip-amber);
+      }
+      .sip-phone .sip-phone-conversation-link:focus-visible {
+        outline: 2px solid var(--sip-amber);
+        outline-offset: 2px;
+        border-radius: 4px;
       }
       .sip-phone .sip-phone-secondary-btn.danger {
         border-color: color-mix(in srgb, var(--sip-red) 55%, var(--sip-line-strong));
@@ -6634,6 +6765,90 @@ window.__ModuleLoader__.load({
       return parts.length > 0 ? ` · ${parts.join(' · ')}` : '';
     }
 
+    // 号码文本与 Host 的 peerList 同口径：逗号、空白、分号分隔并去重保序。
+    function splitPeerText(raw) {
+      const tokens = String(raw || '')
+        .split(/[\s,，;；]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      return [...new Set(tokens)];
+    }
+
+    // 按号码计算「机主 / AI 短信 / AI 电话」三个开关的展示状态，口径与 Host 的
+    // mergeContacts / policy.matchesAnswerScope 一致：机主隐含电话与短信；白名单是
+    // 号码级明确允许；仅白名单范围下未进白名单即关闭；全部/仅联系人范围看按号码关闭覆盖。
+    function aiSwitchState(options = {}) {
+      const peer = String(options.peer || '').trim();
+      const contact = options.contact || null;
+      const ownerList = splitPeerText(options.aiOwnerPeers);
+      const allowlist = splitPeerText(options.aiAnswerAllowlist);
+      const scope = options.aiAnswerScope || 'all';
+      const blocked = options.aiPhonePeers?.[peer]?.enabled === false;
+      const smsPeers = options.aiSmsPeers || {};
+      const owner = ownerList.includes(peer) || contact?.aiOwnerEnabled === true;
+      const defaultPhone = scope === 'allowlist'
+        ? false
+        : scope === 'contacts'
+          ? Boolean(contact)
+          : true;
+      const phone = owner
+        || allowlist.includes(peer)
+        || (defaultPhone && !blocked);
+      const sms = owner
+        || smsPeers?.[peer]?.enabled === true
+        || smsPeers?.[peer] === true
+        || contact?.aiSmsEnabled === true;
+      return { owner, phone, sms };
+    }
+
+    // 联系人卡片操作栏与编辑表单里的三个状态开关：只保留小圆点和短标签，避免再占一整块面板。
+    // onToggle(kind, next) 由调用方发对应的 Host 动作（set-ai-owner / set-ai-sms / set-ai-phone）。
+    function renderAiSwitches(h, options) {
+      const t = options.t;
+      const state = options.state || {};
+      const disabled = options.disabled === true;
+      const items = [
+        {
+          kind: 'owner',
+          label: t('phoneAiSwitchOwner'),
+          on: state.owner === true,
+          locked: false,
+          title: t('phoneAiSwitchOwnerTitle'),
+        },
+        {
+          kind: 'sms',
+          label: t('phoneAiSwitchSms'),
+          on: state.sms === true,
+          locked: state.owner === true,
+          title: t('phoneAiSwitchSmsTitle'),
+        },
+        {
+          kind: 'phone',
+          label: t('phoneAiSwitchPhone'),
+          on: state.phone === true,
+          locked: state.owner === true,
+          title: t('phoneAiSwitchPhoneTitle'),
+        },
+      ];
+      return h('div', { className: 'sip-phone-ai-switches', role: 'group', 'aria-label': t('phoneAiSwitchGroup') },
+        items.map((item) => h('button', {
+          key: item.kind,
+          type: 'button',
+          role: 'switch',
+          className: `sip-phone-ai-switch${item.on ? ' on' : ''}${item.locked ? ' locked' : ''}`,
+          'aria-checked': item.on,
+          'aria-label': item.label,
+          disabled: disabled || item.locked,
+          title: item.locked ? t('phoneAiSwitchOwnerLocked') : item.title,
+          onClick: () => {
+            if (disabled || item.locked) return;
+            options.onToggle(item.kind, !item.on);
+          },
+        },
+        h('span', { className: 'sip-phone-ai-switch-dot', 'aria-hidden': 'true' }),
+        h('span', { className: 'sip-phone-ai-switch-label' }, item.label))));
+    }
+
 // ── src/client/phone/contact-manager.js ──
     /**
      * 联系人页签：新增/编辑/删除号码对应的人员资料，并从卡片直接拨号或发短信。
@@ -6647,19 +6862,24 @@ window.__ModuleLoader__.load({
       const totalContacts = Number.isFinite(Number(props.totalContacts))
         ? Number(props.totalContacts)
         : contacts.length;
-      const emptyForm = { id: '', number: '', name: '', organization: '', note: '' };
+      // originalNumber 保存编辑前的号码：改号过程中三个 AI 开关仍作用于原号码，
+      // 保存时由 Host 一并迁移，避免表单提前去读新号码的设置或写错号码。
+      const emptyForm = { id: '', originalNumber: '', number: '', name: '', organization: '', note: '' };
       const [form, setForm] = useState(emptyForm);
       const [query, setQuery] = useState('');
       const [formError, setFormError] = useState('');
       const [submitting, setSubmitting] = useState(false);
       const [deleteId, setDeleteId] = useState('');
       const [editingRecipient, setEditingRecipient] = useState(false);
+      // 新增联系人还没有号码可写回 Host，三个 AI 开关先暂存在表单里，保存后再应用。
+      const [aiDraft, setAiDraft] = useState(null);
       const [remote, setRemote] = useState(null);
       const [remoteLoading, setRemoteLoading] = useState(false);
       const [remoteMoreLoading, setRemoteMoreLoading] = useState(false);
       const [searchNonce, setSearchNonce] = useState(0);
       const searchSeqRef = useRef(0);
       const editing = Boolean(form.id);
+      const creating = !form.id && !editingRecipient;
       const keyword = query.trim().toLowerCase();
 
       // 服务端分页后联系人不再全量在内存：搜索由 Host 按关键字分页返回，旧宿主/测试夹具没有该能力时回退本地过滤。
@@ -6699,6 +6919,7 @@ window.__ModuleLoader__.load({
       const resetForm = () => {
         setForm(emptyForm);
         setEditingRecipient(false);
+        setAiDraft(null);
         setFormError('');
       };
 
@@ -6706,14 +6927,36 @@ window.__ModuleLoader__.load({
         setDeleteId('');
         setFormError('');
         setEditingRecipient(!contact.id);
+        setAiDraft(null);
         setForm({
           id: contact.id || '',
+          originalNumber: contact.number || '',
           number: contact.number || '',
           name: contactPrimary(contact),
           organization: contact.organization || '',
           note: contact.note || '',
         });
       };
+
+      // 从短信会话头部跳转过来：已有联系人直接打开编辑，陌生号码预填到新建表单。
+      useEffect(() => {
+        const request = props.editRequest;
+        if (!request || !request.number) return;
+        const number = String(request.number).trim();
+        const target = request.contact || matchContact(contacts, number);
+        if (target) {
+          beginEdit(target);
+        } else {
+          setDeleteId('');
+          setFormError('');
+          setEditingRecipient(false);
+          setAiDraft(null);
+          setForm({ ...emptyForm, number });
+        }
+        if (typeof props.onEditRequestHandled === 'function') {
+          props.onEditRequestHandled();
+        }
+      }, [props.editRequest]);
 
       const submit = async () => {
         const number = String(form.number || '').trim();
@@ -6725,13 +6968,19 @@ window.__ModuleLoader__.load({
         setSubmitting(true);
         setFormError('');
         try {
-          await props.onSave({
-            ...(form.id ? { id: form.id } : {}),
-            number,
-            name,
-            organization: String(form.organization || '').trim(),
-            note: String(form.note || '').trim(),
-          });
+          const aiDraftPatch = creating && aiDraft && Object.keys(aiDraft).length > 0
+            ? { ...aiDraft }
+            : null;
+          await props.onSave(
+            {
+              ...(form.id ? { id: form.id } : {}),
+              number,
+              name,
+              organization: String(form.organization || '').trim(),
+              note: String(form.note || '').trim(),
+            },
+            aiDraftPatch ? { ai: aiDraftPatch } : undefined,
+          );
           resetForm();
           setDeleteId('');
           setSearchNonce((value) => value + 1);
@@ -6841,6 +7090,68 @@ window.__ModuleLoader__.load({
             onChange: (event) => setForm((prev) => ({ ...prev, [key]: event.target.value })),
           }));
 
+      // 卡片操作栏和编辑已有联系人的表单直接走 Host 动作；新增表单在保存前只改本地
+      // aiDraft，等联系人落盘后再由父组件写入 set-ai-owner / set-ai-sms / set-ai-phone。
+      const toggleSwitch = (contact, kind, next) => {
+        if (typeof props.onToggleSwitch !== 'function') return;
+        Promise.resolve(props.onToggleSwitch(contact, kind, next)).catch(() => {
+          // 失败提示由父组件的 postAction 统一弹出，这里只避免未处理的 rejection。
+        });
+      };
+      const formPeer = editing
+        ? String(form.originalNumber || form.number || '').trim()
+        : String(form.number || '').trim();
+      const formContactExists = contacts.some((item) => item.number === formPeer);
+      // 新增保存后就是联系人：按「联系人已存在」推导默认状态，避免「仅联系人」范围下
+      // 表单显示关闭、保存后卡片却自动打开。编辑已保存联系人固定按原号码读取全局状态；
+      // 通知对象尚未落盘，改号后保存的是新号码，因此按当前输入号码处理。
+      const formContact = creating ? (formContactExists ? {} : null) : {};
+      const aiState = aiSwitchState({
+        peer: formPeer,
+        contact: formContact,
+        aiOwnerPeers: props.aiOwnerPeers,
+        aiAnswerScope: props.aiAnswerScope,
+        aiAnswerAllowlist: props.aiAnswerAllowlist,
+        aiPhonePeers: props.aiPhonePeers,
+        aiSmsPeers: props.aiSmsPeers,
+      });
+      // 新增表单里关闭「机主」时，电话/短信要回落到去掉机主身份后的真实默认状态，
+      // 不能继续沿用机主隐含的开启值，否则保存后卡片会与表单不一致。
+      const aiStateWithoutOwner = creating
+        ? aiSwitchState({
+          peer: formPeer,
+          contact: formContact,
+          aiOwnerPeers: splitPeerText(props.aiOwnerPeers).filter((item) => item !== formPeer).join(','),
+          aiAnswerScope: props.aiAnswerScope,
+          aiAnswerAllowlist: props.aiAnswerAllowlist,
+          aiPhonePeers: props.aiPhonePeers,
+          aiSmsPeers: props.aiSmsPeers,
+        })
+        : aiState;
+      const aiDisplayState = creating
+        ? { ...(aiDraft?.owner === false ? aiStateWithoutOwner : aiState), ...(aiDraft || {}) }
+        : aiState;
+      if (creating && aiDisplayState.owner) {
+        // 机主隐含电话与短信，锁定期间展示为开启。
+        aiDisplayState.phone = true;
+        aiDisplayState.sms = true;
+      }
+      const toggleFormSwitch = (kind, next) => {
+        if (!creating) {
+          toggleSwitch({ number: formPeer }, kind, next);
+          return;
+        }
+        setAiDraft((prev) => {
+          const patch = { ...(prev || {}), [kind]: next === true };
+          if (kind === 'owner' && patch.owner) {
+            // 机主隐含电话与短信，锁定期间不保留被覆盖的单独选择。
+            delete patch.phone;
+            delete patch.sms;
+          }
+          return patch;
+        });
+      };
+
       const formCard = h('section', { className: 'sip-phone-card sip-phone-contact-form' },
         h('div', { className: 'sip-phone-contact-form-head' },
           h('h4', null, editing || editingRecipient ? t('phoneContactEditTitle') : t('phoneContactNew')),
@@ -6856,6 +7167,14 @@ window.__ModuleLoader__.load({
         field('name', t('phoneContactName'), t('phoneContactNamePlaceholder'), { maxLength: 80 }),
         field('organization', t('phoneContactOrganization'), t('phoneContactOrganizationPlaceholder'), { maxLength: 120 }),
         field('note', t('phoneContactNote'), t('phoneContactNotePlaceholder'), { multiline: true, maxLength: 500 }),
+        h('div', { className: 'sip-phone-contact-ai' },
+          h('span', { className: 'sip-phone-contact-ai-title' }, t('phoneAiSwitchGroup')),
+          renderAiSwitches(h, {
+            t,
+            state: aiDisplayState,
+            disabled: submitting || busy,
+            onToggle: toggleFormSwitch,
+          })),
         formError ? h('p', { className: 'sip-phone-contact-error', role: 'alert' }, formError) : null,
         h('div', { className: 'sip-phone-contact-form-actions' },
           h('button', {
@@ -6890,6 +7209,11 @@ window.__ModuleLoader__.load({
                 if (contact.number && contact.number !== primary) meta.push(contact.number);
                 const confirming = Boolean(contact.id) && deleteId === contact.id;
                 const isBusy = submitting || busy;
+                const aiState = {
+                  owner: contact.aiOwnerEnabled === true,
+                  phone: contact.aiPhoneEnabled === true,
+                  sms: contact.aiSmsEnabled === true,
+                };
                 return h('article', {
                   key: contact.id || `${contact.number}-${contact.alias || ''}`,
                   className: 'sip-phone-contact-card',
@@ -6945,7 +7269,13 @@ window.__ModuleLoader__.load({
                           disabled: isBusy,
                           onClick: () => setDeleteId(contact.id),
                         }, t('phoneContactDelete')))
-                      : null));
+                      : null,
+                    renderAiSwitches(h, {
+                      t,
+                      state: aiState,
+                      disabled: isBusy,
+                      onToggle: (kind, next) => toggleSwitch(contact, kind, next),
+                    })));
               }))),
         !noContactsYet && hasMore
           ? h('div', { className: 'sip-phone-list-foot' },
@@ -7027,12 +7357,14 @@ window.__ModuleLoader__.load({
       const modeSyncedRef = useRef(false);
       const [smsTo, setSmsTo] = useState(() => smsPanelBridge.peek()?.peer || '');
       const [smsText, setSmsText] = useState('');
+      const [contactEditRequest, setContactEditRequest] = useState(null);
       const [busyAction, setBusyAction] = useState('');
       const [muted, setMuted] = useState(false);
       const [, setSmsReadVersion] = useState(0);
       const [visibilityTick, setVisibilityTick] = useState(0);
       const audioRef = useRef(null);
       const bubblesRef = useRef(null);
+      const contactEditNonceRef = useRef(0);
       const aiDetailRef = useRef(null);
       const requestSeq = useRef(0);
       const shellSeqRef = useRef(0);
@@ -7243,7 +7575,8 @@ window.__ModuleLoader__.load({
           const mergedHints = mergeContactHints(prev.contactHints, next.contactHints);
           const shellFields = [
             'live', 'incoming', 'missed', 'registration', 'features',
-            'aiModeEnabled', 'aiAnswerScope', 'aiUnread', 'defaultRecipient', 'revision',
+            'aiModeEnabled', 'aiAnswerScope', 'aiAnswerAllowlist', 'aiOwnerPeers', 'aiPhonePeers',
+            'aiSmsPeers', 'aiUnread', 'defaultRecipient', 'revision',
           ];
           const messageKeys = (list) => (Array.isArray(list) ? list.map(smsMessageKey).join('|') : '');
           const legacyFields = ['contacts', 'calls', 'aiThreads', 'aiThreadDetail'];
@@ -7792,6 +8125,20 @@ window.__ModuleLoader__.load({
       const smsContacts = contacts.slice(0, 12);
       const peerAlias = (peer) => matchContact(contactLookup, peer)?.alias || '';
       const displayPeer = (peer) => contactSummary(contactLookup, peer, peerAlias(peer)).label;
+      // 短信会话头部只做身份入口：点击姓名/号码带着当前资料跳到联系人页编辑，
+      // 陌生号码则预填到新建表单，避免在短信里再维护一套重复的 AI 开关。
+      const openContactSettings = (peer) => {
+        const number = String(peer || '').trim();
+        if (!number) return;
+        contactEditNonceRef.current += 1;
+        setContactEditRequest({
+          number,
+          contact: matchContact(contactLookup, number) || null,
+          nonce: contactEditNonceRef.current,
+        });
+        setSettingsOpen(false);
+        setTab('contacts');
+      };
 
       const messages = Array.isArray(data?.messages) ? data.messages : [];
       const threads = React.useMemo(() => {
@@ -7946,14 +8293,52 @@ window.__ModuleLoader__.load({
 
       // 联系人 CRUD 通过同一个 action 接口落盘；失败时把可读原因返回给表单，
       // 成功后的 load() 会更新 contacts 并同步到所有展示号码的位置。
-      const handleContactSave = async (contact) => {
-        await postAction({ action: 'contact-save', contact });
+      const handleContactSave = async (contact, options = {}) => {
+        const saveResult = await postAction({ action: 'contact-save', contact });
+        if (saveResult?.warning) pushToast(String(saveResult.warning), 'error');
+        const aiDraft = options && options.ai && typeof options.ai === 'object' ? options.ai : null;
+        const peer = String(contact?.number || '').trim();
+        if (aiDraft && peer) {
+          const applyAi = async (action, enabled) => {
+            const result = await postAction({ action, number: peer, enabled: enabled === true });
+            if (result?.warning) pushToast(String(result.warning), 'error');
+          };
+          try {
+            // 新增表单里的开关先暂存在本地；联系人落盘后再按依赖顺序写入 Host：
+            // 机主会隐含电话/短信并清除屏蔽，因此先处理机主，再处理电话与短信的单独覆盖。
+            if (aiDraft.owner === true) {
+              await applyAi('set-ai-owner', true);
+            } else {
+              if (aiDraft.owner === false) await applyAi('set-ai-owner', false);
+              if (aiDraft.phone !== undefined) await applyAi('set-ai-phone', aiDraft.phone === true);
+              if (aiDraft.sms !== undefined) await applyAi('set-ai-sms', aiDraft.sms === true);
+            }
+          } catch {
+            // postAction 已弹出具体失败原因；联系人已保存，不让表单因开关写入失败而停留在可重复提交状态。
+          }
+        }
         setTab('contacts');
         pushToast(t('phoneContactSaved'), 'success');
       };
 
+      // 联系人卡片操作栏的这三个开关：机主写回 aiOwnerPeers，AI 电话联动
+      // aiAnswerAllowlist / 按号码关闭覆盖，AI 短信写联系人存储；都由 Host 统一判定。
+      const handleToggleAiSwitch = async (number, kind, enabled) => {
+        const peer = String(number || '').trim();
+        if (!peer || busyAction) return;
+        const action = kind === 'owner' ? 'set-ai-owner' : kind === 'phone' ? 'set-ai-phone' : 'set-ai-sms';
+        try {
+          const result = await postAction({ action, number: peer, enabled: enabled === true });
+          // 配置写回失败时 Host 已用内存覆盖让本次运行生效，这里只提示用户去设置页确认保存。
+          if (result?.warning) pushToast(String(result.warning), 'error');
+        } catch {
+          // postAction 已显示错误提示。
+        }
+      };
+
       const handleContactDelete = async (id) => {
-        await postAction({ action: 'contact-delete', id });
+        const result = await postAction({ action: 'contact-delete', id });
+        if (result?.warning) pushToast(String(result.warning), 'error');
         pushToast(t('phoneContactDeleted'), 'success');
       };
 
@@ -8973,6 +9358,7 @@ window.__ModuleLoader__.load({
                   ...threads.map((thread) => {
                   const calls = Array.isArray(thread.calls) ? thread.calls : [];
                   const latest = calls[0] || thread.latestCall || null;
+                  const latestSms = thread.latestSms || null;
                   const unreadCalls = typeof thread.unreadCalls === 'number'
                     ? thread.unreadCalls
                     : calls.filter((call) => call.unread === true).length;
@@ -8988,11 +9374,13 @@ window.__ModuleLoader__.load({
                       h('span', { className: 'sip-phone-thread-name' }, identity.primary),
                       h('span', { className: 'sip-phone-thread-meta' },
                         unreadBadge(unreadCalls, 'sip-phone-unread-badge'),
-                        h('span', { className: 'sip-phone-thread-time' }, formatCallTime(latest?.startedAt || thread.lastCallAt)))),
+                        h('span', { className: 'sip-phone-thread-time' }, formatCallTime(latest?.startedAt || latestSms?.at || thread.lastCallAt)))),
                     h('span', { className: 'sip-phone-thread-snippet' },
                       latest
                         ? `${latest.summary?.request || aiStatusLabel(latest.status)}${thread.kind === 'owner' ? ` · ${t('phoneAiOwner')}` : ''}`
-                        : t('phoneAiNoCalls')));
+                        : (latestSms
+                          ? `${t('phoneAiSmsSnippet')}${latestSms.text}`
+                          : t('phoneAiNoCalls'))));
                   }),
                   data?.aiThreadsPage?.hasMore
                     ? h('div', { key: 'ai-threads-more', className: 'sip-phone-list-foot' },
@@ -9172,7 +9560,14 @@ window.__ModuleLoader__.load({
               }))
             : h('p', { className: 'sip-hint' }, t('phoneSmsEmpty'))),
         h('section', { className: 'sip-phone-card sip-phone-conversation' },
-          h('h4', null, smsTo.trim() ? displayPeer(smsTo.trim()) : t('phoneSmsNew')),
+          h('h4', null, smsTo.trim()
+            ? h('button', {
+              type: 'button',
+              className: 'sip-phone-conversation-link',
+              title: t('phoneSmsOpenContact'),
+              onClick: () => openContactSettings(smsTo.trim()),
+            }, displayPeer(smsTo.trim()))
+            : t('phoneSmsNew')),
           h('input', {
             className: 'sip-phone-input',
             value: smsTo,
@@ -9272,8 +9667,16 @@ window.__ModuleLoader__.load({
         onLoadMore: loadMoreContacts,
         onSearch: serverPagedRef.current ? loadContactSearch : undefined,
         busy: busyAction,
+        aiOwnerPeers: data?.aiOwnerPeers || '',
+        aiAnswerScope: data?.aiAnswerScope || 'all',
+        aiAnswerAllowlist: data?.aiAnswerAllowlist || '',
+        aiPhonePeers: data?.aiPhonePeers || {},
+        aiSmsPeers: data?.aiSmsPeers || {},
         onSave: handleContactSave,
         onDelete: handleContactDelete,
+        onToggleSwitch: (contact, kind, enabled) => handleToggleAiSwitch(contact?.number, kind, enabled),
+        editRequest: contactEditRequest,
+        onEditRequestHandled: () => setContactEditRequest(null),
         onDial: (number) => {
           setDialNumber(number);
           setTab('dial');

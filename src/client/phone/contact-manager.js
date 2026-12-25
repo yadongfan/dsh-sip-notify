@@ -10,19 +10,24 @@
       const totalContacts = Number.isFinite(Number(props.totalContacts))
         ? Number(props.totalContacts)
         : contacts.length;
-      const emptyForm = { id: '', number: '', name: '', organization: '', note: '' };
+      // originalNumber 保存编辑前的号码：改号过程中三个 AI 开关仍作用于原号码，
+      // 保存时由 Host 一并迁移，避免表单提前去读新号码的设置或写错号码。
+      const emptyForm = { id: '', originalNumber: '', number: '', name: '', organization: '', note: '' };
       const [form, setForm] = useState(emptyForm);
       const [query, setQuery] = useState('');
       const [formError, setFormError] = useState('');
       const [submitting, setSubmitting] = useState(false);
       const [deleteId, setDeleteId] = useState('');
       const [editingRecipient, setEditingRecipient] = useState(false);
+      // 新增联系人还没有号码可写回 Host，三个 AI 开关先暂存在表单里，保存后再应用。
+      const [aiDraft, setAiDraft] = useState(null);
       const [remote, setRemote] = useState(null);
       const [remoteLoading, setRemoteLoading] = useState(false);
       const [remoteMoreLoading, setRemoteMoreLoading] = useState(false);
       const [searchNonce, setSearchNonce] = useState(0);
       const searchSeqRef = useRef(0);
       const editing = Boolean(form.id);
+      const creating = !form.id && !editingRecipient;
       const keyword = query.trim().toLowerCase();
 
       // 服务端分页后联系人不再全量在内存：搜索由 Host 按关键字分页返回，旧宿主/测试夹具没有该能力时回退本地过滤。
@@ -62,6 +67,7 @@
       const resetForm = () => {
         setForm(emptyForm);
         setEditingRecipient(false);
+        setAiDraft(null);
         setFormError('');
       };
 
@@ -69,14 +75,36 @@
         setDeleteId('');
         setFormError('');
         setEditingRecipient(!contact.id);
+        setAiDraft(null);
         setForm({
           id: contact.id || '',
+          originalNumber: contact.number || '',
           number: contact.number || '',
           name: contactPrimary(contact),
           organization: contact.organization || '',
           note: contact.note || '',
         });
       };
+
+      // 从短信会话头部跳转过来：已有联系人直接打开编辑，陌生号码预填到新建表单。
+      useEffect(() => {
+        const request = props.editRequest;
+        if (!request || !request.number) return;
+        const number = String(request.number).trim();
+        const target = request.contact || matchContact(contacts, number);
+        if (target) {
+          beginEdit(target);
+        } else {
+          setDeleteId('');
+          setFormError('');
+          setEditingRecipient(false);
+          setAiDraft(null);
+          setForm({ ...emptyForm, number });
+        }
+        if (typeof props.onEditRequestHandled === 'function') {
+          props.onEditRequestHandled();
+        }
+      }, [props.editRequest]);
 
       const submit = async () => {
         const number = String(form.number || '').trim();
@@ -88,13 +116,19 @@
         setSubmitting(true);
         setFormError('');
         try {
-          await props.onSave({
-            ...(form.id ? { id: form.id } : {}),
-            number,
-            name,
-            organization: String(form.organization || '').trim(),
-            note: String(form.note || '').trim(),
-          });
+          const aiDraftPatch = creating && aiDraft && Object.keys(aiDraft).length > 0
+            ? { ...aiDraft }
+            : null;
+          await props.onSave(
+            {
+              ...(form.id ? { id: form.id } : {}),
+              number,
+              name,
+              organization: String(form.organization || '').trim(),
+              note: String(form.note || '').trim(),
+            },
+            aiDraftPatch ? { ai: aiDraftPatch } : undefined,
+          );
           resetForm();
           setDeleteId('');
           setSearchNonce((value) => value + 1);
@@ -204,6 +238,68 @@
             onChange: (event) => setForm((prev) => ({ ...prev, [key]: event.target.value })),
           }));
 
+      // 卡片操作栏和编辑已有联系人的表单直接走 Host 动作；新增表单在保存前只改本地
+      // aiDraft，等联系人落盘后再由父组件写入 set-ai-owner / set-ai-sms / set-ai-phone。
+      const toggleSwitch = (contact, kind, next) => {
+        if (typeof props.onToggleSwitch !== 'function') return;
+        Promise.resolve(props.onToggleSwitch(contact, kind, next)).catch(() => {
+          // 失败提示由父组件的 postAction 统一弹出，这里只避免未处理的 rejection。
+        });
+      };
+      const formPeer = editing
+        ? String(form.originalNumber || form.number || '').trim()
+        : String(form.number || '').trim();
+      const formContactExists = contacts.some((item) => item.number === formPeer);
+      // 新增保存后就是联系人：按「联系人已存在」推导默认状态，避免「仅联系人」范围下
+      // 表单显示关闭、保存后卡片却自动打开。编辑已保存联系人固定按原号码读取全局状态；
+      // 通知对象尚未落盘，改号后保存的是新号码，因此按当前输入号码处理。
+      const formContact = creating ? (formContactExists ? {} : null) : {};
+      const aiState = aiSwitchState({
+        peer: formPeer,
+        contact: formContact,
+        aiOwnerPeers: props.aiOwnerPeers,
+        aiAnswerScope: props.aiAnswerScope,
+        aiAnswerAllowlist: props.aiAnswerAllowlist,
+        aiPhonePeers: props.aiPhonePeers,
+        aiSmsPeers: props.aiSmsPeers,
+      });
+      // 新增表单里关闭「机主」时，电话/短信要回落到去掉机主身份后的真实默认状态，
+      // 不能继续沿用机主隐含的开启值，否则保存后卡片会与表单不一致。
+      const aiStateWithoutOwner = creating
+        ? aiSwitchState({
+          peer: formPeer,
+          contact: formContact,
+          aiOwnerPeers: splitPeerText(props.aiOwnerPeers).filter((item) => item !== formPeer).join(','),
+          aiAnswerScope: props.aiAnswerScope,
+          aiAnswerAllowlist: props.aiAnswerAllowlist,
+          aiPhonePeers: props.aiPhonePeers,
+          aiSmsPeers: props.aiSmsPeers,
+        })
+        : aiState;
+      const aiDisplayState = creating
+        ? { ...(aiDraft?.owner === false ? aiStateWithoutOwner : aiState), ...(aiDraft || {}) }
+        : aiState;
+      if (creating && aiDisplayState.owner) {
+        // 机主隐含电话与短信，锁定期间展示为开启。
+        aiDisplayState.phone = true;
+        aiDisplayState.sms = true;
+      }
+      const toggleFormSwitch = (kind, next) => {
+        if (!creating) {
+          toggleSwitch({ number: formPeer }, kind, next);
+          return;
+        }
+        setAiDraft((prev) => {
+          const patch = { ...(prev || {}), [kind]: next === true };
+          if (kind === 'owner' && patch.owner) {
+            // 机主隐含电话与短信，锁定期间不保留被覆盖的单独选择。
+            delete patch.phone;
+            delete patch.sms;
+          }
+          return patch;
+        });
+      };
+
       const formCard = h('section', { className: 'sip-phone-card sip-phone-contact-form' },
         h('div', { className: 'sip-phone-contact-form-head' },
           h('h4', null, editing || editingRecipient ? t('phoneContactEditTitle') : t('phoneContactNew')),
@@ -219,6 +315,14 @@
         field('name', t('phoneContactName'), t('phoneContactNamePlaceholder'), { maxLength: 80 }),
         field('organization', t('phoneContactOrganization'), t('phoneContactOrganizationPlaceholder'), { maxLength: 120 }),
         field('note', t('phoneContactNote'), t('phoneContactNotePlaceholder'), { multiline: true, maxLength: 500 }),
+        h('div', { className: 'sip-phone-contact-ai' },
+          h('span', { className: 'sip-phone-contact-ai-title' }, t('phoneAiSwitchGroup')),
+          renderAiSwitches(h, {
+            t,
+            state: aiDisplayState,
+            disabled: submitting || busy,
+            onToggle: toggleFormSwitch,
+          })),
         formError ? h('p', { className: 'sip-phone-contact-error', role: 'alert' }, formError) : null,
         h('div', { className: 'sip-phone-contact-form-actions' },
           h('button', {
@@ -253,6 +357,11 @@
                 if (contact.number && contact.number !== primary) meta.push(contact.number);
                 const confirming = Boolean(contact.id) && deleteId === contact.id;
                 const isBusy = submitting || busy;
+                const aiState = {
+                  owner: contact.aiOwnerEnabled === true,
+                  phone: contact.aiPhoneEnabled === true,
+                  sms: contact.aiSmsEnabled === true,
+                };
                 return h('article', {
                   key: contact.id || `${contact.number}-${contact.alias || ''}`,
                   className: 'sip-phone-contact-card',
@@ -308,7 +417,13 @@
                           disabled: isBusy,
                           onClick: () => setDeleteId(contact.id),
                         }, t('phoneContactDelete')))
-                      : null));
+                      : null,
+                    renderAiSwitches(h, {
+                      t,
+                      state: aiState,
+                      disabled: isBusy,
+                      onToggle: (kind, next) => toggleSwitch(contact, kind, next),
+                    })));
               }))),
         !noContactsYet && hasMore
           ? h('div', { className: 'sip-phone-list-foot' },

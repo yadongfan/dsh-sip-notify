@@ -461,3 +461,16 @@ test('phone actions route AI memory organize preview, apply, and undo with all p
     ['undo', '1001'],
   ]);
 });
+
+test('config defaults and bounds the AI SMS reply length limit', () => {
+  assert.equal(AI_DEFAULTS.aiSmsReplyMaxChars, 300);
+  const defaults = normalizeConfig({ server: '127.0.0.1', username: 'u', recipients: {} });
+  assert.equal(defaults.aiSmsReplyMaxChars, 300);
+  assert.equal(normalizeConfig({ aiSmsReplyMaxChars: 20 }).aiSmsReplyMaxChars, 20);
+  assert.equal(normalizeConfig({ aiSmsReplyMaxChars: 1000 }).aiSmsReplyMaxChars, 1000);
+  assert.equal(normalizeConfig({ aiSmsReplyMaxChars: '500' }).aiSmsReplyMaxChars, 500);
+  assert.throws(() => normalizeConfig({ aiSmsReplyMaxChars: 19 }), /aiSmsReplyMaxChars/);
+  assert.throws(() => normalizeConfig({ aiSmsReplyMaxChars: 1001 }), /aiSmsReplyMaxChars/);
+  assert.throws(() => normalizeConfig({ aiSmsReplyMaxChars: 30.5 }), /aiSmsReplyMaxChars/);
+  assert.throws(() => normalizeConfig({ aiSmsReplyMaxChars: 'abc' }), /aiSmsReplyMaxChars/);
+});

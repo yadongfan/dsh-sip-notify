@@ -62,12 +62,14 @@
       const modeSyncedRef = useRef(false);
       const [smsTo, setSmsTo] = useState(() => smsPanelBridge.peek()?.peer || '');
       const [smsText, setSmsText] = useState('');
+      const [contactEditRequest, setContactEditRequest] = useState(null);
       const [busyAction, setBusyAction] = useState('');
       const [muted, setMuted] = useState(false);
       const [, setSmsReadVersion] = useState(0);
       const [visibilityTick, setVisibilityTick] = useState(0);
       const audioRef = useRef(null);
       const bubblesRef = useRef(null);
+      const contactEditNonceRef = useRef(0);
       const aiDetailRef = useRef(null);
       const requestSeq = useRef(0);
       const shellSeqRef = useRef(0);
@@ -278,7 +280,8 @@
           const mergedHints = mergeContactHints(prev.contactHints, next.contactHints);
           const shellFields = [
             'live', 'incoming', 'missed', 'registration', 'features',
-            'aiModeEnabled', 'aiAnswerScope', 'aiUnread', 'defaultRecipient', 'revision',
+            'aiModeEnabled', 'aiAnswerScope', 'aiAnswerAllowlist', 'aiOwnerPeers', 'aiPhonePeers',
+            'aiSmsPeers', 'aiUnread', 'defaultRecipient', 'revision',
           ];
           const messageKeys = (list) => (Array.isArray(list) ? list.map(smsMessageKey).join('|') : '');
           const legacyFields = ['contacts', 'calls', 'aiThreads', 'aiThreadDetail'];
@@ -827,6 +830,20 @@
       const smsContacts = contacts.slice(0, 12);
       const peerAlias = (peer) => matchContact(contactLookup, peer)?.alias || '';
       const displayPeer = (peer) => contactSummary(contactLookup, peer, peerAlias(peer)).label;
+      // 短信会话头部只做身份入口：点击姓名/号码带着当前资料跳到联系人页编辑，
+      // 陌生号码则预填到新建表单，避免在短信里再维护一套重复的 AI 开关。
+      const openContactSettings = (peer) => {
+        const number = String(peer || '').trim();
+        if (!number) return;
+        contactEditNonceRef.current += 1;
+        setContactEditRequest({
+          number,
+          contact: matchContact(contactLookup, number) || null,
+          nonce: contactEditNonceRef.current,
+        });
+        setSettingsOpen(false);
+        setTab('contacts');
+      };
 
       const messages = Array.isArray(data?.messages) ? data.messages : [];
       const threads = React.useMemo(() => {
@@ -981,14 +998,52 @@
 
       // 联系人 CRUD 通过同一个 action 接口落盘；失败时把可读原因返回给表单，
       // 成功后的 load() 会更新 contacts 并同步到所有展示号码的位置。
-      const handleContactSave = async (contact) => {
-        await postAction({ action: 'contact-save', contact });
+      const handleContactSave = async (contact, options = {}) => {
+        const saveResult = await postAction({ action: 'contact-save', contact });
+        if (saveResult?.warning) pushToast(String(saveResult.warning), 'error');
+        const aiDraft = options && options.ai && typeof options.ai === 'object' ? options.ai : null;
+        const peer = String(contact?.number || '').trim();
+        if (aiDraft && peer) {
+          const applyAi = async (action, enabled) => {
+            const result = await postAction({ action, number: peer, enabled: enabled === true });
+            if (result?.warning) pushToast(String(result.warning), 'error');
+          };
+          try {
+            // 新增表单里的开关先暂存在本地；联系人落盘后再按依赖顺序写入 Host：
+            // 机主会隐含电话/短信并清除屏蔽，因此先处理机主，再处理电话与短信的单独覆盖。
+            if (aiDraft.owner === true) {
+              await applyAi('set-ai-owner', true);
+            } else {
+              if (aiDraft.owner === false) await applyAi('set-ai-owner', false);
+              if (aiDraft.phone !== undefined) await applyAi('set-ai-phone', aiDraft.phone === true);
+              if (aiDraft.sms !== undefined) await applyAi('set-ai-sms', aiDraft.sms === true);
+            }
+          } catch {
+            // postAction 已弹出具体失败原因；联系人已保存，不让表单因开关写入失败而停留在可重复提交状态。
+          }
+        }
         setTab('contacts');
         pushToast(t('phoneContactSaved'), 'success');
       };
 
+      // 联系人卡片操作栏的这三个开关：机主写回 aiOwnerPeers，AI 电话联动
+      // aiAnswerAllowlist / 按号码关闭覆盖，AI 短信写联系人存储；都由 Host 统一判定。
+      const handleToggleAiSwitch = async (number, kind, enabled) => {
+        const peer = String(number || '').trim();
+        if (!peer || busyAction) return;
+        const action = kind === 'owner' ? 'set-ai-owner' : kind === 'phone' ? 'set-ai-phone' : 'set-ai-sms';
+        try {
+          const result = await postAction({ action, number: peer, enabled: enabled === true });
+          // 配置写回失败时 Host 已用内存覆盖让本次运行生效，这里只提示用户去设置页确认保存。
+          if (result?.warning) pushToast(String(result.warning), 'error');
+        } catch {
+          // postAction 已显示错误提示。
+        }
+      };
+
       const handleContactDelete = async (id) => {
-        await postAction({ action: 'contact-delete', id });
+        const result = await postAction({ action: 'contact-delete', id });
+        if (result?.warning) pushToast(String(result.warning), 'error');
         pushToast(t('phoneContactDeleted'), 'success');
       };
 
@@ -2008,6 +2063,7 @@
                   ...threads.map((thread) => {
                   const calls = Array.isArray(thread.calls) ? thread.calls : [];
                   const latest = calls[0] || thread.latestCall || null;
+                  const latestSms = thread.latestSms || null;
                   const unreadCalls = typeof thread.unreadCalls === 'number'
                     ? thread.unreadCalls
                     : calls.filter((call) => call.unread === true).length;
@@ -2023,11 +2079,13 @@
                       h('span', { className: 'sip-phone-thread-name' }, identity.primary),
                       h('span', { className: 'sip-phone-thread-meta' },
                         unreadBadge(unreadCalls, 'sip-phone-unread-badge'),
-                        h('span', { className: 'sip-phone-thread-time' }, formatCallTime(latest?.startedAt || thread.lastCallAt)))),
+                        h('span', { className: 'sip-phone-thread-time' }, formatCallTime(latest?.startedAt || latestSms?.at || thread.lastCallAt)))),
                     h('span', { className: 'sip-phone-thread-snippet' },
                       latest
                         ? `${latest.summary?.request || aiStatusLabel(latest.status)}${thread.kind === 'owner' ? ` · ${t('phoneAiOwner')}` : ''}`
-                        : t('phoneAiNoCalls')));
+                        : (latestSms
+                          ? `${t('phoneAiSmsSnippet')}${latestSms.text}`
+                          : t('phoneAiNoCalls'))));
                   }),
                   data?.aiThreadsPage?.hasMore
                     ? h('div', { key: 'ai-threads-more', className: 'sip-phone-list-foot' },
@@ -2207,7 +2265,14 @@
               }))
             : h('p', { className: 'sip-hint' }, t('phoneSmsEmpty'))),
         h('section', { className: 'sip-phone-card sip-phone-conversation' },
-          h('h4', null, smsTo.trim() ? displayPeer(smsTo.trim()) : t('phoneSmsNew')),
+          h('h4', null, smsTo.trim()
+            ? h('button', {
+              type: 'button',
+              className: 'sip-phone-conversation-link',
+              title: t('phoneSmsOpenContact'),
+              onClick: () => openContactSettings(smsTo.trim()),
+            }, displayPeer(smsTo.trim()))
+            : t('phoneSmsNew')),
           h('input', {
             className: 'sip-phone-input',
             value: smsTo,
@@ -2307,8 +2372,16 @@
         onLoadMore: loadMoreContacts,
         onSearch: serverPagedRef.current ? loadContactSearch : undefined,
         busy: busyAction,
+        aiOwnerPeers: data?.aiOwnerPeers || '',
+        aiAnswerScope: data?.aiAnswerScope || 'all',
+        aiAnswerAllowlist: data?.aiAnswerAllowlist || '',
+        aiPhonePeers: data?.aiPhonePeers || {},
+        aiSmsPeers: data?.aiSmsPeers || {},
         onSave: handleContactSave,
         onDelete: handleContactDelete,
+        onToggleSwitch: (contact, kind, enabled) => handleToggleAiSwitch(contact?.number, kind, enabled),
+        editRequest: contactEditRequest,
+        onEditRequestHandled: () => setContactEditRequest(null),
         onDial: (number) => {
           setDialNumber(number);
           setTab('dial');

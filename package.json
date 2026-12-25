@@ -28,7 +28,7 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
-    "test": "node test/notify.test.js && node test/dialogue.test.js && node test/contact.test.js && node test/plugin.test.js && node test/ai-mode.test.js && node test/ai-reception.test.js && node --no-warnings test/client.test.js",
+    "test": "node test/notify.test.js && node test/dialogue.test.js && node test/contact.test.js && node test/plugin.test.js && node test/ai-mode.test.js && node test/ai-reception.test.js && node test/ai-sms.test.js && node test/ai-switches.test.js && node --no-warnings test/client.test.js",
     "check": "node scripts/check-syntax.mjs && node scripts/check-architecture.mjs && node scripts/build-client.mjs --check",
     "build:client": "node scripts/build-client.mjs"
   },

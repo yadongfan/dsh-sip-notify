@@ -654,7 +654,8 @@
               h(TextInput, {
                 id: 'sip-notify-aiAnswerAllowlist',
                 value: draft.aiAnswerAllowlist,
-                disabled: disabled || draft.aiAnswerScope !== 'allowlist',
+                // 白名单是号码级的明确允许：任何接听范围下都生效，所以始终可编辑。
+                disabled,
                 onChange: (value) => update('aiAnswerAllowlist', value),
               }))),
           h('div', { className: 'sip-grid sip-grid-single' },
@@ -675,6 +676,7 @@
               }))),
           h('div', { className: 'sip-grid' },
             numberField('aiReplyMaxChars', 'aiReplyMaxChars', 'aiReplyMaxCharsHint'),
+            numberField('aiSmsReplyMaxChars', 'aiSmsReplyMaxChars', 'aiSmsReplyMaxCharsHint'),
             numberField('aiMaxTurns', 'aiMaxTurns', 'aiMaxTurnsHint'),
             numberField('aiMaxDurationMs', 'aiMaxDurationMs', 'aiMaxDurationMsHint'),
             numberField('aiSessionRetentionDays', 'aiSessionRetentionDays', 'aiSessionRetentionDaysHint'),

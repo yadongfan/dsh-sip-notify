@@ -1055,6 +1055,19 @@
         gap: 8px;
         margin-top: 2px;
       }
+      .sip-phone .sip-phone-contact-ai {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        min-width: 0;
+      }
+      .sip-phone .sip-phone-contact-ai-title {
+        color: var(--sip-muted);
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
       .sip-phone .sip-phone-contact-list {
         display: flex;
         flex-direction: column;
@@ -1119,8 +1132,97 @@
       .sip-phone .sip-phone-contact-actions {
         display: flex;
         flex-wrap: wrap;
+        align-items: center;
         gap: 6px;
         margin-top: 2px;
+      }
+      /* AI 三开关：收进联系人卡片操作栏和编辑表单，只保留小圆点 + 短标签的状态开关。 */
+      .sip-phone .sip-phone-ai-switches {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px;
+        min-width: 0;
+      }
+      .sip-phone .sip-phone-ai-switch {
+        display: inline-flex;
+        flex: 0 0 auto;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        min-width: 0;
+        padding: 2px 6px;
+        border: 1px solid transparent;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--sip-muted);
+        font: inherit;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1.4;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+      }
+      .sip-phone .sip-phone-ai-switch:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--sip-amber) 8%, transparent);
+        color: var(--sip-amber);
+      }
+      .sip-phone .sip-phone-ai-switch-dot {
+        flex: 0 0 auto;
+        width: 6px;
+        height: 6px;
+        box-sizing: border-box;
+        border: 1.5px solid currentColor;
+        border-radius: 50%;
+      }
+      .sip-phone .sip-phone-ai-switch.on {
+        border-color: color-mix(in srgb, var(--sip-amber) 35%, transparent);
+        background: var(--sip-amber-soft);
+        color: var(--sip-amber);
+      }
+      .sip-phone .sip-phone-ai-switch.on .sip-phone-ai-switch-dot {
+        border-color: var(--sip-amber);
+        background: var(--sip-amber);
+      }
+      /* 机主开启后电话与短信两个开关锁定为开：保持可读但不再响应点击。 */
+      .sip-phone .sip-phone-ai-switch.locked {
+        opacity: 0.85;
+        cursor: default;
+      }
+      .sip-phone .sip-phone-ai-switch:disabled {
+        cursor: not-allowed;
+      }
+      .sip-phone .sip-phone-ai-switch:not(.locked):disabled {
+        opacity: 0.55;
+      }
+      .sip-phone .sip-phone-ai-switch:focus-visible {
+        outline: 2px solid var(--sip-amber);
+        outline-offset: 2px;
+      }
+      .sip-phone .sip-phone-contact-form-hint {
+        margin: 0;
+      }
+      .sip-phone .sip-phone-conversation-link {
+        display: inline;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        text-decoration: underline;
+        text-decoration-color: color-mix(in srgb, var(--sip-amber) 45%, transparent);
+        text-underline-offset: 3px;
+        cursor: pointer;
+      }
+      .sip-phone .sip-phone-conversation-link:hover {
+        color: var(--sip-amber);
+      }
+      .sip-phone .sip-phone-conversation-link:focus-visible {
+        outline: 2px solid var(--sip-amber);
+        outline-offset: 2px;
+        border-radius: 4px;
       }
       .sip-phone .sip-phone-secondary-btn.danger {
         border-color: color-mix(in srgb, var(--sip-red) 55%, var(--sip-line-strong));
