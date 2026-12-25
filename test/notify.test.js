@@ -1411,6 +1411,88 @@ test('CallLogger reads recent records from the log tail and reports truncation',
   }
 });
 
+// 大日志按页从尾部反向扫描：翻页不重复不丢记录，跨 64KB 分块/损坏行/超长行都能恢复；
+// offset 越界返回空页，负数与 0 限制回退安全默认值。
+test('CallLogger paginates large logs from the tail with stable boundaries and event filtering', async () => {
+  const directory = await fs.mkdtemp(path.join(TEST_DIR, '.tmp-page-'));
+  const file = path.join(directory, 'large.jsonl');
+  const totalCalls = 1200;
+  const lines = [];
+  for (let index = 0; index < totalCalls; index += 1) {
+    lines.push(JSON.stringify({
+      event: 'call',
+      callId: `call-${index}`,
+      seq: index + 1,
+      recipient: `8${String(index % 50).padStart(4, '0')}`,
+      padding: '长'.repeat(160),
+    }));
+    if (index % 100 === 0) {
+      lines.push(JSON.stringify({
+        event: 'sms',
+        id: `sms-${index}`,
+        peer: `8${String(index % 50).padStart(4, '0')}`,
+        text: `短信 ${index}`,
+        timestamp: '2026-04-01T00:00:00.000Z',
+      }));
+      lines.push('not-json');
+      lines.push(JSON.stringify({ event: 'other', seq: 'ignored' }));
+    }
+  }
+  // 单行超过读取块大小，验证按块扫描时不会丢失/重复这一行。
+  lines.push(JSON.stringify({ event: 'call', callId: 'huge-line', seq: 9999, padding: 'x'.repeat(90 * 1024) }));
+  await fs.writeFile(file, `${lines.join('\n')}\n`, 'utf8');
+  const logger = new CallLogger({ getConfig: () => ({ callLogFile: file }), log: () => {} });
+  try {
+    const seen = [];
+    let offset = 0;
+    let page = null;
+    for (let guard = 0; guard < 30; guard += 1) {
+      page = await logger.readPage({ limit: 100, offset, event: 'call' });
+      assert.equal(page.enabled, true);
+      assert.equal(page.offset, offset);
+      assert.equal(page.limit, 100);
+      seen.push(...page.records.map((record) => record.seq));
+      offset += page.records.length;
+      if (!page.hasMore) break;
+      assert.ok(page.records.length > 0, 'hasMore page must not be empty');
+    }
+    assert.equal(page.hasMore, false);
+    assert.equal(seen.length, totalCalls + 1);
+    assert.equal(seen[0], 9999);
+    assert.deepEqual(seen.slice(1), Array.from({ length: totalCalls }, (_, index) => totalCalls - index));
+    assert.equal(new Set(seen).size, seen.length);
+
+    const beyond = await logger.readPage({ limit: 10, offset: 100000, event: 'call' });
+    assert.deepEqual(beyond.records, []);
+    assert.equal(beyond.hasMore, false);
+
+    const scanLimited = await logger.readPage({ limit: 10, offset: 5000, event: 'call', scanBytes: 1024 });
+    assert.deepEqual(scanLimited.records, []);
+    assert.equal(scanLimited.hasMore, false, 'scan budget exhaustion must not report an empty page as having more');
+
+    const defaults = await logger.readPage({ limit: 0, offset: -5, event: 'call' });
+    assert.equal(defaults.records.length, 100);
+    assert.equal(defaults.records[0].seq, 9999);
+    assert.equal(defaults.hasMore, true);
+
+    const smsPage = await logger.readPage({ limit: 5, offset: 2, event: 'sms' });
+    assert.equal(smsPage.records.length, 5);
+    assert.equal(smsPage.records[0].id, 'sms-900');
+    assert.equal(smsPage.records[4].id, 'sms-500');
+    assert.equal(smsPage.hasMore, true);
+    assert.ok(smsPage.records.every((record) => record.event === 'sms'));
+
+    const tail = await logger.readRecent({ limit: 5000 });
+    assert.equal(tail.enabled, true);
+    assert.equal(tail.truncated, true);
+    assert.ok(tail.records.length < totalCalls, 'recent-tail read must stay bounded to its byte budget');
+    assert.equal(tail.records[0].seq, 9999);
+  } finally {
+    await logger.dispose();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 // Host 精确 Fetch 路由：GET 返回 JSON 并限制 limit 上限，非 GET 返回 405；
 // 读取失败转成 500 JSON 错误，不把异常抛到 Host 进程。
 test('the call log HTTP handler returns JSON and rejects unsupported methods', async () => {

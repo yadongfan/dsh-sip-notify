@@ -4131,3 +4131,863 @@ test('failed AI task cards reveal failure stage, reason, context and session id 
     }
   }
 });
+
+// 大数据量分页：首屏只渲染有限条数据；联系人搜索走 Host 分页，通话记录与 AI 会话/
+// 当前会话通话可继续加载；未加载的联系人通过 contactHints 仍能显示姓名，横向长文本不撑破布局。
+test('thousands of contacts, calls, and AI chats load in bounded pages with search and load-more', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  const contacts = Array.from({ length: 5000 }, (_, index) => ({
+    id: `contact-${index}`,
+    alias: '',
+    number: `n${index}`,
+    name: `客户${index}`,
+    organization: index % 2 === 0 ? '测试公司' : '另一家公司',
+    note: index % 500 === 0 ? '重点客户备注' : '',
+    source: 'book',
+  }));
+  const compact = (contact) => ({
+    id: contact.id,
+    alias: contact.alias,
+    number: contact.number,
+    name: contact.name,
+    organization: contact.organization,
+    source: contact.source,
+  });
+  const hintsFor = (identifiers) => {
+    const keys = new Set(identifiers.filter(Boolean));
+    return contacts.filter((contact) => (
+      keys.has(contact.number) || keys.has(contact.name) || keys.has(contact.alias) || keys.has(contact.id)
+    )).map(compact);
+  };
+  const allCalls = Array.from({ length: 120 }, (_, index) => ({
+    event: 'call',
+    callId: `call-${index}`,
+    kind: 'notify',
+    outcome: 'completed',
+    ok: true,
+    recipient: index === 0 ? 'n4999' : `n${index}`,
+    durationMs: 1000 + index,
+    endedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 130 - index)).toISOString(),
+  }));
+  const allThreads = Array.from({ length: 75 }, (_, index) => {
+    const key = index === 0 ? 'n4999' : `n${index}`;
+    const lastCallAt = new Date(Date.UTC(2026, 1, 1) - index * 60000).toISOString();
+    return {
+      key,
+      peer: key,
+      displayName: index === 0 ? '旧显示名' : `AI会话${index}`,
+      kind: 'customer',
+      profile: { name: '', organization: index === 0 ? '测试公司' : '' },
+      createdAt: lastCallAt,
+      lastCallAt,
+      unread: false,
+      callCount: 30,
+      unreadCalls: 0,
+      latestCall: {
+        id: `ai-${key}-0`,
+        peer: key,
+        mode: 'customer',
+        status: 'need',
+        startedAt: lastCallAt,
+        summary: { request: `AI 请求 ${index}` },
+      },
+    };
+  });
+  const detailFor = (key, callOffset = 0, callLimit = 10) => {
+    const thread = allThreads.find((item) => item.key === key);
+    if (!thread) {
+      return null;
+    }
+    const start = Date.parse(thread.lastCallAt);
+    const calls = Array.from({ length: 30 }, (_, index) => ({
+      id: `ai-${key}-${index}`,
+      mode: 'customer',
+      peer: key,
+      direction: 'inbound',
+      startedAt: new Date(start - index * 60000).toISOString(),
+      durationMs: 60000,
+      status: 'need',
+      unread: false,
+      summary: { request: `AI 请求 ${key}-${index}`, details: [] },
+      turns: [{ role: 'caller', text: '请帮忙确认发票抬头并尽快回电。' }],
+      summaryError: '',
+      note: '',
+      failure: null,
+    }));
+    return {
+      thread: {
+        key,
+        peer: key,
+        displayName: thread.displayName,
+        kind: 'customer',
+        profile: { name: '', organization: '测试公司' },
+        createdAt: thread.lastCallAt,
+        lastCallAt: thread.lastCallAt,
+        unread: false,
+        memories: [],
+        memoryUndoAvailable: false,
+        memoryUsage: {
+          manualCount: 0,
+          manualChars: 0,
+          manualBudgetChars: 1200,
+          injectedManualIds: [],
+          injectedManualCount: 0,
+          injectedManualChars: 0,
+          summaryLimit: 3,
+          summaryBudgetChars: 800,
+          summaryChars: 0,
+          summaries: [],
+        },
+      },
+      calls: calls.slice(callOffset, callOffset + callLimit),
+      callsPage: {
+        offset: callOffset,
+        limit: callLimit,
+        total: 30,
+        hasMore: callOffset + callLimit < 30,
+      },
+    };
+  };
+  const pageMessage = {
+    id: 'sms-4999',
+    direction: 'in',
+    peer: 'n4999',
+    text: '来自未加载联系人的短信',
+    timestamp: '2026-02-01T00:00:00.000Z',
+  };
+  const requests = [];
+  const actions = [];
+  const stateFor = (params) => {
+    const section = params.get('section') || 'overview';
+    const base = {
+      ok: true,
+      live: [],
+      incoming: [],
+      missed: [],
+      features: { inbound: true, sms: true },
+      registration: null,
+      aiModeEnabled: false,
+      aiAnswerScope: 'all',
+      defaultRecipient: '',
+      aiUnread: 0,
+      section,
+      revision: 'rev-pages',
+    };
+    if (section === 'shell') {
+      return {
+        ...base,
+        messages: [],
+        contactHints: hintsFor(['n4999']),
+      };
+    }
+    if (section === 'contacts') {
+      const offset = Number(params.get('contactsOffset')) || 0;
+      const limit = Number(params.get('contactsLimit')) || 50;
+      const query = String(params.get('contactsQuery') || '').trim();
+      const keyword = query.toLowerCase();
+      const filtered = keyword ? contacts.filter((contact) => [
+        contact.name, contact.alias, contact.number, contact.organization, contact.note,
+      ].filter(Boolean).some((value) => String(value).toLowerCase().includes(keyword))) : contacts;
+      const rows = filtered.slice(offset, offset + limit);
+      return {
+        ...base,
+        contacts: rows,
+        contactsPage: {
+          offset,
+          limit,
+          total: filtered.length,
+          hasMore: offset + rows.length < filtered.length,
+          query,
+        },
+        contactHints: [],
+      };
+    }
+    if (section === 'calls') {
+      const offset = Number(params.get('callsOffset')) || 0;
+      const limit = Number(params.get('callsLimit')) || 30;
+      const rows = allCalls.slice(offset, offset + limit);
+      return {
+        ...base,
+        calls: rows,
+        callsPage: { offset, limit, hasMore: offset + rows.length < allCalls.length },
+        contactHints: hintsFor(rows.map((record) => record.recipient)),
+      };
+    }
+    if (section === 'aiThreads') {
+      const offset = Number(params.get('threadOffset')) || 0;
+      const limit = Number(params.get('threadLimit')) || 30;
+      const rows = allThreads.slice(offset, offset + limit);
+      return {
+        ...base,
+        aiThreads: rows,
+        aiThreadsPage: { offset, limit, total: allThreads.length, hasMore: offset + rows.length < allThreads.length },
+        contactHints: hintsFor(rows.map((thread) => thread.key)),
+      };
+    }
+    if (section === 'aiThread') {
+      const key = params.get('threadKey') || '';
+      const offset = Number(params.get('callOffset')) || 0;
+      const limit = Number(params.get('callLimit')) || 10;
+      return {
+        ...base,
+        aiThreadDetail: detailFor(key, offset, limit),
+        contactHints: hintsFor([key]),
+      };
+    }
+    if (section === 'messages') {
+      return { ...base, messages: [pageMessage], contactHints: hintsFor(['n4999']) };
+    }
+    const threadKey = params.get('threadKey') || 'n4999';
+    return {
+      ...base,
+      contacts: contacts.slice(0, 50),
+      contactsPage: { offset: 0, limit: 50, total: contacts.length, hasMore: true, query: '' },
+      calls: allCalls.slice(0, 30),
+      callsPage: { offset: 0, limit: 30, hasMore: true },
+      messages: [pageMessage],
+      aiThreads: allThreads.slice(0, 30),
+      aiThreadsPage: { offset: 0, limit: 30, total: allThreads.length, hasMore: true },
+      aiThreadDetail: detailFor(threadKey, 0, 10),
+      contactHints: hintsFor([
+        'n4999',
+        ...allCalls.slice(0, 30).map((record) => record.recipient),
+        ...allThreads.slice(0, 30).map((thread) => thread.key),
+      ]),
+    };
+  };
+  globalThis.fetch = async (url, init) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith('/action')) {
+      actions.push(JSON.parse(init?.body || '{}'));
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    requests.push(parsed);
+    return new Response(JSON.stringify(stateFor(parsed.searchParams)), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  let renderer;
+  const textOf = (node) => node.children.map((child) => (
+    typeof child === 'string' ? child : (child?.children ? textOf(child) : '')
+  )).join('');
+  const byClass = (className) => renderer.root.findAll((node) => (
+    String(node.props?.className || '').split(/\s+/).includes(className)
+  ));
+  const buttonWithText = (label) => renderer.root.findAllByType('button').find((node) => (
+    textOf(node).includes(label)
+  ));
+  const click = async (node, delay = 0) => {
+    await TestRenderer.act(async () => {
+      node.props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    });
+  };
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(requests[0].href, 'http://127.0.0.1:1679/api/sip-notify/state');
+
+    // 拨号页联系人快捷按钮有上限，不会一次渲染 5000 个按钮。
+    const dialChips = byClass('sip-phone-chip');
+    assert.equal(dialChips.length, 25);
+    assert.ok(dialChips.some((chip) => textOf(chip).includes('查看全部联系人（5000）')));
+    const styleText = renderer.root.findAllByType('style').map((node) => node.children.join('')).join('\n');
+    assert.match(styleText, /\.sip-phone \.sip-phone-list-foot\s*\{[^}]*display:\s*flex/);
+    assert.match(styleText, /\.sip-phone \.sip-phone-call-head strong\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    assert.match(styleText, /\.sip-phone \.sip-phone-contact-card\s*\{[^}]*max-width:\s*100%/);
+
+    await click(buttonWithText('联系人'));
+    assert.equal(byClass('sip-phone-contact-card').length, 50);
+    assert.match(textOf(byClass('sip-phone-contact-list-head')[0]), /联系人 · 5000/);
+    await click(buttonWithText('加载更多联系人'));
+    assert.equal(byClass('sip-phone-contact-card').length, 100);
+    const contactsMore = requests.findLast((url) => url.searchParams.get('section') === 'contacts' && url.searchParams.get('contactsOffset') === '50');
+    assert.ok(contactsMore, '加载更多联系人必须带 offset 请求 Host');
+
+    const searchInput = renderer.root.findAllByType('input').find((node) => (
+      node.props['aria-label'] === '搜索姓名、号码、公司或备注'
+    ));
+    assert.ok(searchInput);
+    await TestRenderer.act(async () => {
+      searchInput.props.onChange({ target: { value: '客户4999' } });
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 260));
+    });
+    assert.equal(byClass('sip-phone-contact-card').length, 1);
+    assert.match(textOf(byClass('sip-phone-contact-card')[0]), /客户4999/);
+    const searchRequest = requests.find((url) => (
+      url.searchParams.get('section') === 'contacts'
+      && url.searchParams.get('contactsQuery') === '客户4999'
+    ));
+    assert.ok(searchRequest, '搜索必须走 Host 分页接口');
+
+    await click(buttonWithText('通话记录'));
+    assert.equal(byClass('sip-phone-call-row').length, 30);
+    assert.match(textOf(byClass('sip-phone-call-row')[0]), /客户4999/);
+    await click(buttonWithText('加载更多通话记录'));
+    assert.equal(byClass('sip-phone-call-row').length, 60);
+    assert.ok(requests.some((url) => (
+      url.searchParams.get('section') === 'calls'
+      && url.searchParams.get('callsOffset') === '30'
+    )));
+
+    await click(buttonWithText('AI 会话'));
+    assert.equal(byClass('sip-phone-thread').length, 30);
+    assert.match(textOf(byClass('sip-phone-thread')[0]), /客户4999/);
+    assert.equal(byClass('sip-phone-ai-call').length, 10);
+    assert.equal(textOf(byClass('sip-phone-ai-count')[0]), '75');
+    await click(buttonWithText('加载更多 AI 会话'));
+    assert.equal(byClass('sip-phone-thread').length, 60);
+    assert.ok(requests.some((url) => (
+      url.searchParams.get('section') === 'aiThreads'
+      && url.searchParams.get('threadOffset') === '30'
+    )));
+
+    // 切换会话时按 key 拉取详情；加载更多 AI 通话只追加当前会话的下一页。
+    const threadButtons = byClass('sip-phone-thread');
+    await click(threadButtons[1], 20);
+    assert.ok(requests.some((url) => (
+      url.searchParams.get('section') === 'aiThread'
+      && url.searchParams.get('threadKey') === 'n1'
+    )));
+    assert.equal(byClass('sip-phone-ai-scroll')[0].props['data-ai-thread'], 'n1');
+    assert.equal(byClass('sip-phone-ai-call').length, 10);
+    await click(buttonWithText('加载更多 AI 通话'));
+    assert.equal(byClass('sip-phone-ai-call').length, 20);
+    assert.ok(requests.some((url) => (
+      url.searchParams.get('section') === 'aiThread'
+      && url.searchParams.get('threadKey') === 'n1'
+      && url.searchParams.get('callOffset') === '10'
+    )));
+    assert.equal(actions.length, 0, '查看未读数为零的会话不应触发额外写操作');
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+// 轻量轮询与分页去重：每秒只请求 section=shell 并合并新增短信，不能清空已加载列表；
+// 翻页期间若因新记录导致 offset 漂移、上一页末条重复出现，客户端必须去重不重复展示。
+test('the phone panel polls a lightweight shell and deduplicates overlapping pages', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  const baseContact = {
+    id: 'c1', alias: '', number: 'n1', name: '已加载客户', organization: '', note: '', source: 'book',
+  };
+  const hiddenContact = {
+    id: 'c2', alias: '', number: 'n2', name: '未加载客户', organization: '远程公司', note: '秘密备注', source: 'book',
+  };
+  const hiddenHint = {
+    id: 'c2', alias: '', number: 'n2', name: '未加载客户', organization: '远程公司', source: 'book',
+  };
+  const baseCalls = [
+    {
+      event: 'call', callId: 'call-a', kind: 'notify', outcome: 'completed', ok: true,
+      recipient: 'n1', durationMs: 1000, endedAt: '2026-12-23T00:00:03.000Z',
+    },
+    {
+      event: 'call', callId: 'call-b', kind: 'notify', outcome: 'completed', ok: true,
+      recipient: 'n2', durationMs: 1200, endedAt: '2026-12-23T00:00:02.000Z',
+    },
+  ];
+  const extraCall = {
+    event: 'call', callId: 'call-c', kind: 'notify', outcome: 'failed', ok: false,
+    recipient: 'n1', durationMs: 1300, error: '边界测试失败', endedAt: '2026-12-23T00:00:01.000Z',
+  };
+  const initialMessage = {
+    id: 'm-old', direction: 'in', peer: 'n1', text: '历史短信', timestamp: '2026-12-23T00:00:00.000Z',
+  };
+  const freshMessage = {
+    id: 'm-new', direction: 'in', peer: 'n2', text: '轮询新增短信', timestamp: '2026-12-23T00:00:05.000Z',
+  };
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(String(url));
+    requests.push(parsed);
+    const section = parsed.searchParams.get('section') || 'overview';
+    const base = {
+      ok: true,
+      live: [],
+      incoming: [],
+      missed: [],
+      features: { inbound: true, sms: true },
+      registration: null,
+      aiModeEnabled: false,
+      aiAnswerScope: 'all',
+      aiUnread: 0,
+      defaultRecipient: '',
+      section,
+      revision: 'rev-1',
+    };
+    if (section === 'shell') {
+      return new Response(JSON.stringify({
+        ...base,
+        messages: [freshMessage],
+        contactHints: [hiddenHint],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (section === 'calls') {
+      const offset = Number(parsed.searchParams.get('callsOffset')) || 0;
+      // 模拟新通话写入导致 offset 漂移：第二页开头重复上一页最后一条，再追加新记录。
+      return new Response(JSON.stringify({
+        ...base,
+        calls: offset === 0 ? baseCalls : [baseCalls[1], extraCall],
+        callsPage: { offset, limit: 30, hasMore: false },
+        contactHints: [hiddenHint],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({
+      ...base,
+      section: 'overview',
+      contacts: [baseContact],
+      contactsPage: { offset: 0, limit: 50, total: 2, hasMore: true, query: '' },
+      calls: baseCalls,
+      callsPage: { offset: 0, limit: 30, hasMore: true },
+      messages: [initialMessage],
+      aiThreads: [],
+      aiThreadsPage: { offset: 0, limit: 30, total: 0, hasMore: false },
+      aiThreadDetail: null,
+      contactHints: [hiddenHint],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  let renderer;
+  const textOf = (node) => node.children.map((child) => (
+    typeof child === 'string' ? child : (child?.children ? textOf(child) : '')
+  )).join('');
+  const byClass = (className) => renderer.root.findAll((node) => (
+    String(node.props?.className || '').split(/\s+/).includes(className)
+  ));
+  const buttonWithText = (label) => renderer.root.findAllByType('button').find((node) => (
+    textOf(node).includes(label)
+  ));
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(requests[0].href, 'http://127.0.0.1:1679/api/sip-notify/state');
+    assert.equal(byClass('sip-phone-chip').some((chip) => textOf(chip).includes('已加载客户')), true);
+
+    // 等待一秒轮询：只走 shell，不回传列表字段也必须保留已加载联系人/通话。
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    });
+    const shellRequests = requests.filter((url) => url.searchParams.get('section') === 'shell');
+    assert.ok(shellRequests.length >= 1, '轮询必须使用轻量 shell 分段');
+    assert.equal(byClass('sip-phone-chip').some((chip) => textOf(chip).includes('已加载客户')), true);
+
+    // 新短信合并进短信会话，并且未加载联系人 n2 仍能解析成姓名。
+    await TestRenderer.act(async () => {
+      buttonWithText('短信').props.onClick();
+    });
+    assert.equal(byClass('sip-phone-thread').length, 2);
+    assert.ok(byClass('sip-phone-thread').some((thread) => textOf(thread).includes('未加载客户')));
+    assert.ok(byClass('sip-phone-thread').some((thread) => textOf(thread).includes('轮询新增短信')));
+
+    await TestRenderer.act(async () => {
+      buttonWithText('通话记录').props.onClick();
+    });
+    assert.equal(byClass('sip-phone-call-row').length, 2);
+    assert.match(textOf(byClass('sip-phone-call-row')[1]), /未加载客户/);
+    await TestRenderer.act(async () => {
+      buttonWithText('加载更多通话记录').props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(byClass('sip-phone-call-row').length, 3, '重叠的 call-b 必须去重');
+    assert.equal(byClass('sip-phone-call-row').some((row) => textOf(row).includes('边界测试失败')), true);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+// 分域修订号：AI 会话变化时停留在拨号/联系人页不能额外拉取联系人；只有当前页签
+// 对应的分域修订变化才刷新该页签第一页，切到 AI 页后则跟随 AI 分域。
+test('the phone panel refreshes only the active tab when its section revision changes', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  const requests = [];
+  let revisions = { contacts: 'c1', calls: 'k1', messages: 'm1', ai: 'a1' };
+  const contact = {
+    id: 'c1', alias: '', number: 'n1', name: '分域客户', organization: '', note: '', source: 'book',
+  };
+  const call = {
+    event: 'call', callId: 'call-1', kind: 'notify', outcome: 'completed', ok: true,
+    recipient: 'n1', durationMs: 1000, endedAt: '2026-12-23T00:00:03.000Z',
+  };
+  const jsonResponse = (payload) => new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(String(url));
+    requests.push(parsed);
+    const section = parsed.searchParams.get('section') || 'overview';
+    const base = {
+      ok: true,
+      live: [],
+      incoming: [],
+      missed: [],
+      features: { inbound: true, sms: true },
+      registration: null,
+      aiModeEnabled: false,
+      aiAnswerScope: 'all',
+      aiUnread: 0,
+      defaultRecipient: '',
+      section,
+      revision: Object.values(revisions).join('|'),
+      revisions: { ...revisions },
+    };
+    if (section === 'shell') {
+      return jsonResponse({ ...base, messages: [], contactHints: [] });
+    }
+    if (section === 'contacts') {
+      return jsonResponse({
+        ...base,
+        contacts: [contact],
+        contactsPage: { offset: 0, limit: 50, total: 1, hasMore: false, query: '' },
+        contactHints: [],
+      });
+    }
+    if (section === 'aiThreads') {
+      return jsonResponse({
+        ...base,
+        aiThreads: [],
+        aiThreadsPage: { offset: 0, limit: 30, total: 0, hasMore: false },
+        contactHints: [],
+      });
+    }
+    return jsonResponse({
+      ...base,
+      section: 'overview',
+      contacts: [contact],
+      contactsPage: { offset: 0, limit: 50, total: 1, hasMore: false, query: '' },
+      calls: [call],
+      callsPage: { offset: 0, limit: 30, hasMore: false },
+      messages: [],
+      aiThreads: [],
+      aiThreadsPage: { offset: 0, limit: 30, total: 0, hasMore: false },
+      aiThreadDetail: null,
+      contactHints: [],
+    });
+  };
+  let renderer;
+  const waitFor = async (predicate, timeout = 3000) => {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      if (predicate()) {
+        return true;
+      }
+      await TestRenderer.act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+    }
+    return predicate();
+  };
+  const sectionRequests = (section) => requests.filter((url) => (
+    (url.searchParams.get('section') || 'overview') === section
+  ));
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(requests.length, 1, '首屏只请求一次 overview');
+    assert.equal(requests[0].searchParams.get('section'), null);
+
+    // 只变化 AI 分域：当前在拨号页（contacts），不应触发任何 section 列表请求。
+    revisions = { ...revisions, ai: 'a2' };
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1150));
+    });
+    assert.ok(sectionRequests('shell').length >= 1);
+    assert.equal(requests.length, 1 + sectionRequests('shell').length, '无关分域变化不应触发额外列表请求');
+
+    // 联系人分域变化：当前页签立即刷新第一页，且只刷新一次。
+    revisions = { ...revisions, contacts: 'c2' };
+    assert.equal(await waitFor(() => sectionRequests('contacts').length >= 1), true);
+    assert.equal(sectionRequests('contacts').length, 1);
+    assert.equal(sectionRequests('calls').length, 0);
+    assert.equal(sectionRequests('aiThreads').length, 0);
+
+    // 切到 AI 会话页后，AI 分域变化才触发 aiThreads 首屏刷新。
+    const buttonWithText = (label) => renderer.root.findAllByType('button').find((node) => {
+      const textOf = (item) => item.children.map((child) => (
+        typeof child === 'string' ? child : (child?.children ? textOf(child) : '')
+      )).join('');
+      return textOf(node).includes(label);
+    });
+    await TestRenderer.act(async () => {
+      buttonWithText(t('phoneAiSessionTab')).props.onClick();
+    });
+    revisions = { ...revisions, ai: 'a3' };
+    assert.equal(await waitFor(() => sectionRequests('aiThreads').length >= 1), true);
+    assert.equal(sectionRequests('aiThreads').length, 1);
+    assert.equal(sectionRequests('contacts').length, 1, '切到 AI 页后联系人分域未变，不应再次刷新联系人');
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+// 页面隐藏时面板不再每秒请求 shell（避免后台标签页长期空转），回到前台时
+// 不等下一个 1 秒节拍立即补拉一次；卸载时必须移除 visibilitychange 监听。
+test('the phone panel pauses shell polling while hidden and refreshes immediately when visible again', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  const listeners = {};
+  globalThis.document = {
+    baseURI: 'http://127.0.0.1:1679/',
+    visibilityState: 'hidden',
+    addEventListener(name, listener) {
+      listeners[name] = listener;
+    },
+    removeEventListener(name, listener) {
+      if (listeners[name] === listener) {
+        delete listeners[name];
+      }
+    },
+  };
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(String(url));
+    requests.push(parsed);
+    const section = parsed.searchParams.get('section') || 'overview';
+    const base = {
+      ok: true,
+      live: [],
+      incoming: [],
+      missed: [],
+      features: { inbound: true, sms: true },
+      registration: null,
+      aiModeEnabled: false,
+      aiAnswerScope: 'all',
+      aiUnread: 0,
+      defaultRecipient: '',
+      section,
+      revision: 'hidden-rev',
+    };
+    return new Response(JSON.stringify({
+      ...base,
+      ...(section === 'overview' ? {
+        contacts: [],
+        contactsPage: { offset: 0, limit: 50, total: 0, hasMore: false, query: '' },
+        calls: [],
+        callsPage: { offset: 0, limit: 30, hasMore: false },
+        messages: [],
+        aiThreads: [],
+        aiThreadsPage: { offset: 0, limit: 30, total: 0, hasMore: false },
+        aiThreadDetail: null,
+      } : {}),
+      messages: [],
+      contactHints: [],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  let renderer;
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(requests.length, 1, '首屏仍应完成一次总览加载');
+    assert.equal(typeof listeners.visibilitychange, 'function');
+    // 保持隐藏超过一个轮询周期：只允许存在首屏 overview 请求。
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1150));
+    });
+    assert.equal(requests.filter((url) => url.searchParams.get('section') === 'shell').length, 0);
+
+    // 恢复可见：visibilitychange 监听应立即触发一次 shell 请求，不必再等 1 秒。
+    globalThis.document.visibilityState = 'visible';
+    await TestRenderer.act(async () => {
+      listeners.visibilitychange();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(requests.filter((url) => url.searchParams.get('section') === 'shell').length, 1);
+
+    await TestRenderer.act(async () => {
+      renderer.unmount();
+      renderer = null;
+    });
+    assert.equal(listeners.visibilitychange, undefined, '卸载面板必须移除 visibilitychange 监听');
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+// 全局来电层同样改为首屏完整快照 + 每秒轻量 shell：后续 shell 不带联系人字段时，
+// 新短信提示仍能用首屏保留的 contactHints 解析出客户姓名，不会退回裸号码。
+test('the global overlay polls shell state and keeps contact hints for SMS notices', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const overlay = registered.find((entry) => entry.slot === 'shell.overlay');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  const requests = [];
+  const hint = {
+    id: 'c-overlay', alias: '', number: '1001', name: '王经理', organization: '星河科技', source: 'book',
+  };
+  const freshSms = {
+    id: 'overlay-sms-1',
+    direction: 'in',
+    peer: '1001',
+    text: '来自 shell 轮询的新短信',
+    timestamp: '2026-12-23T01:00:00.000Z',
+  };
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(String(url));
+    requests.push(parsed);
+    const section = parsed.searchParams.get('section') || 'overview';
+    const base = {
+      ok: true,
+      live: [],
+      incoming: [],
+      missed: [],
+      features: { inbound: true, sms: true },
+      registration: null,
+      aiModeEnabled: false,
+      aiUnread: 0,
+      section,
+      revision: 'overlay-rev',
+    };
+    if (section === 'shell') {
+      return new Response(JSON.stringify({
+        ...base,
+        messages: [freshSms],
+        contactHints: [hint],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({
+      ...base,
+      section: 'overview',
+      messages: [],
+      contacts: [],
+      calls: [],
+      contactHints: [hint],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  let renderer;
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(overlay.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(requests[0].href, 'http://127.0.0.1:1679/api/sip-notify/state');
+    assert.equal(renderer.root.findAllByType('section').length, 0);
+
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1150));
+    });
+    assert.ok(requests.some((url) => url.searchParams.get('section') === 'shell'));
+    const text = renderer.toJSON();
+    const flatten = (node) => {
+      if (!node) return '';
+      if (typeof node === 'string') return node;
+      if (Array.isArray(node)) return node.map(flatten).join('');
+      return flatten(node.children);
+    };
+    const pageText = flatten(text);
+    assert.match(pageText, /来自 shell 轮询的新短信/);
+    assert.match(pageText, /王经理/);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});

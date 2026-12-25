@@ -185,3 +185,121 @@ test('SipPhoneService exposes contact actions, merged state, and contact-book AI
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+// 大数据量联系人：默认只返回一页，搜索/翻页由 Host 切片；越界页码、超大 limit、
+// 负数参数与超长搜索词都必须被收敛，不能把 5000 条联系人一次性塞给面板。
+test('SipPhoneService pages and searches thousands of contacts without loading all at once', async () => {
+  const { dir, file } = await tempFile('many-contacts.json');
+  const totalSaved = 5000;
+  const contacts = Array.from({ length: totalSaved }, (_, index) => ({
+    id: `contact-${index}`,
+    number: `n${index}`,
+    name: `客户${index}`,
+    organization: index % 2 === 0 ? '星河科技' : '远山贸易',
+    note: index % 100 === 0 ? '重点客户' : '',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  }));
+  await fs.writeFile(file, JSON.stringify({ version: 1, contacts }, null, 2), 'utf8');
+  const notifier = new EventEmitter();
+  notifier.getLiveCalls = () => [];
+  notifier.getRegistrationState = () => ({ configured: true, registered: true, stackActive: true });
+  const config = normalizeConfig({
+    server: '127.0.0.1',
+    username: 'notify',
+    password: 'test-password',
+    recipients: { 店长: '1001' },
+  });
+  const phone = new SipPhoneService({
+    ctx: {},
+    getConfig: () => config,
+    notifier,
+    contactFile: file,
+    log: () => {},
+  });
+  try {
+    const overview = await phone.state();
+    assert.equal(overview.contacts.length, 50);
+    assert.equal(overview.contactsPage.offset, 0);
+    assert.equal(overview.contactsPage.limit, 50);
+    assert.equal(overview.contactsPage.total, totalSaved + 1);
+    assert.equal(overview.contactsPage.hasMore, true);
+    assert.equal(overview.contacts[0].alias, '店长');
+    assert.equal(overview.contacts.some((contact) => contact.number === 'n4999'), false);
+    assert.ok(JSON.stringify(overview).length < 60 * 1024, 'overview must stay bounded');
+
+    const second = await phone.state({
+      section: 'contacts',
+      contactsOffset: 50,
+      contactsLimit: 50,
+    });
+    assert.equal(second.contacts.length, 50);
+    assert.equal(second.contactsPage.offset, 50);
+    assert.equal(second.contacts.some((contact) => contact.number === '1001'), false);
+    const firstPageIds = new Set(overview.contacts.map((contact) => contact.id));
+    assert.equal(second.contacts.some((contact) => firstPageIds.has(contact.id)), false);
+
+    const last = await phone.state({
+      section: 'contacts',
+      contactsOffset: totalSaved - 10,
+      contactsLimit: 50,
+    });
+    assert.equal(last.contactsPage.hasMore, false);
+    assert.equal(last.contacts.length, 11);
+
+    const found = await phone.state({
+      section: 'contacts',
+      contactsQuery: '客户4999',
+      contactsLimit: 20,
+    });
+    assert.equal(found.contactsPage.total, 1);
+    assert.equal(found.contacts.length, 1);
+    assert.equal(found.contacts[0].name, '客户4999');
+    assert.equal(found.contactsPage.query, '客户4999');
+
+    const notes = await phone.state({
+      section: 'contacts',
+      contactsQuery: '重点客户',
+      contactsOffset: 20,
+      contactsLimit: 20,
+    });
+    assert.equal(notes.contactsPage.total, 50);
+    assert.equal(notes.contacts.length, 20);
+    assert.equal(notes.contactsPage.hasMore, true);
+    assert.ok(notes.contacts.every((contact) => contact.note === '重点客户'));
+
+    const clamped = await phone.state({
+      section: 'contacts',
+      contactsOffset: -99,
+      contactsLimit: 99999,
+    });
+    assert.equal(clamped.contactsPage.offset, 0);
+    assert.equal(clamped.contactsPage.limit, 200);
+    assert.equal(clamped.contacts.length, 200);
+    assert.equal(clamped.contactsPage.hasMore, true);
+
+    const zeroLimit = await phone.state({ section: 'contacts', contactsLimit: 0 });
+    assert.equal(zeroLimit.contactsPage.limit, 50);
+    assert.equal(zeroLimit.contacts.length, 50);
+
+    const beyond = await phone.state({
+      section: 'contacts',
+      contactsOffset: 99999,
+      contactsLimit: 50,
+    });
+    assert.deepEqual(beyond.contacts, []);
+    assert.equal(beyond.contactsPage.hasMore, false);
+    assert.equal(beyond.contactsPage.total, totalSaved + 1);
+
+    const longQuery = await phone.state({
+      section: 'contacts',
+      contactsQuery: '客'.repeat(500),
+    });
+    assert.equal(longQuery.contactsPage.query.length, 100);
+    assert.equal(longQuery.contactsPage.total, 0);
+    assert.deepEqual(longQuery.contacts, []);
+  } finally {
+    await phone.dispose();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

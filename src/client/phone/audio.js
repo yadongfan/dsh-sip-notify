@@ -223,8 +223,20 @@
         } catch {
           // 忽略释放麦克风时的异常。
         }
+        // 断开通话后队列里可能还压着数百帧 PCM；不置空会让整个 Float32Array/Base64
+        // 队列跟着闭包与定时器常驻，长时间多通电话后形成持续增长的内存占用。
+        stream = null;
+        source = null;
+        processor = null;
+        sink = null;
+        pendingSamples.length = 0;
+        sendQueue.length = 0;
+        playbackQueue.length = 0;
         try {
-          void audioContext.close();
+          const closed = audioContext.close();
+          if (closed && typeof closed.catch === 'function') {
+            closed.catch(() => {});
+          }
         } catch {
           // 忽略关闭音频上下文时的异常。
         }
@@ -468,6 +480,38 @@
       '#': [941, 1477],
     };
     let dialToneContext = null;
+    let dialToneCloseTimer = null;
+
+    function releaseDialToneContext() {
+      const context = dialToneContext;
+      dialToneContext = null;
+      if (!context) {
+        return;
+      }
+      try {
+        const closed = context.close();
+        if (closed && typeof closed.catch === 'function') {
+          closed.catch(() => {});
+        }
+      } catch {
+        // 上下文可能已被浏览器关闭。
+      }
+    }
+
+    function scheduleDialToneClose() {
+      if (dialToneCloseTimer) {
+        clearTimeout(dialToneCloseTimer);
+      }
+      // 按键音本身只有约 170 ms；连击结束后再留一点余量就主动关闭 AudioContext，
+      // 避免一个从不释放的全局 AudioContext 长期占用音频输出设备。
+      dialToneCloseTimer = setTimeout(() => {
+        dialToneCloseTimer = null;
+        releaseDialToneContext();
+      }, 400);
+      if (dialToneCloseTimer && typeof dialToneCloseTimer.unref === 'function') {
+        dialToneCloseTimer.unref();
+      }
+    }
 
     function playDialTone(key) {
       const frequencies = DIAL_TONE_FREQUENCIES[key];
@@ -477,6 +521,10 @@
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) {
         return;
+      }
+      if (dialToneCloseTimer) {
+        clearTimeout(dialToneCloseTimer);
+        dialToneCloseTimer = null;
       }
       try {
         if (!dialToneContext || dialToneContext.state === 'closed') {
@@ -517,5 +565,7 @@
         }
       } catch {
         // 浏览器不支持或拒绝创建 AudioContext 时静默跳过，不影响拨号。
+      } finally {
+        scheduleDialToneClose();
       }
     }

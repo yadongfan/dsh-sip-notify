@@ -1007,6 +1007,8 @@
         grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
         gap: 24px;
         align-items: start;
+        min-width: 0;
+        max-width: 100%;
         /* 滚动区会裁掉溢出的焦点轮廓；给卡片留 4px 呼吸位，搜索框和表单的 outline 才能完整显示。 */
         padding: 4px;
       }
@@ -1057,6 +1059,8 @@
         display: flex;
         flex-direction: column;
         gap: 8px;
+        min-width: 0;
+        max-width: 100%;
         max-height: 56vh;
         overflow-y: auto;
         overscroll-behavior: contain;
@@ -1066,6 +1070,8 @@
         display: flex;
         flex-direction: column;
         gap: 5px;
+        min-width: 0;
+        max-width: 100%;
         padding: 12px 14px;
         border: 1px solid var(--sip-line);
         border-radius: 12px;
@@ -1227,6 +1233,8 @@
         flex-direction: column;
         flex: 1 1 auto;
         min-height: 0;
+        min-width: 0;
+        max-width: 100%;
         gap: 8px;
         max-height: 62vh;
         overflow-y: auto;
@@ -1236,6 +1244,8 @@
         display: flex;
         flex-direction: column;
         gap: 6px;
+        min-width: 0;
+        max-width: 100%;
         padding: 12px 14px;
         border: 1px solid var(--sip-line);
         border-radius: 12px;
@@ -1249,6 +1259,11 @@
         align-items: center;
         flex-wrap: wrap;
         gap: 8px;
+        min-width: 0;
+      }
+      .sip-phone .sip-phone-call-head strong {
+        min-width: 0;
+        overflow-wrap: anywhere;
       }
       .sip-phone .sip-call-log-kind,
       .sip-phone .sip-call-log-contact-meta,
@@ -1293,6 +1308,8 @@
         gap: 32px;
         align-items: start;
         width: 100%;
+        min-width: 0;
+        max-width: 100%;
       }
       .sip-phone .sip-phone-thread-list {
         display: flex;
@@ -1570,6 +1587,7 @@
         flex-direction: column;
         gap: 10px;
         min-width: 0;
+        max-width: 100%;
         padding: 14px;
         border: 1px solid var(--sip-line);
         border-radius: 14px;
@@ -2677,6 +2695,24 @@
         font-size: 12px;
         line-height: 1.5;
         overflow-wrap: anywhere;
+      }
+      /* 分批列表底部的“加载更多”：放在滚动容器外/列表尾部，不挤压页签和操作区。 */
+      .sip-phone .sip-phone-list-foot {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 8px 12px;
+        min-width: 0;
+        padding: 10px 4px 2px;
+      }
+      .sip-phone .sip-phone-list-foot .sip-hint {
+        margin: 0;
+        font-size: 11px;
+      }
+      .sip-phone .sip-phone-chip-more {
+        border-style: dashed;
+        color: var(--sip-muted);
       }
       .sip-phone .sip-call-log-label {
         color: var(--sip-muted);

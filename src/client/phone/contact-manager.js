@@ -6,6 +6,10 @@
       const t = props.t;
       const contacts = Array.isArray(props.contacts) ? props.contacts : [];
       const busy = Boolean(props.busy);
+      const remoteSearch = typeof props.onSearch === 'function';
+      const totalContacts = Number.isFinite(Number(props.totalContacts))
+        ? Number(props.totalContacts)
+        : contacts.length;
       const emptyForm = { id: '', number: '', name: '', organization: '', note: '' };
       const [form, setForm] = useState(emptyForm);
       const [query, setQuery] = useState('');
@@ -13,7 +17,47 @@
       const [submitting, setSubmitting] = useState(false);
       const [deleteId, setDeleteId] = useState('');
       const [editingRecipient, setEditingRecipient] = useState(false);
+      const [remote, setRemote] = useState(null);
+      const [remoteLoading, setRemoteLoading] = useState(false);
+      const [remoteMoreLoading, setRemoteMoreLoading] = useState(false);
+      const [searchNonce, setSearchNonce] = useState(0);
+      const searchSeqRef = useRef(0);
       const editing = Boolean(form.id);
+      const keyword = query.trim().toLowerCase();
+
+      // 服务端分页后联系人不再全量在内存：搜索由 Host 按关键字分页返回，旧宿主/测试夹具没有该能力时回退本地过滤。
+      useEffect(() => {
+        if (!remoteSearch || !keyword) {
+          searchSeqRef.current += 1;
+          setRemote(null);
+          setRemoteLoading(false);
+          return undefined;
+        }
+        const seq = searchSeqRef.current + 1;
+        searchSeqRef.current = seq;
+        setRemoteLoading(true);
+        const timer = setTimeout(async () => {
+          try {
+            const page = await props.onSearch(keyword, 0);
+            if (seq !== searchSeqRef.current) return;
+            setRemote({
+              query: keyword,
+              rows: Array.isArray(page?.contacts) ? page.contacts : [],
+              total: Math.max(0, Number(page?.total) || 0),
+              hasMore: page?.hasMore === true,
+            });
+          } catch {
+            if (seq === searchSeqRef.current) {
+              setRemote({ query: keyword, rows: [], total: 0, hasMore: false });
+            }
+          } finally {
+            if (seq === searchSeqRef.current) {
+              setRemoteLoading(false);
+            }
+          }
+        }, 200);
+        return () => clearTimeout(timer);
+      }, [keyword, remoteSearch, searchNonce]);
 
       const resetForm = () => {
         setForm(emptyForm);
@@ -53,6 +97,7 @@
           });
           resetForm();
           setDeleteId('');
+          setSearchNonce((value) => value + 1);
         } catch (error) {
           setFormError(String(error?.message || error));
         } finally {
@@ -69,6 +114,7 @@
           if (form.id === id) {
             resetForm();
           }
+          setSearchNonce((value) => value + 1);
         } catch (error) {
           setFormError(String(error?.message || error));
         } finally {
@@ -76,7 +122,9 @@
         }
       };
 
-      const keyword = query.trim().toLowerCase();
+      const remoteActive = remoteSearch && keyword.length > 0;
+      const remoteReady = remoteActive && remote && remote.query === keyword;
+      const displayContacts = remoteActive ? (remoteReady ? remote.rows : []) : contacts;
       const filtered = contacts.filter((contact) => {
         if (!keyword) {
           return true;
@@ -85,6 +133,56 @@
           .filter(Boolean)
           .some((value) => String(value).toLowerCase().includes(keyword));
       });
+      const shownContacts = remoteActive ? displayContacts : filtered;
+      const shownTotal = remoteReady ? remote.total : totalContacts;
+      const noContactsYet = !remoteActive && contacts.length === 0;
+      const hasMore = remoteActive
+        ? Boolean(remoteReady && remote.hasMore)
+        : props.hasMoreContacts === true;
+      const moreLoading = remoteActive ? remoteMoreLoading : props.loadingMore === true;
+
+      const loadMore = async () => {
+        if (moreLoading) return;
+        if (remoteActive) {
+          if (!remoteReady) return;
+          const offset = remote.rows.length;
+          setRemoteMoreLoading(true);
+          try {
+            const page = await props.onSearch(keyword, offset);
+            const rows = Array.isArray(page?.contacts) ? page.contacts : [];
+            setRemote((current) => {
+              if (!current || current.query !== keyword) return current;
+              const seen = new Set(current.rows.map((contact) => (
+                contact.id || `${contact.number}-${contact.alias || ''}`
+              )));
+              const appended = rows.filter((contact) => {
+                const key = contact.id || `${contact.number}-${contact.alias || ''}`;
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+              });
+              return {
+                ...current,
+                rows: [...current.rows, ...appended],
+                hasMore: page?.hasMore === true,
+                total: Number.isFinite(Number(page?.total)) ? Number(page.total) : current.total,
+              };
+            });
+          } catch {
+            // 加载更多失败由父组件提示；保留现有列表。
+          } finally {
+            setRemoteMoreLoading(false);
+          }
+          return;
+        }
+        if (typeof props.onLoadMore === 'function') {
+          try {
+            await props.onLoadMore();
+          } catch {
+            // 父组件会展示失败提示。
+          }
+        }
+      };
 
       const field = (key, label, placeholder, options = {}) => h('label', { className: 'sip-phone-contact-field' },
         h('span', null, label),
@@ -132,7 +230,7 @@
 
       const listCard = h('section', { className: 'sip-phone-card sip-phone-contact-list-card' },
         h('div', { className: 'sip-phone-contact-list-head' },
-          h('h4', null, `${t('phoneContactsTab')} · ${contacts.length}`),
+          h('h4', null, `${t('phoneContactsTab')} · ${shownTotal}`),
           h('input', {
             className: 'sip-phone-input',
             value: query,
@@ -140,12 +238,14 @@
             'aria-label': t('phoneContactSearchPlaceholder'),
             onChange: (event) => setQuery(event.target.value),
           })),
-        contacts.length === 0
+        noContactsYet
           ? h('p', { className: 'sip-hint' }, t('phoneContactEmpty'))
-          : (filtered.length === 0
-            ? h('p', { className: 'sip-hint' }, t('phoneContactNoMatch'))
+          : (shownContacts.length === 0
+            ? h('p', { className: 'sip-hint' }, remoteActive && remoteLoading
+              ? t('phoneContactSearching')
+              : t('phoneContactNoMatch'))
             : h('div', { className: 'sip-phone-contact-list' },
-              filtered.map((contact) => {
+              shownContacts.map((contact) => {
                 const primary = contactPrimary(contact, contact.number);
                 const meta = [];
                 if (contact.organization) meta.push(contact.organization);
@@ -209,7 +309,16 @@
                           onClick: () => setDeleteId(contact.id),
                         }, t('phoneContactDelete')))
                       : null));
-              }))));
+              }))),
+        !noContactsYet && hasMore
+          ? h('div', { className: 'sip-phone-list-foot' },
+            h('button', {
+              type: 'button',
+              className: 'sip-phone-secondary-btn',
+              disabled: moreLoading || (remoteActive && !remoteReady),
+              onClick: () => { void loadMore(); },
+            }, moreLoading ? t('phoneLoadingMore') : t('phoneLoadMoreContacts')))
+          : null);
 
       return h('div', { className: 'sip-phone-contact-layout' },
         formCard,

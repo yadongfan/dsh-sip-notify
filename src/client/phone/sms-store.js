@@ -54,6 +54,51 @@
       return `raw:${hash.toString(36)}:${raw.length}`;
     }
 
+    // 分页/轻量轮询会只返回增量短信：按消息键合并并保持时间顺序，最多保留最近一批避免内存无限增长。
+    function mergeSmsMessages(previous, incoming, limit = 700) {
+      const byKey = new Map();
+      const add = (message) => {
+        if (!message || typeof message !== 'object') {
+          return;
+        }
+        const key = smsMessageKey(message) || `seq:${byKey.size}`;
+        byKey.set(key, message);
+      };
+      for (const message of Array.isArray(previous) ? previous : []) {
+        add(message);
+      }
+      for (const message of Array.isArray(incoming) ? incoming : []) {
+        add(message);
+      }
+      const merged = [...byKey.values()].sort((a, b) => (
+        String(a.timestamp || '').localeCompare(String(b.timestamp || ''))
+      ));
+      return merged.length > limit ? merged.slice(-limit) : merged;
+    }
+
+    // 联系人提示只保留展示字段并按键去重，避免分页/轻量快照反复合并时堆积重复项。
+    function mergeContactHints(previous, incoming, limit = 6000) {
+      const byKey = new Map();
+      const add = (contact) => {
+        if (!contact || typeof contact !== 'object') {
+          return;
+        }
+        const key = contact.id || contact.number || contact.alias || contact.name;
+        if (!key) {
+          return;
+        }
+        byKey.set(key, contact);
+      };
+      for (const contact of Array.isArray(previous) ? previous : []) {
+        add(contact);
+      }
+      for (const contact of Array.isArray(incoming) ? incoming : []) {
+        add(contact);
+      }
+      const merged = [...byKey.values()];
+      return merged.length > limit ? merged.slice(-limit) : merged;
+    }
+
     // ── 短信已读状态 ─────────────────────────────────────────────
     // 以消息键记录“已读”，保存在 localStorage 让刷新后未读角标不丢；首次使用
     // （没有存档）时把当前快照里的历史短信全部视为已读建立基线，避免第一次打开

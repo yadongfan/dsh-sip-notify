@@ -18,11 +18,11 @@
 | `config/host.js` | 共享配置宿主，订阅 `configForms` 快照 |
 | `ui/styles.js` | 配置页与面板内联样式 |
 | `phone/format.js` | 呼叫记录文案与时间/时长格式化 |
-| `phone/sms-store.js` | 短信面板桥与浏览器已读状态存储 |
+| `phone/sms-store.js` | 短信面板桥、浏览器已读状态存储，以及轻量轮询/分页时的短信与联系人提示合并 |
 | `phone/sidebar.js` | 侧栏角标状态、入口图标与徽章组件 |
 | `phone/audio.js` | 响铃、实时音频桥、拨号音与 Web Audio 工具 |
-| `phone/contacts.js` | 联系人匹配与展示辅助 |
-| `phone/contact-manager.js` | 联系人管理组件 |
-| `phone/panel.js` | 软电话主面板（拨号/通话/AI 会话/短信/设置/记录） |
+| `phone/contacts.js` | 联系人索引、匹配与展示辅助 |
+| `phone/contact-manager.js` | 联系人管理组件（本地过滤回退 + Host 分页搜索/加载更多） |
+| `phone/panel.js` | 软电话主面板（拨号/通话/AI 会话/短信/设置/记录；首屏分页、轻量 shell 轮询与各列表加载更多） |
 | `overlay/styles.js` | 全局来电层样式 |
 | `overlay/incoming.js` | 全局来电弹窗、响铃与底部通话条 |

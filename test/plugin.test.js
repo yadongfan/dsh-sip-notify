@@ -7,12 +7,18 @@
 // - 通过 ctx.effect 收集注册返回的清理器，为卸载/清理路径保留验证抓手。
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { WebSocket } from 'ws';
 
 import { apply, Config } from '../index.js';
+import { AiSessionStore } from '../lib/ai/reception/session-store.js';
 import { normalizeConfig } from '../lib/core/config/config.js';
+import { CallLogger } from '../lib/core/logging/call-log.js';
+import { createPhoneStateHandler } from '../lib/telephony/phone/http.js';
 import { CallMediaBridge } from '../lib/telephony/phone/media-bridge.js';
 import { SipPhoneService } from '../lib/telephony/phone/service.js';
 
@@ -234,6 +240,185 @@ test('the Host registers the call log, phone state, and action routes when conne
   assert.equal(typeof upgrades[0].handler, 'function');
 });
 
+// 状态接口的分段与分页参数边界：未知分段返回 400 且不调用服务；非法数字忽略，
+// 文本参数裁剪到固定上限，避免超长查询串穿透到 Host 服务层。
+test('the phone state handler validates sections and bounds pagination query parameters', async () => {
+  const received = [];
+  const phone = {
+    async state(options) {
+      received.push(options);
+      return { ok: true, live: [], section: options.section };
+    },
+  };
+  const handler = createPhoneStateHandler(phone);
+  const ok = await handler(new Request(
+    `http://localhost/api/sip-notify/state?section=calls&callsOffset=30&callsLimit=9999&callsOffset2=1&messagesLimit=abc&callOffset=-5&contactsQuery=${'客'.repeat(160)}&threadKey=${'k'.repeat(360)}`,
+  ));
+  assert.equal(ok.status, 200);
+  const body = await ok.json();
+  assert.equal(body.section, 'calls');
+  assert.equal(received.length, 1);
+  assert.equal(received[0].section, 'calls');
+  assert.equal(received[0].callsOffset, 30);
+  assert.equal(received[0].callsLimit, 9999);
+  assert.equal(received[0].messagesLimit, undefined);
+  assert.equal(received[0].callOffset, undefined);
+  assert.equal(received[0].contactsQuery.length, 100);
+  assert.equal(received[0].threadKey.length, 256);
+
+  const defaults = await handler(new Request('http://localhost/api/sip-notify/state?section=&callsOffset=8'));
+  assert.equal(defaults.status, 200);
+  assert.equal(received[1].section, 'overview');
+  assert.equal(received[1].callsOffset, 8);
+
+  const invalid = await handler(new Request('http://localhost/api/sip-notify/state?section=unknown'));
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(await invalid.json(), { ok: false, error: '不支持的状态分段。' });
+  assert.equal(received.length, 2);
+
+  const post = await handler(new Request('http://localhost/api/sip-notify/state', { method: 'POST' }));
+  assert.equal(post.status, 405);
+  assert.equal(post.headers.get('allow'), 'GET');
+
+  const failing = createPhoneStateHandler({
+    async state() {
+      throw new Error('状态读取失败');
+    },
+  });
+  const error = await failing(new Request('http://localhost/api/sip-notify/state'));
+  assert.equal(error.status, 500);
+  assert.match((await error.json()).error, /状态读取失败/);
+});
+
+// 服务状态分页集成：总览只返回各列表第一页；section 请求不带其他重列表；
+// 未加载联系人通过不含备注的 contactHints 解析；shell 不带历史/列表但包含运行期新短信。
+test('SipPhoneService state pages contacts/calls/AI and keeps shell polling lightweight', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-phone-pages-'));
+  try {
+    const logFile = path.join(dir, 'calls.jsonl');
+    const lines = [];
+    for (let index = 0; index < 70; index += 1) {
+      lines.push(JSON.stringify({
+        event: 'call',
+        callId: `c${index}`,
+        kind: 'notify',
+        outcome: 'completed',
+        ok: true,
+        recipient: `8${String(index).padStart(4, '0')}`,
+        durationMs: 1000,
+        startedAt: '2026-05-01T00:00:00.000Z',
+        endedAt: `2026-05-01T00:00:${String(index % 60).padStart(2, '0')}.000Z`,
+      }));
+    }
+    for (let index = 0; index < 3; index += 1) {
+      lines.push(JSON.stringify({
+        event: 'sms',
+        id: `m${index}`,
+        direction: 'in',
+        peer: `8${String(index).padStart(4, '0')}`,
+        text: `历史短信${index}`,
+        timestamp: `2026-05-01T00:01:0${index}.000Z`,
+        status: 'received',
+      }));
+    }
+    await fs.writeFile(logFile, `${lines.join('\n')}\n`, 'utf8');
+    const contactFile = path.join(dir, 'contacts.json');
+    const contacts = Array.from({ length: 60 }, (_, index) => ({
+      id: `contact-${index}`,
+      number: `8${String(index).padStart(4, '0')}`,
+      name: `客户${index}`,
+      organization: '分页测试公司',
+      note: `联系人备注${index}`,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }));
+    await fs.writeFile(contactFile, JSON.stringify({ version: 1, contacts }), 'utf8');
+    const config = normalizeConfig({
+      server: '127.0.0.1',
+      username: 'notify',
+      password: 'test-password',
+      recipients: { 店长: '1001' },
+      callLogFile: logFile,
+    });
+    const notifier = new EventEmitter();
+    notifier.getLiveCalls = () => [];
+    notifier.getRegistrationState = () => ({ configured: true, registered: true, stackActive: true });
+    const callLogger = new CallLogger({ getConfig: () => config, log: () => {} });
+    const aiStore = new AiSessionStore({ getConfig: () => config, file: path.join(dir, 'ai.json') });
+    const phone = new SipPhoneService({
+      ctx: {},
+      getConfig: () => config,
+      notifier,
+      callLogger,
+      contactFile,
+      log: () => {},
+    });
+    phone._aiStore = aiStore;
+    phone._reception._store = aiStore;
+    try {
+      const overview = await phone.state();
+      assert.equal(overview.contacts.length, 50);
+      assert.equal(overview.contactsPage.total, 61);
+      assert.equal(overview.contactsPage.hasMore, true);
+      assert.equal(overview.calls.length, 30);
+      assert.equal(overview.calls[0].callId, 'c69');
+      assert.equal(overview.callsPage.hasMore, true);
+      assert.equal(overview.messages.length, 3);
+      assert.ok(overview.contactHints.length > 0);
+      assert.ok(overview.contactHints.every((contact) => !('note' in contact)));
+
+      const secondCalls = await phone.state({ section: 'calls', callsOffset: 30, callsLimit: 10 });
+      assert.equal(secondCalls.calls.length, 10);
+      assert.equal(secondCalls.calls[0].callId, 'c39');
+      assert.equal(secondCalls.callsPage.offset, 30);
+      assert.equal(secondCalls.callsPage.hasMore, true);
+      assert.equal('contacts' in secondCalls, false);
+      assert.equal('aiThreads' in secondCalls, false);
+      assert.equal('aiThreadDetail' in secondCalls, false);
+
+      const beyond = await phone.state({ section: 'calls', callsOffset: 10000, callsLimit: 10 });
+      assert.deepEqual(beyond.calls, []);
+      assert.equal(beyond.callsPage.hasMore, false);
+
+      const found = await phone.state({ section: 'contacts', contactsQuery: '客户59', contactsLimit: 5 });
+      assert.equal(found.contactsPage.total, 1);
+      assert.equal(found.contacts[0].name, '客户59');
+
+      const shell = await phone.state({ section: 'shell' });
+      assert.equal('calls' in shell, false);
+      assert.equal('contacts' in shell, false);
+      assert.equal('aiThreads' in shell, false);
+      assert.equal('aiThreadDetail' in shell, false);
+      assert.deepEqual(shell.messages, []);
+      assert.deepEqual(Object.keys(shell.revisions).sort(), ['ai', 'calls', 'contacts', 'messages']);
+      assert.equal(shell.revisions.contacts, overview.revisions.contacts);
+      assert.equal(shell.revisions.ai, overview.revisions.ai);
+
+      notifier.emit('sms', {
+        id: 'live-sms-1',
+        direction: 'in',
+        peer: '80059',
+        text: '运行期新短信',
+        timestamp: '2026-05-01T00:02:00.000Z',
+        status: 'received',
+      });
+      const shellNext = await phone.state({ section: 'shell' });
+      assert.deepEqual(shellNext.messages.map((message) => message.id), ['live-sms-1']);
+      assert.ok(shellNext.contactHints.some((contact) => contact.number === '80059' && contact.name === '客户59'));
+      assert.equal(shellNext.contactHints.some((contact) => 'note' in contact), false);
+      // 新增运行期短信只应改变 messages 分域修订号，联系人/AI 页签不需要跟着重生请求。
+      assert.equal(shellNext.revisions.contacts, shell.revisions.contacts);
+      assert.equal(shellNext.revisions.ai, shell.revisions.ai);
+      assert.notEqual(shellNext.revisions.messages, shell.revisions.messages);
+    } finally {
+      await phone.dispose();
+      await callLogger.dispose();
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 // WebSocket 音频桥：浏览器 PCM 转交 notifier.sendCallAudio；notifier 的 call-audio
 // 事件再广播回页面；只传 PCM 数据，不落盘。
 test('the media bridge forwards PCM audio in both directions and clears call audio on hangup', async () => {
@@ -293,6 +478,12 @@ test('the media bridge forwards PCM audio in both directions and clears call aud
     assert.equal(await waiting, null);
     assert.ok(Date.now() - startedAt < 500, '挂断应立即唤醒长轮询');
     assert.equal(bridge._waiters.has(waitingCall), false);
+    // 关闭桥时所有挂起的长轮询都要立即 resolve(null)，并清掉各自的超时定时器/数组。
+    const closing = bridge.receive('c-close', 5000);
+    assert.equal(bridge._waiters.has('c-close'), true);
+    bridge.close();
+    assert.equal(await closing, null);
+    assert.equal(bridge._waiters.size, 0);
   } finally {
     ws.close();
     await new Promise((resolve) => server.close(resolve));

@@ -257,6 +257,140 @@ test('customer AI reception completes a turn, records summary, reads memory into
   }
 });
 
+// AI 会话分页：列表只返回线程摘要，当前会话详情只返回一页通话；翻页越界、
+// 不存在的 threadKey 与负 offset/0 limit 都不能拖垮或误导面板。
+test('AI session state view pages thread summaries and selected call details', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-ai-paging-'));
+  const file = path.join(dir, 'sessions.json');
+  const notifier = new EventEmitter();
+  const ctx = fakeCtx();
+  const cfg = config({ aiSessionMaxRecords: 1000, aiSessionRetentionDays: 365 });
+  const store = new AiSessionStore({ getConfig: () => cfg, file });
+  const reception = new AiReceptionService({ ctx, getConfig: () => cfg, notifier, store, log: () => {} });
+  const totalThreads = 45;
+  const callsPerThread = 20;
+  try {
+    await store.mutate((data) => {
+      const baseTime = Date.now();
+      data.threads = Array.from({ length: totalThreads }, (_, threadIndex) => {
+        const dayMs = baseTime - (totalThreads - threadIndex) * 3600 * 1000;
+        const day = new Date(dayMs).toISOString();
+        const calls = Array.from({ length: callsPerThread }, (_, callIndex) => ({
+          id: `t-${threadIndex}-${callIndex}`,
+          mode: 'customer',
+          peer: `peer-${threadIndex}`,
+          direction: 'inbound',
+          startedAt: new Date(dayMs - callIndex * 60 * 1000).toISOString(),
+          endedAt: new Date(dayMs - callIndex * 60 * 1000 + 30000).toISOString(),
+          durationMs: 60000,
+          status: callIndex % 2 === 0 ? 'need' : 'no-need',
+          unread: callIndex === 0 && threadIndex % 2 === 0,
+          takenOver: false,
+          takenOverAt: null,
+          greeting: '',
+          turns: [],
+          summary: { need: callIndex % 2 === 0, request: `请求 ${threadIndex}-${callIndex}`, details: [] },
+          summaryError: '',
+          note: '',
+          handledAt: null,
+          dshSessionId: '',
+          failure: null,
+        }));
+        return {
+          key: `t-${threadIndex}`,
+          displayName: `AI客户${threadIndex}`,
+          kind: 'customer',
+          profile: { name: `AI客户${threadIndex}`, organization: '测试公司' },
+          createdAt: day,
+          lastCallAt: day,
+          unread: threadIndex % 2 === 0,
+          memories: [{
+            id: `m-${threadIndex}`,
+            text: '客户偏好电话沟通',
+            source: 'manual',
+            createdAt: day,
+            updatedAt: day,
+          }],
+          calls,
+        };
+      });
+    });
+
+    const page = await reception.stateView({
+      threadOffset: 10,
+      threadLimit: 10,
+      threadKey: 't-30',
+      callOffset: 10,
+      callLimit: 20,
+    });
+    assert.equal(page.threads.length, 10);
+    assert.equal(page.threadsPage.offset, 10);
+    assert.equal(page.threadsPage.limit, 10);
+    assert.equal(page.threadsPage.total, totalThreads);
+    assert.equal(page.threadsPage.hasMore, true);
+    assert.equal('calls' in page.threads[0], false, 'list summaries must omit nested calls');
+    assert.equal('memories' in page.threads[0], false, 'list summaries must omit memories');
+    assert.equal(page.threads[0].callCount, callsPerThread);
+    assert.ok(page.threads[0].latestCall?.summary?.request);
+    assert.equal(page.threads[0].peer.startsWith('peer-'), true);
+    assert.equal(page.unread, 23);
+
+    assert.equal(page.detail.thread.key, 't-30');
+    assert.equal('calls' in page.detail.thread, false, 'detail thread must not duplicate its call page');
+    assert.equal('memoryArchive' in page.detail.thread, false);
+    assert.equal(page.detail.thread.memories.length, 1);
+    assert.equal(page.detail.thread.memoryUsage.manualCount, 1);
+    assert.equal(page.detail.calls.length, 10);
+    assert.equal(page.detail.calls[0].id, 't-30-10');
+    assert.equal(page.detail.calls[9].id, 't-30-19');
+    assert.deepEqual(page.detail.callsPage, { offset: 10, limit: 20, total: callsPerThread, hasMore: false });
+    assert.equal(await reception.unreadCount(), 23);
+
+    const defaults = await reception.stateView();
+    assert.equal(defaults.threads.length, 30);
+    assert.equal(defaults.threadsPage.hasMore, true);
+    assert.equal(defaults.detail.thread.key, `t-${totalThreads - 1}`);
+    assert.equal(defaults.detail.calls.length, 10);
+    assert.equal(defaults.detail.callsPage.hasMore, true);
+
+    const clamped = await reception.stateView({
+      threadOffset: -5,
+      threadLimit: 9999,
+      threadKey: 't-0',
+      callOffset: -3,
+      callLimit: 0,
+    });
+    assert.equal(clamped.threads.length, totalThreads);
+    assert.equal(clamped.threadsPage.offset, 0);
+    assert.equal(clamped.threadsPage.limit, 100);
+    assert.equal(clamped.threadsPage.hasMore, false);
+    assert.equal(clamped.detail.callsPage.offset, 0);
+    assert.equal(clamped.detail.callsPage.limit, 10);
+
+    const beyond = await reception.stateView({ threadOffset: 999, threadLimit: 10, threadKey: 't-30' });
+    assert.deepEqual(beyond.threads, []);
+    assert.equal(beyond.threadsPage.hasMore, false);
+    assert.equal(beyond.threadsPage.total, totalThreads);
+    assert.equal(beyond.detail.thread.key, 't-30');
+
+    const missing = await reception.stateView({ threadKey: 'missing-thread' });
+    assert.equal(missing.detail, null);
+    assert.equal(missing.threads.length, 30);
+
+    const noCallsPage = await reception.stateView({
+      threadKey: 't-44',
+      callOffset: 999,
+      callLimit: 5,
+    });
+    assert.deepEqual(noCallsPage.detail.calls, []);
+    assert.equal(noCallsPage.detail.callsPage.total, callsPerThread);
+    assert.equal(noCallsPage.detail.callsPage.hasMore, false);
+  } finally {
+    await reception.dispose();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('AI memory organization previews first, applies atomically, supports undo, and rejects stale previews', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-ai-memory-'));
   const file = path.join(dir, 'sessions.json');

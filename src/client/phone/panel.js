@@ -1,3 +1,25 @@
+    // 当前页签对应的分域修订号；旧 Host 没有 revisions 时返回 null，由调用方退回整份 revision。
+    function tabSectionRevision(snapshot, tab) {
+      const revisions = snapshot && typeof snapshot.revisions === 'object' && snapshot.revisions
+        ? snapshot.revisions
+        : null;
+      if (!revisions) {
+        return null;
+      }
+      let key = '';
+      if (tab === 'dial' || tab === 'contacts') {
+        key = 'contacts';
+      } else if (tab === 'calls') {
+        key = 'calls';
+      } else if (tab === 'ai') {
+        key = 'ai';
+      }
+      if (!key) {
+        return null;
+      }
+      return revisions[key] === undefined || revisions[key] === null ? null : String(revisions[key]);
+    }
+
     /**
      * 左侧入口打开的 SIP 软电话面板：拨号盘、来电接听、实时/AI 通话、
      * 通话记录与 SIP MESSAGE 短信。状态每秒从 Host 轮询，实时音频走 HTTP 上行/长轮询。
@@ -9,6 +31,7 @@
         ? props.t
         : (key) => zh[key] || key;
       const [data, setData] = useState(null);
+      const dataRef = useRef(null);
       const [error, setError] = useState('');
       const [toasts, setToasts] = useState([]);
       // 若用户从全局短信通知进入，挂载前桥里已有待选会话：首屏直接落在“短信”
@@ -20,6 +43,9 @@
       const [dialMode, setDialMode] = useState('softphone');
       const [dialMessage, setDialMessage] = useState('');
       const [aiSelectedThread, setAiSelectedThread] = useState('');
+      const [aiDetail, setAiDetail] = useState(null);
+      const [loadingMore, setLoadingMore] = useState('');
+      const [revisionTick, setRevisionTick] = useState(0);
       const [aiExpanded, setAiExpanded] = useState({});
       const [aiFailureExpanded, setAiFailureExpanded] = useState({});
       const [aiMemoryText, setAiMemoryText] = useState('');
@@ -42,7 +68,16 @@
       const [visibilityTick, setVisibilityTick] = useState(0);
       const audioRef = useRef(null);
       const bubblesRef = useRef(null);
+      const aiDetailRef = useRef(null);
       const requestSeq = useRef(0);
+      const shellSeqRef = useRef(0);
+      const shellBusyRef = useRef(false);
+      const detailSeqRef = useRef(0);
+      const selectedThreadRef = useRef('');
+      const serverPagedRef = useRef(false);
+      const refreshBusyRef = useRef(false);
+      const refreshPendingRef = useRef(false);
+      const tabRef = useRef(tab);
       const toastSeq = useRef(0);
       const toastTimers = useRef(new Set());
       const lastLoadErrorRef = useRef('');
@@ -77,41 +112,132 @@
         toastTimers.current.add(timer);
       };
 
-      const load = async () => {
+      const stateUrl = (params) => {
+        const url = new URL('api/sip-notify/state', document.baseURI);
+        if (params && typeof params === 'object') {
+          for (const [key, value] of Object.entries(params)) {
+            if (value !== undefined && value !== null && value !== '') {
+              url.searchParams.set(key, String(value));
+            }
+          }
+        }
+        return url.href;
+      };
+
+      const fetchState = async (params = null) => {
+        if (typeof fetch !== 'function' || typeof document === 'undefined') {
+          throw new Error(t('phoneUnavailable'));
+        }
+        const response = await fetch(stateUrl(params), {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        if (!response.ok) {
+          let message = `HTTP ${response.status}`;
+          try {
+            const body = await response.json();
+            if (body?.error) {
+              message = String(body.error);
+            }
+          } catch {
+            // 非 JSON 错误响应保留 HTTP 状态码。
+          }
+          throw new Error(message);
+        }
+        const next = await response.json();
+        if (!next || typeof next !== 'object' || !Array.isArray(next.live)) {
+          throw new Error(t('callLogInvalid'));
+        }
+        return next;
+      };
+
+      const callRecordKey = (record) => {
+        if (record?.callId) {
+          return `call:${record.callId}`;
+        }
+        try {
+          return `raw:${JSON.stringify(record)}`;
+        } catch {
+          return `raw:${record?.endedAt || record?.startedAt || ''}:${record?.recipient || ''}:${record?.kind || ''}`;
+        }
+      };
+
+      const contactRowKey = (contact) => (
+        contact?.id || `contact:${contact?.number || ''}:${contact?.alias || ''}:${contact?.name || ''}`
+      );
+
+      const aiCallKey = (call) => call?.id || `ai-call:${call?.startedAt || ''}:${call?.status || ''}`;
+
+      const appendUnique = (existing, incoming, keyOf) => {
+        const rows = Array.isArray(existing) ? existing.slice() : [];
+        const seen = new Set(rows.map((item) => keyOf(item)));
+        for (const item of Array.isArray(incoming) ? incoming : []) {
+          const key = keyOf(item);
+          if (!seen.has(key)) {
+            seen.add(key);
+            rows.push(item);
+          }
+        }
+        return rows;
+      };
+
+      const commitAiDetail = (detail) => {
+        aiDetailRef.current = detail || null;
+        setAiDetail(detail || null);
+      };
+
+      const sameThreads = (left, right) => (
+        Array.isArray(left) && Array.isArray(right)
+        && left.length === right.length
+        && left.every((item, index) => item?.key === right[index]?.key)
+      );
+
+      const load = async (options = {}) => {
         const seq = requestSeq.current + 1;
         requestSeq.current = seq;
         try {
-          if (typeof fetch !== 'function' || typeof document === 'undefined') {
-            throw new Error(t('phoneUnavailable'));
+          const params = {};
+          if (options.aiThreadKey) {
+            params.threadKey = options.aiThreadKey;
           }
-          const response = await fetch(new URL('api/sip-notify/state', document.baseURI).href, {
-            method: 'GET',
-            credentials: 'same-origin',
-            cache: 'no-store',
-          });
-          if (!response.ok) {
-            let message = `HTTP ${response.status}`;
-            try {
-              const body = await response.json();
-              if (body?.error) {
-                message = String(body.error);
-              }
-            } catch {
-              // 非 JSON 错误响应保留 HTTP 状态码。
-            }
-            throw new Error(message);
-          }
-          const next = await response.json();
+          const next = await fetchState(Object.keys(params).length > 0 ? params : null);
           if (seq !== requestSeq.current) {
             return;
           }
-          if (!next || typeof next !== 'object' || !Array.isArray(next.live)) {
-            throw new Error(t('callLogInvalid'));
+          const prev = dataRef.current;
+          const merged = { ...next };
+          // 操作后的总览刷新仍保留用户已加载的更早会话，避免选中较旧会话时列表跳回第一页。
+          if (prev && next.aiThreadsPage) {
+            const freshThreads = Array.isArray(next.aiThreads) ? next.aiThreads : [];
+            const freshKeys = new Set(freshThreads.map((thread) => thread?.key));
+            const extras = (Array.isArray(prev.aiThreads) ? prev.aiThreads : [])
+              .filter((thread) => thread && !freshKeys.has(thread.key));
+            const total = Number(next.aiThreadsPage.total);
+            if (extras.length > 0 && (!Number.isFinite(total) || total > freshThreads.length)) {
+              const combined = sameThreads(freshThreads, prev.aiThreads)
+                ? prev.aiThreads
+                : [...freshThreads, ...extras];
+              merged.aiThreads = combined.slice(0, Number.isFinite(total) && total > 0 ? total : combined.length);
+              merged.aiThreadsPage = {
+                ...next.aiThreadsPage,
+                total: Number.isFinite(total) ? total : merged.aiThreads.length,
+                hasMore: next.aiThreadsPage.hasMore === true
+                  || (Number.isFinite(total) && merged.aiThreads.length < total),
+              };
+            }
+          }
+          if (prev) {
+            merged.contactHints = mergeContactHints(prev.contactHints, next.contactHints);
+          }
+          dataRef.current = merged;
+          setData(merged);
+          if (Object.prototype.hasOwnProperty.call(next, 'aiThreadDetail')) {
+            commitAiDetail(next.aiThreadDetail);
           }
           // 首次拿到快照时建立已读基线；之后到达的新入站短信才算未读。
-          smsReadStore.ensureBaseline(Array.isArray(next.messages) ? next.messages : []);
-          sidebarBadgeStore.setPhoneState(next);
-          setData(next);
+          smsReadStore.ensureBaseline(Array.isArray(merged.messages) ? merged.messages : []);
+          sidebarBadgeStore.setPhoneState(merged);
           if (!modeSyncedRef.current) {
             modeSyncedRef.current = true;
             setDialMode(next.aiModeEnabled === true ? 'ai' : 'softphone');
@@ -127,6 +253,85 @@
           if (message !== lastLoadErrorRef.current) {
             lastLoadErrorRef.current = message;
             pushToast(`${t('callLogError')}${message}`, 'error');
+          }
+        }
+      };
+
+      // 每秒只轮询实时状态和运行期新增短信，不再读取/传输联系人、通话记录和全部 AI 会话。
+      const pollShell = async () => {
+        if (shellBusyRef.current) {
+          return;
+        }
+        shellBusyRef.current = true;
+        const seq = shellSeqRef.current + 1;
+        shellSeqRef.current = seq;
+        try {
+          const next = await fetchState({ section: 'shell' });
+          if (seq !== shellSeqRef.current) {
+            return;
+          }
+          const prev = dataRef.current;
+          if (!prev) {
+            return;
+          }
+          const mergedMessages = mergeSmsMessages(prev.messages, next.messages);
+          const mergedHints = mergeContactHints(prev.contactHints, next.contactHints);
+          const shellFields = [
+            'live', 'incoming', 'missed', 'registration', 'features',
+            'aiModeEnabled', 'aiAnswerScope', 'aiUnread', 'defaultRecipient', 'revision',
+          ];
+          const messageKeys = (list) => (Array.isArray(list) ? list.map(smsMessageKey).join('|') : '');
+          const legacyFields = ['contacts', 'calls', 'aiThreads', 'aiThreadDetail'];
+          const changed = shellFields.some((key) => JSON.stringify(prev[key]) !== JSON.stringify(next[key]))
+            || messageKeys(prev.messages) !== messageKeys(mergedMessages)
+            || JSON.stringify(prev.contactHints || []) !== JSON.stringify(mergedHints)
+            || legacyFields.some((key) => (
+              Object.prototype.hasOwnProperty.call(next, key)
+              && JSON.stringify(prev[key]) !== JSON.stringify(next[key])
+            ));
+          // 空闲时（通话/未读/修订都没变化）不替换 data，避免每秒重渲染已加载的数百行列表。
+          if (changed) {
+            const merged = {
+              ...prev,
+              ...next,
+              messages: mergedMessages,
+              contactHints: mergedHints,
+            };
+            dataRef.current = merged;
+            setData(merged);
+            smsReadStore.ensureBaseline(merged.messages);
+            sidebarBadgeStore.setPhoneState(merged);
+          }
+          if (!modeSyncedRef.current) {
+            modeSyncedRef.current = true;
+            setDialMode(next.aiModeEnabled === true ? 'ai' : 'softphone');
+          }
+          setError('');
+          lastLoadErrorRef.current = '';
+          // 优先按页签对应的分域修订号决定是否刷新：AI 会话更新不应让联系人页多取一页，
+          // 反之亦然。旧 Host 快照不带 revisions 时保留整份 revision 的保守行为。
+          const activeRevision = tabSectionRevision(next, tabRef.current);
+          const previousActiveRevision = tabSectionRevision(prev, tabRef.current);
+          if (activeRevision !== null && previousActiveRevision !== null) {
+            if (activeRevision !== previousActiveRevision) {
+              setRevisionTick((value) => value + 1);
+            }
+          } else if (prev.revision && next.revision && prev.revision !== next.revision) {
+            setRevisionTick((value) => value + 1);
+          }
+        } catch (err) {
+          if (seq !== shellSeqRef.current) {
+            return;
+          }
+          const message = String(err?.message || err);
+          setError(message);
+          if (message !== lastLoadErrorRef.current) {
+            lastLoadErrorRef.current = message;
+            pushToast(`${t('callLogError')}${message}`, 'error');
+          }
+        } finally {
+          if (seq === shellSeqRef.current) {
+            shellBusyRef.current = false;
           }
         }
       };
@@ -150,13 +355,312 @@
           if (!response.ok || payload?.ok === false) {
             throw new Error(payload?.error || `HTTP ${response.status}`);
           }
-          await load();
+          await load({ aiThreadKey: selectedThreadRef.current || undefined });
           return payload;
         } catch (err) {
           pushToast(`${t('phoneActionError')}${String(err?.message || err)}`, 'error');
           throw err;
         } finally {
           setBusyAction('');
+        }
+      };
+
+      // ── 分页加载：联系人/AI 会话搜索与各列表“加载更多”都走轻量 section 请求 ──
+      const loadContactSearch = async (query, offset = 0, limit = 50) => {
+        try {
+          const next = await fetchState({
+            section: 'contacts',
+            contactsOffset: offset,
+            contactsLimit: limit,
+            contactsQuery: query,
+          });
+          const page = next.contactsPage || {};
+          return {
+            contacts: Array.isArray(next.contacts) ? next.contacts : [],
+            total: Number(page.total) || 0,
+            hasMore: page.hasMore === true,
+          };
+        } catch (err) {
+          pushToast(`${t('callLogError')}${String(err?.message || err)}`, 'error');
+          throw err;
+        }
+      };
+
+      const loadMoreContacts = async () => {
+        if (loadingMore) return;
+        setLoadingMore('contacts');
+        try {
+          const current = dataRef.current || {};
+          const existing = Array.isArray(current.contacts) ? current.contacts : [];
+          const next = await fetchState({
+            section: 'contacts',
+            contactsOffset: existing.length,
+            contactsLimit: 50,
+            contactsQuery: current.contactsPage?.query || '',
+          });
+          const rows = appendUnique(existing, next.contacts, contactRowKey);
+          setData((prevState) => {
+            const base = prevState || dataRef.current || {};
+            const merged = {
+              ...base,
+              contacts: rows,
+              contactsPage: {
+                ...(next.contactsPage || {}),
+                offset: 0,
+                limit: rows.length,
+                hasMore: next.contactsPage?.hasMore === true,
+              },
+              contactHints: mergeContactHints(base.contactHints, next.contactHints),
+            };
+            dataRef.current = merged;
+            sidebarBadgeStore.setPhoneState(merged);
+            return merged;
+          });
+        } catch (err) {
+          pushToast(`${t('callLogError')}${String(err?.message || err)}`, 'error');
+        } finally {
+          setLoadingMore('');
+        }
+      };
+
+      const loadMoreCalls = async () => {
+        if (loadingMore) return;
+        setLoadingMore('calls');
+        try {
+          const current = dataRef.current || {};
+          const existing = Array.isArray(current.calls) ? current.calls : [];
+          const next = await fetchState({
+            section: 'calls',
+            callsOffset: existing.length,
+            callsLimit: 30,
+          });
+          const rows = appendUnique(existing, next.calls, callRecordKey);
+          setData((prevState) => {
+            const base = prevState || dataRef.current || {};
+            const merged = {
+              ...base,
+              calls: rows,
+              callsPage: {
+                ...(next.callsPage || {}),
+                offset: 0,
+                limit: rows.length,
+                hasMore: next.callsPage?.hasMore === true,
+              },
+              contactHints: mergeContactHints(base.contactHints, next.contactHints),
+            };
+            dataRef.current = merged;
+            sidebarBadgeStore.setPhoneState(merged);
+            return merged;
+          });
+        } catch (err) {
+          pushToast(`${t('callLogError')}${String(err?.message || err)}`, 'error');
+        } finally {
+          setLoadingMore('');
+        }
+      };
+
+      const loadMoreAiThreads = async () => {
+        if (loadingMore) return;
+        setLoadingMore('aiThreads');
+        try {
+          const current = dataRef.current || {};
+          const existing = Array.isArray(current.aiThreads) ? current.aiThreads : [];
+          const next = await fetchState({
+            section: 'aiThreads',
+            threadOffset: existing.length,
+            threadLimit: 30,
+          });
+          const rows = appendUnique(existing, next.aiThreads, (thread) => thread?.key);
+          setData((prevState) => {
+            const base = prevState || dataRef.current || {};
+            const merged = {
+              ...base,
+              aiThreads: rows,
+              aiThreadsPage: {
+                ...(next.aiThreadsPage || {}),
+                offset: 0,
+                limit: rows.length,
+                total: Number.isFinite(Number(next.aiThreadsPage?.total))
+                  ? Number(next.aiThreadsPage.total)
+                  : rows.length,
+                hasMore: next.aiThreadsPage?.hasMore === true,
+              },
+              aiUnread: Number.isFinite(Number(next.aiUnread)) ? Number(next.aiUnread) : base.aiUnread,
+              contactHints: mergeContactHints(base.contactHints, next.contactHints),
+            };
+            dataRef.current = merged;
+            sidebarBadgeStore.setPhoneState(merged);
+            return merged;
+          });
+        } catch (err) {
+          pushToast(`${t('callLogError')}${String(err?.message || err)}`, 'error');
+        } finally {
+          setLoadingMore('');
+        }
+      };
+
+      const loadAiDetail = async (threadKey, options = {}) => {
+        if (!threadKey) {
+          if (!options.append) commitAiDetail(null);
+          return null;
+        }
+        const append = options.append === true;
+        const seq = detailSeqRef.current + 1;
+        detailSeqRef.current = seq;
+        const offset = append ? (aiDetailRef.current?.calls?.length || 0) : 0;
+        try {
+          const next = await fetchState({
+            section: 'aiThread',
+            threadKey,
+            callOffset: offset,
+            callLimit: options.limit || 10,
+          });
+          if (seq !== detailSeqRef.current) {
+            return null;
+          }
+          const detail = next.aiThreadDetail || null;
+          if (!detail) {
+            if (!append) {
+              commitAiDetail(null);
+              const latestKey = dataRef.current?.aiThreads?.[0]?.key || '';
+              if (selectedThreadRef.current === threadKey && latestKey && latestKey !== threadKey) {
+                selectedThreadRef.current = latestKey;
+                setAiSelectedThread(latestKey);
+                await loadAiDetail(latestKey);
+              }
+            }
+            return null;
+          }
+          const previous = aiDetailRef.current;
+          if (append && previous?.thread?.key === detail.thread?.key) {
+            const calls = appendUnique(previous.calls, detail.calls, aiCallKey);
+            commitAiDetail({
+              ...detail,
+              calls,
+              callsPage: {
+                ...(detail.callsPage || {}),
+                offset: 0,
+                limit: calls.length,
+                total: Number.isFinite(Number(detail.callsPage?.total))
+                  ? Number(detail.callsPage.total)
+                  : calls.length,
+                hasMore: detail.callsPage?.hasMore === true,
+              },
+            });
+          } else {
+            commitAiDetail(detail);
+          }
+          return detail;
+        } catch (err) {
+          if (seq === detailSeqRef.current) {
+            pushToast(`${t('callLogError')}${String(err?.message || err)}`, 'error');
+          }
+          return null;
+        }
+      };
+
+      const loadMoreAiCalls = async () => {
+        if (loadingMore) return;
+        const current = aiDetailRef.current;
+        if (!current?.thread?.key) return;
+        setLoadingMore('aiCalls');
+        try {
+          await loadAiDetail(current.thread.key, { append: true, limit: 10 });
+        } finally {
+          setLoadingMore('');
+        }
+      };
+
+      const reloadContactsFirst = async () => {
+        const next = await fetchState({
+          section: 'contacts',
+          contactsOffset: 0,
+          contactsLimit: 50,
+          contactsQuery: '',
+        });
+        const rows = Array.isArray(next.contacts) ? next.contacts : [];
+        setData((prevState) => {
+          const base = prevState || dataRef.current || {};
+          const merged = {
+            ...base,
+            contacts: rows,
+            contactsPage: {
+              ...(next.contactsPage || {}),
+              offset: 0,
+              limit: rows.length,
+              total: Number.isFinite(Number(next.contactsPage?.total))
+                ? Number(next.contactsPage.total)
+                : rows.length,
+              hasMore: next.contactsPage?.hasMore === true,
+            },
+            contactHints: mergeContactHints(base.contactHints, next.contactHints),
+            revision: next.revision || base.revision,
+          };
+          dataRef.current = merged;
+          sidebarBadgeStore.setPhoneState(merged);
+          return merged;
+        });
+      };
+
+      const reloadCallsFirst = async () => {
+        const next = await fetchState({ section: 'calls', callsOffset: 0, callsLimit: 30 });
+        const rows = Array.isArray(next.calls) ? next.calls : [];
+        setData((prevState) => {
+          const base = prevState || dataRef.current || {};
+          const merged = {
+            ...base,
+            calls: rows,
+            callsPage: {
+              ...(next.callsPage || {}),
+              offset: 0,
+              limit: rows.length,
+              hasMore: next.callsPage?.hasMore === true,
+            },
+            contactHints: mergeContactHints(base.contactHints, next.contactHints),
+            revision: next.revision || base.revision,
+          };
+          dataRef.current = merged;
+          sidebarBadgeStore.setPhoneState(merged);
+          return merged;
+        });
+      };
+
+      const reloadAiFirst = async () => {
+        const next = await fetchState({ section: 'aiThreads', threadOffset: 0, threadLimit: 30 });
+        const fresh = Array.isArray(next.aiThreads) ? next.aiThreads : [];
+        const freshKeys = new Set(fresh.map((thread) => thread?.key));
+        const previousThreads = Array.isArray(dataRef.current?.aiThreads) ? dataRef.current.aiThreads : [];
+        const fallbackThread = fresh[0] || previousThreads.find((thread) => thread && !freshKeys.has(thread.key)) || null;
+        const selectedKey = selectedThreadRef.current || fallbackThread?.key || '';
+        setData((prevState) => {
+          const base = prevState || dataRef.current || {};
+          const loadedThreads = Array.isArray(base.aiThreads) ? base.aiThreads : [];
+          const extras = loadedThreads.filter((thread) => thread && !freshKeys.has(thread.key));
+          const total = Number(next.aiThreadsPage?.total);
+          const keepExtras = extras.length > 0 && (!Number.isFinite(total) || total > fresh.length);
+          const combined = keepExtras ? [...fresh, ...extras].slice(0, Number.isFinite(total) && total > 0 ? total : undefined) : fresh;
+          const merged = {
+            ...base,
+            aiThreads: combined,
+            aiThreadsPage: {
+              ...(next.aiThreadsPage || {}),
+              offset: 0,
+              limit: combined.length,
+              total: Number.isFinite(total) ? total : combined.length,
+              hasMore: next.aiThreadsPage?.hasMore === true || (Number.isFinite(total) && combined.length < total),
+            },
+            aiUnread: Number.isFinite(Number(next.aiUnread)) ? Number(next.aiUnread) : base.aiUnread,
+            contactHints: mergeContactHints(base.contactHints, next.contactHints),
+            revision: next.revision || base.revision,
+          };
+          dataRef.current = merged;
+          sidebarBadgeStore.setPhoneState(merged);
+          return merged;
+        });
+        if (selectedKey) {
+          selectedThreadRef.current = selectedKey;
+          setAiSelectedThread((current) => (current === selectedKey ? current : selectedKey));
+          await loadAiDetail(selectedKey);
         }
       };
 
@@ -174,13 +678,25 @@
       };
 
       useEffect(() => {
+        tabRef.current = tab;
+      }, [tab]);
+
+      useEffect(() => {
         void load();
         const timer = setInterval(() => {
-          void load();
+          // 页面不可见时不做后台轮询，避免隐藏标签页长期消耗请求与 CPU；
+          // 回到前台时由 visibilitychange 监听立即补一次。
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+            return;
+          }
+          void pollShell();
         }, 1000);
         return () => {
           clearInterval(timer);
           requestSeq.current += 1;
+          shellSeqRef.current += 1;
+          shellBusyRef.current = false;
+          detailSeqRef.current += 1;
           for (const toastTimer of toastTimers.current) {
             clearTimeout(toastTimer);
           }
@@ -188,6 +704,38 @@
           stopAudio();
         };
       }, []);
+
+      // 列表数据修订变化后只刷新当前页签的第一页，避免为了发现新记录而每秒全量重载。
+      useEffect(() => {
+        if (!revisionTick) {
+          return;
+        }
+        if (refreshBusyRef.current) {
+          refreshPendingRef.current = true;
+          return;
+        }
+        refreshBusyRef.current = true;
+        const run = async () => {
+          try {
+            if (tab === 'dial' || tab === 'contacts') {
+              await reloadContactsFirst();
+            } else if (tab === 'calls') {
+              await reloadCallsFirst();
+            } else if (tab === 'ai') {
+              await reloadAiFirst();
+            }
+          } catch {
+            // 后台刷新失败保留已有数据，下轮轮询或手动刷新会重试。
+          } finally {
+            refreshBusyRef.current = false;
+            if (refreshPendingRef.current) {
+              refreshPendingRef.current = false;
+              setRevisionTick((value) => value + 1);
+            }
+          }
+        };
+        void run();
+      }, [revisionTick]);
 
       // 订阅通知点击：面板已挂载时立即切到“短信”并选中对端；挂载前写入的
       // 待选会话已由上面的初始状态消费，这里只清掉桥里残留的待选标记。
@@ -220,6 +768,7 @@
         const handleVisibility = () => {
           if (document.visibilityState !== 'hidden') {
             setVisibilityTick((value) => value + 1);
+            void pollShell();
           }
         };
         document.addEventListener('visibilitychange', handleVisibility);
@@ -265,24 +814,37 @@
       }, [activeCall?.callId]);
 
       const contacts = Array.isArray(data?.contacts) ? data.contacts : [];
-      const peerAlias = (peer) => matchContact(contacts, peer)?.alias || '';
-      const displayPeer = (peer) => contactSummary(contacts, peer, peerAlias(peer)).label;
+      serverPagedRef.current = Boolean(data?.aiThreadsPage || data?.contactsPage || data?.callsPage);
+      const contactLookup = React.useMemo(() => buildContactIndex([
+        ...contacts,
+        ...(Array.isArray(data?.contactHints) ? data.contactHints : []),
+      ]), [contacts, data?.contactHints]);
+      const contactTotal = Number.isFinite(Number(data?.contactsPage?.total))
+        ? Number(data.contactsPage.total)
+        : contacts.length;
+      // 拨号/短信页的快捷联系人最多各画一屏，其余引导到联系人页搜索，避免一次创建数千个按钮。
+      const dialContacts = contacts.slice(0, 24);
+      const smsContacts = contacts.slice(0, 12);
+      const peerAlias = (peer) => matchContact(contactLookup, peer)?.alias || '';
+      const displayPeer = (peer) => contactSummary(contactLookup, peer, peerAlias(peer)).label;
 
       const messages = Array.isArray(data?.messages) ? data.messages : [];
-      const threadMap = new Map();
-      for (const message of messages) {
-        if (!message?.peer) {
-          continue;
+      const threads = React.useMemo(() => {
+        const threadMap = new Map();
+        for (const message of messages) {
+          if (!message?.peer) {
+            continue;
+          }
+          if (!threadMap.has(message.peer)) {
+            threadMap.set(message.peer, []);
+          }
+          threadMap.get(message.peer).push(message);
         }
-        if (!threadMap.has(message.peer)) {
-          threadMap.set(message.peer, []);
-        }
-        threadMap.get(message.peer).push(message);
-      }
-      const threads = [...threadMap.entries()].map(([peer, items]) => {
-        const sorted = items.slice().sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')));
-        return { peer, items: sorted, last: sorted[sorted.length - 1] };
-      }).sort((a, b) => String(b.last?.timestamp || '').localeCompare(String(a.last?.timestamp || '')));
+        return [...threadMap.entries()].map(([peer, items]) => {
+          const sorted = items.slice().sort((a, b) => String(a.timestamp || '').localeCompare(String(b.timestamp || '')));
+          return { peer, items: sorted, last: sorted[sorted.length - 1] };
+        }).sort((a, b) => String(b.last?.timestamp || '').localeCompare(String(a.last?.timestamp || '')));
+      }, [messages]);
       const activeThread = threads.find((thread) => thread.peer === smsTo.trim()) || null;
       const unreadCount = (items) => (Array.isArray(items) ? items : [])
         .filter((message) => smsReadStore.isUnread(message)).length;
@@ -475,13 +1037,19 @@
       };
 
       const handleAiThreadSelect = async (thread) => {
+        selectedThreadRef.current = thread.key;
         setAiSelectedThread(thread.key);
         if (thread.unread) {
           try {
             await postAction({ action: 'ai-thread-read', threadKey: thread.key });
           } catch {
             // 已读失败不影响查看内容；下次打开会重试。
+            if (serverPagedRef.current) {
+              await loadAiDetail(thread.key);
+            }
           }
+        } else if (serverPagedRef.current) {
+          await loadAiDetail(thread.key);
         }
       };
 
@@ -490,6 +1058,7 @@
       const openAiMemory = (thread) => {
         // 显式记录从哪条会话打开：默认选中最近会话时 aiSelectedThread 还是空串，
         // 记忆动作直接用它会把 threadKey='' 发给 Host 导致保存失败。
+        selectedThreadRef.current = thread.key;
         setAiSelectedThread(thread.key);
         setAiMemoryEditId('');
         setAiMemoryEditText('');
@@ -721,7 +1290,8 @@
             h('h4', null, t('phoneContacts')),
             contacts.length > 0
               ? h('div', { className: 'sip-phone-contacts' },
-                contacts.map((contact) => {
+                [
+                  ...dialContacts.map((contact) => {
                   const summary = contactSummary([contact], contact.number, contact.alias);
                   return h('button', {
                     key: contact.id || `${contact.number}-${contact.alias || ''}`,
@@ -732,11 +1302,20 @@
                   },
                     summary.label,
                     unreadBadge(unreadByPeer.get(contact.number) || 0, 'sip-phone-contact-badge'));
-                }))
+                  }),
+                  contacts.length > dialContacts.length
+                    ? h('button', {
+                      key: 'dial-view-all-contacts',
+                      type: 'button',
+                      className: 'sip-phone-chip sip-phone-chip-more',
+                      onClick: () => setTab('contacts'),
+                    }, formatMemoryText(t('phoneViewAllContacts'), { total: contactTotal }))
+                    : null,
+                ])
               : h('p', { className: 'sip-hint' }, t('phoneNoContacts')))));
 
       const renderAutoIncoming = (call) => {
-        const summary = contactSummary(contacts, call.peer, call.peerAlias);
+        const summary = contactSummary(contactLookup, call.peer, call.peerAlias);
         return h('div', {
           className: 'sip-phone-ringing sip-phone-ai-auto',
           role: 'status',
@@ -746,19 +1325,19 @@
             h('h4', null, summary.primary),
             h('p', { className: 'sip-hint', style: { margin: 0 } },
               `${t('phoneAiAutoAnswering')} · ${t('phoneIncomingFrom')} ${call.peer}${
-                incomingCustomerHint(contacts, call.peer, call.peerAlias)}`)));
+                incomingCustomerHint(contactLookup, call.peer, call.peerAlias)}`)));
       };
 
       const renderIncoming = (call) => {
-        const summary = contactSummary(contacts, call.peer, call.peerAlias);
+        const summary = contactSummary(contactLookup, call.peer, call.peerAlias);
         return h('div', { className: 'sip-phone-ringing', role: 'alert' },
           h('div', null,
             h('div', { className: 'sip-phone-eyebrow' }, t('phoneIncoming')),
             h('h4', null, summary.primary),
             h('p', { className: 'sip-hint', style: { margin: 0 } }, call.aiAutoAnswer === true
-              ? `${t('phoneIncomingFrom')} ${call.peer}${incomingCustomerHint(contacts, call.peer, call.peerAlias)} · ${t('phoneAiAutoDelayPrefix')}${
+              ? `${t('phoneIncomingFrom')} ${call.peer}${incomingCustomerHint(contactLookup, call.peer, call.peerAlias)} · ${t('phoneAiAutoDelayPrefix')}${
                 Math.max(1, Math.ceil((Number(call.aiAutoAnswerDelayMs) || 0) / 1000))}${t('phoneAiAutoDelaySuffix')}`
-              : `${t('phoneIncomingFrom')} ${call.peer}${incomingCustomerHint(contacts, call.peer, call.peerAlias)}`)),
+              : `${t('phoneIncomingFrom')} ${call.peer}${incomingCustomerHint(contactLookup, call.peer, call.peerAlias)}`)),
         h('div', { className: 'sip-phone-ringing-actions' },
           h('button', {
             type: 'button',
@@ -782,7 +1361,7 @@
       };
 
       const renderActive = (call) => {
-        const summary = contactSummary(contacts, call.peer, call.peerAlias);
+        const summary = contactSummary(contactLookup, call.peer, call.peerAlias);
         return h('div', { className: 'sip-phone-active' },
           h('div', { className: 'sip-phone-active-main' },
             h('span', { className: 'sip-phone-live-dot' }),
@@ -1370,6 +1949,9 @@
       const pickAiThread = (threads) => threads.find((thread) => thread.key === aiSelectedThread) || threads[0] || null;
       const aiThreadPeer = (thread) => {
         const key = String(thread?.key || '');
+        if (thread?.peer) {
+          return String(thread.peer);
+        }
         if (key.startsWith('owner:')) {
           return key.slice('owner:'.length);
         }
@@ -1380,35 +1962,55 @@
       const aiThreadIdentity = (thread) => {
         const peer = aiThreadPeer(thread);
         const fallback = String(thread?.displayName || thread?.key || peer || '—');
-        const contact = matchContact(contacts, peer) || matchContact(contacts, fallback);
+        const contact = matchContact(contactLookup, peer) || matchContact(contactLookup, fallback);
         if (!contact) {
           return { contact: null, primary: fallback, meta: [], label: fallback };
         }
-        return contactSummary(contacts, peer || contact.number, contact.alias || fallback);
+        return contactSummary(contactLookup, peer || contact.number, contact.alias || fallback);
       };
 
       const renderAiSessions = () => {
         const threads = sortedAiThreads();
-        const selected = pickAiThread(threads);
-        const activeKey = selected?.key || '';
+        const latestKey = serverPagedRef.current ? (aiDetail?.thread?.key || '') : '';
+        const activeKey = aiSelectedThread || latestKey || threads[0]?.key || '';
+        const selectedSummary = threads.find((thread) => thread.key === activeKey)
+          || (serverPagedRef.current && aiDetail?.thread?.key === activeKey ? aiDetail.thread : null)
+          || threads[0] || null;
+        const selectedKey = selectedSummary?.key || '';
+        const selectedDetail = serverPagedRef.current && aiDetail?.thread?.key === selectedKey
+          ? aiDetail
+          : null;
+        const selected = serverPagedRef.current
+          ? (selectedDetail?.thread || selectedSummary)
+          : selectedSummary;
+        const detailLoaded = !serverPagedRef.current || Boolean(selectedDetail);
+        const selectedCalls = serverPagedRef.current
+          ? (selectedDetail?.calls || [])
+          : (Array.isArray(selected?.calls) ? selected.calls : []);
         const selectedIdentity = selected ? aiThreadIdentity(selected) : null;
         const selectedMetaParts = selectedIdentity ? selectedIdentity.meta.slice() : [];
         const selectedOrg = selected?.profile?.organization || '';
         if (selectedOrg && !selectedMetaParts.includes(selectedOrg)) {
           selectedMetaParts.unshift(selectedOrg);
         }
+        const threadTotal = Number.isFinite(Number(data?.aiThreadsPage?.total))
+          ? Number(data.aiThreadsPage.total)
+          : threads.length;
         return h('div', { className: 'sip-phone-ai-layout' },
           h('section', { className: 'sip-phone-ai-pane sip-phone-ai-list-pane' },
             h('div', { className: 'sip-phone-ai-pane-head' },
               h('h4', null, t('phoneAiSessionTab')),
-              threads.length > 0 ? h('span', { className: 'sip-phone-ai-count' }, String(threads.length)) : null),
+              threads.length > 0 ? h('span', { className: 'sip-phone-ai-count' }, String(threadTotal)) : null),
             threads.length === 0
               ? h('p', { className: 'sip-phone-ai-empty' }, t('phoneAiNoThreads'))
               : h('div', { className: 'sip-phone-thread-list sip-phone-ai-thread-list' },
-                threads.map((thread) => {
+                [
+                  ...threads.map((thread) => {
                   const calls = Array.isArray(thread.calls) ? thread.calls : [];
-                  const latest = calls[0] || null;
-                  const unreadCalls = calls.filter((call) => call.unread).length;
+                  const latest = calls[0] || thread.latestCall || null;
+                  const unreadCalls = typeof thread.unreadCalls === 'number'
+                    ? thread.unreadCalls
+                    : calls.filter((call) => call.unread === true).length;
                   const identity = aiThreadIdentity(thread);
                   return h('button', {
                     key: thread.key,
@@ -1426,7 +2028,17 @@
                       latest
                         ? `${latest.summary?.request || aiStatusLabel(latest.status)}${thread.kind === 'owner' ? ` · ${t('phoneAiOwner')}` : ''}`
                         : t('phoneAiNoCalls')));
-                }))),
+                  }),
+                  data?.aiThreadsPage?.hasMore
+                    ? h('div', { key: 'ai-threads-more', className: 'sip-phone-list-foot' },
+                      h('button', {
+                        type: 'button',
+                        className: 'sip-phone-secondary-btn',
+                        disabled: loadingMore === 'aiThreads',
+                        onClick: () => { void loadMoreAiThreads(); },
+                      }, loadingMore === 'aiThreads' ? t('phoneLoadingMore') : t('phoneLoadMoreSessions')))
+                    : null,
+                ])),
           h('section', { className: 'sip-phone-ai-pane sip-phone-ai-detail' },
             selected
               ? h(React.Fragment, null,
@@ -1438,14 +2050,16 @@
                       : null),
                   selected.kind !== 'owner' && selected.key
                     ? h('div', { className: 'sip-phone-ai-detail-actions' },
-                      h('button', {
-                        type: 'button',
-                        className: 'sip-phone-secondary-btn sip-phone-ai-memory-open',
-                        title: t('phoneAiMemorySubtitle'),
-                        onClick: () => openAiMemory(selected),
-                      }, `${t('phoneAiMemoryTitle')}${selected.memoryUsage?.manualCount
-                        ? ` · ${selected.memoryUsage.manualCount}`
-                        : ''}`),
+                      detailLoaded
+                        ? h('button', {
+                          type: 'button',
+                          className: 'sip-phone-secondary-btn sip-phone-ai-memory-open',
+                          title: t('phoneAiMemorySubtitle'),
+                          onClick: () => openAiMemory(selected),
+                        }, `${t('phoneAiMemoryTitle')}${selected.memoryUsage?.manualCount
+                          ? ` · ${selected.memoryUsage.manualCount}`
+                          : ''}`)
+                        : null,
                       h('button', {
                         type: 'button',
                         className: 'sip-phone-secondary-btn',
@@ -1463,10 +2077,21 @@
                   className: 'sip-phone-ai-scroll',
                   'data-ai-thread': selected.key,
                 },
-                  (selected.calls || []).length === 0
-                    ? h('p', { className: 'sip-phone-ai-empty' }, t('phoneAiNoCalls'))
-                    : h('div', { className: 'sip-phone-ai-calls' },
-                      selected.calls.map((call) => renderAiCallCard(call)))))
+                  !detailLoaded
+                    ? h('p', { className: 'sip-phone-ai-empty' }, t('callLogLoading'))
+                    : (selectedCalls.length === 0
+                      ? h('p', { className: 'sip-phone-ai-empty' }, t('phoneAiNoCalls'))
+                      : h('div', { className: 'sip-phone-ai-calls' },
+                        selectedCalls.map((call) => renderAiCallCard(call)))),
+                  detailLoaded && serverPagedRef.current && selectedDetail?.callsPage?.hasMore
+                    ? h('div', { className: 'sip-phone-list-foot' },
+                      h('button', {
+                        type: 'button',
+                        className: 'sip-phone-secondary-btn',
+                        disabled: loadingMore === 'aiCalls',
+                        onClick: () => { void loadMoreAiCalls(); },
+                      }, loadingMore === 'aiCalls' ? t('phoneLoadingMore') : t('phoneLoadMoreAiCalls')))
+                    : null))
               : h(React.Fragment, null,
                 h('div', { className: 'sip-phone-ai-pane-head' }, h('h4', null, t('phoneAiSessionTab'))),
                 h('div', { className: 'sip-phone-ai-scroll sip-phone-ai-empty-wrap' },
@@ -1478,8 +2103,9 @@
         if (calls.length === 0) {
           return h('p', { className: 'sip-message sip-empty' }, t('callLogEmpty'));
         }
-        return h('div', { className: 'sip-phone-call-list' },
-          calls.map((record, index) => {
+        return h(React.Fragment, null,
+          h('div', { className: 'sip-phone-call-list' },
+            calls.map((record, index) => {
             const outcome = typeof record.outcome === 'string' && record.outcome
               ? record.outcome
               : (record.ok === false ? 'failed' : 'completed');
@@ -1487,7 +2113,7 @@
               ? 'sip-call-log-ok'
               : (outcome === 'missed' ? 'sip-call-log-missed' : 'sip-call-log-fail');
             const recipient = record.recipient || '—';
-            const summary = contactSummary(contacts, recipient);
+            const summary = contactSummary(contactLookup, recipient);
             const number = summary.contact?.number || '';
             return h('article', {
               key: record.callId || `${record.endedAt || record.startedAt || 'record'}-${index}`,
@@ -1533,7 +2159,18 @@
                   h('span', { className: 'sip-call-log-label' }, `${t('phoneReply')}：`),
                   record.transcript)
                 : null);
-          }));
+            })),
+          serverPagedRef.current && data?.callsPage?.hasMore
+            ? h('div', { className: 'sip-phone-list-foot' },
+              h('span', { className: 'sip-hint' },
+                formatMemoryText(t('phoneLoadedCount'), { count: calls.length })),
+              h('button', {
+                type: 'button',
+                className: 'sip-phone-secondary-btn',
+                disabled: loadingMore === 'calls',
+                onClick: () => { void loadMoreCalls(); },
+              }, loadingMore === 'calls' ? t('phoneLoadingMore') : t('phoneLoadMoreCalls')))
+            : null);
       };
 
       const renderMessages = () => h('div', { className: 'sip-phone-msg-layout' },
@@ -1552,7 +2189,7 @@
             ? h('div', { className: 'sip-phone-thread-list' },
               threads.map((thread) => {
                 const unread = unreadByPeer.get(thread.peer) || 0;
-                const identity = contactSummary(contacts, thread.peer);
+                const identity = contactSummary(contactLookup, thread.peer);
                 return h('button', {
                   key: thread.peer,
                   type: 'button',
@@ -1580,18 +2217,28 @@
           }),
           contacts.length > 0
             ? h('div', { className: 'sip-phone-contacts' },
-              contacts.map((contact) => {
-                const summary = contactSummary([contact], contact.number, contact.alias);
-                return h('button', {
-                  key: contact.id || `${contact.number}-${contact.alias || ''}`,
-                  type: 'button',
-                  className: 'sip-phone-chip',
-                  title: contact.note ? `${summary.label} · ${contact.note}` : summary.label,
-                  onClick: () => setSmsTo(contact.number),
-                },
-                  summary.label,
-                  unreadBadge(unreadByPeer.get(contact.number) || 0, 'sip-phone-contact-badge'));
-              }))
+              [
+                ...smsContacts.map((contact) => {
+                  const summary = contactSummary([contact], contact.number, contact.alias);
+                  return h('button', {
+                    key: contact.id || `${contact.number}-${contact.alias || ''}`,
+                    type: 'button',
+                    className: 'sip-phone-chip',
+                    title: contact.note ? `${summary.label} · ${contact.note}` : summary.label,
+                    onClick: () => setSmsTo(contact.number),
+                  },
+                    summary.label,
+                    unreadBadge(unreadByPeer.get(contact.number) || 0, 'sip-phone-contact-badge'));
+                }),
+                contacts.length > smsContacts.length
+                  ? h('button', {
+                    key: 'sms-view-all-contacts',
+                    type: 'button',
+                    className: 'sip-phone-chip sip-phone-chip-more',
+                    onClick: () => setTab('contacts'),
+                  }, formatMemoryText(t('phoneViewAllContacts'), { total: contactTotal }))
+                  : null,
+              ])
             : null,
           activeThread
             ? h('div', { className: 'sip-phone-bubbles', ref: bubblesRef },
@@ -1644,10 +2291,21 @@
       }, label, unreadBadge(badge, 'sip-phone-tab-badge'));
 
       // 弹窗独立于标签页与滚动区：数据每秒刷新时保持当前打开的会话与编辑状态。
-      const aiMemoryThread = aiMemoryOpen ? pickAiThread(sortedAiThreads()) : null;
+      const aiMemoryThread = aiMemoryOpen
+        ? (serverPagedRef.current
+          ? (aiDetail?.thread && (!aiSelectedThread || aiDetail.thread.key === aiSelectedThread)
+            ? aiDetail.thread
+            : null)
+          : pickAiThread(sortedAiThreads()))
+        : null;
       const renderContacts = () => h(ContactManager, {
         t,
         contacts,
+        totalContacts: contactTotal,
+        hasMoreContacts: data?.contactsPage?.hasMore === true,
+        loadingMore: loadingMore === 'contacts',
+        onLoadMore: loadMoreContacts,
+        onSearch: serverPagedRef.current ? loadContactSearch : undefined,
         busy: busyAction,
         onSave: handleContactSave,
         onDelete: handleContactDelete,
@@ -1685,7 +2343,7 @@
                 h('button', {
                   type: 'button',
                   className: 'sip-phone-secondary-btn',
-                  onClick: () => { void load(); },
+                  onClick: () => { void load({ aiThreadKey: selectedThreadRef.current || undefined }); },
                 }, t('callLogRefresh')),
                 h('button', {
                   type: 'button',

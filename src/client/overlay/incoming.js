@@ -18,6 +18,7 @@
       const audioRef = useRef(null);
       const ringtoneRef = useRef(null);
       const stateSeqRef = useRef(0);
+      const stateRef = useRef(null);
       const seenSmsRef = useRef(null);
       const smsNoticeSeqRef = useRef(0);
       const smsNoticeTimersRef = useRef(new Map());
@@ -41,7 +42,10 @@
       const missed = Array.isArray(state?.missed) ? state.missed : [];
       const latestMissed = missed.length > 0 ? missed[missed.length - 1] : null;
       const showMissed = !incoming && Boolean(latestMissed);
-      const contacts = Array.isArray(state?.contacts) ? state.contacts : [];
+      const contacts = [
+        ...(Array.isArray(state?.contacts) ? state.contacts : []),
+        ...(Array.isArray(state?.contactHints) ? state.contactHints : []),
+      ];
       const noticePeerLabel = (peer) => {
         return contactSummary(contacts, peer).label;
       };
@@ -112,14 +116,18 @@
         smsNoticeTimersRef.current.set(id, timer);
       };
 
-      const loadState = async () => {
+      const loadState = async (shell = false) => {
         const seq = stateSeqRef.current + 1;
         stateSeqRef.current = seq;
         try {
           if (typeof fetch !== 'function' || typeof document === 'undefined') {
             return;
           }
-          const response = await fetch(new URL('api/sip-notify/state', document.baseURI).href, {
+          const url = new URL('api/sip-notify/state', document.baseURI);
+          if (shell) {
+            url.searchParams.set('section', 'shell');
+          }
+          const response = await fetch(url.href, {
             method: 'GET',
             credentials: 'same-origin',
             cache: 'no-store',
@@ -132,6 +140,21 @@
             return;
           }
           if (next && typeof next === 'object' && Array.isArray(next.live)) {
+            const previous = stateRef.current;
+            const mergedMessages = mergeSmsMessages(previous?.messages, next.messages);
+            const mergedHints = mergeContactHints(previous?.contactHints, next.contactHints);
+            const merged = shell && previous
+              ? { ...previous, ...next, messages: mergedMessages, contactHints: mergedHints }
+              : { ...next, messages: mergedMessages, contactHints: mergedHints };
+            const shellFields = [
+              'live', 'incoming', 'missed', 'registration', 'features',
+              'aiModeEnabled', 'aiAnswerScope', 'aiUnread', 'defaultRecipient', 'revision',
+            ];
+            const messageKeys = (list) => (Array.isArray(list) ? list.map(smsMessageKey).join('|') : '');
+            const changed = !shell
+              || shellFields.some((key) => JSON.stringify(previous?.[key]) !== JSON.stringify(next[key]))
+              || messageKeys(previous?.messages) !== messageKeys(mergedMessages)
+              || JSON.stringify(previous?.contactHints || []) !== JSON.stringify(mergedHints);
             // AI 自动/手动接听的入站通话一旦进入 active，弹出一条非阻塞提示；
             // 同一 callId 只提示一次，避免每秒轮询重复骚扰。
             for (const call of next.live) {
@@ -145,11 +168,13 @@
             }
             // 首次成功快照只建立已见基线，不把历史短信当作新消息弹窗；之后
             // 才把新出现的入站短信加入通知队列（出站与历史记录只记入基线）。
-            const messages = Array.isArray(next.messages) ? next.messages : [];
+            const messages = merged.messages;
             // 未读账本与通知共用同一份快照：首次拿到快照时一并建立已读基线，
             // 之后到达的入站短信保持未读，直到用户在面板里查看对应会话。
-            smsReadStore.ensureBaseline(messages);
-            sidebarBadgeStore.setPhoneState(next);
+            if (changed) {
+              smsReadStore.ensureBaseline(messages);
+              sidebarBadgeStore.setPhoneState(merged);
+            }
             const seen = seenSmsRef.current;
             if (seen === null) {
               seenSmsRef.current = new Set(messages.map(smsMessageKey).filter(Boolean));
@@ -173,7 +198,10 @@
                 pushSmsNotice(message);
               }
             }
-            setState(next);
+            if (changed) {
+              stateRef.current = merged;
+              setState(merged);
+            }
           }
         } catch {
           // 全局弹窗静默重试；主面板负责展示加载错误。
@@ -181,9 +209,10 @@
       };
 
       useEffect(() => {
-        void loadState();
+        void loadState(false);
         const timer = setInterval(() => {
-          void loadState();
+          // 首次取完整快照建立短信/联系人基线，之后每秒只轮询轻量实时状态。
+          void loadState(true);
         }, 1000);
         return () => {
           clearInterval(timer);
