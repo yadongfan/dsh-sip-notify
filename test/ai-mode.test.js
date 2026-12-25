@@ -6,8 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { normalizeConfig } from '../lib/core/config/config.js';
+import { normalizeConfig, defaultAiWorkspaceDir } from '../lib/core/config/config.js';
 import { AI_DEFAULTS, DEFAULT_AI_RECEPTION_PROMPT } from '../lib/ai/reception/defaults.js';
+import { buildAiSessionEvents, buildAiSessionTitle } from '../lib/ai/reception/ai-workspace.js';
 import { parseOrganizedMemory, parseReply, parseSummary, speakable } from '../lib/ai/reception/chat.js';
 import { AiReceptionService } from '../lib/ai/reception/reception.js';
 import { describeCustomerMemory } from '../lib/ai/memory/customer-memory.js';
@@ -46,13 +47,60 @@ test('config normalizes AI mode defaults and validates enums', () => {
   assert.equal(cfg.aiReceptionPrompt, DEFAULT_AI_RECEPTION_PROMPT);
   assert.equal(cfg.aiReplyMaxChars, AI_DEFAULTS.aiReplyMaxChars);
   assert.equal(cfg.aiOwnerSessionMode, 'new');
+  assert.equal(cfg.aiWorkspaceDir, defaultAiWorkspaceDir());
+  assert.match(cfg.aiWorkspaceDir, /workspaces[\\/]ai-conversations$/);
+  assert.equal(normalizeConfig({ aiWorkspaceDir: path.join(os.tmpdir(), 'ai-workspace-test') }).aiWorkspaceDir, path.join(os.tmpdir(), 'ai-workspace-test'));
   assert.equal(normalizeConfig({ aiModeEnabled: true, aiOwnerPeers: '13800138000, 1002\n13800138000' }).aiOwnerPeers, '13800138000,1002');
   assert.throws(() => normalizeConfig({ aiAnswerScope: 'nobody' }), /aiAnswerScope/);
   assert.throws(() => normalizeConfig({ aiOwnerCwd: 'relative/path' }), /aiOwnerCwd/);
+  assert.throws(() => normalizeConfig({ aiWorkspaceDir: 'relative/path' }), /aiWorkspaceDir/);
   assert.throws(() => normalizeConfig({ aiOwnerSessionMode: 'other' }), /aiOwnerSessionMode/);
   assert.equal(normalizeConfig({ aiDelayedAnswerEnabled: true, aiDelayedAnswerSec: 30 }).aiDelayedAnswerSec, 30);
   assert.throws(() => normalizeConfig({ aiDelayedAnswerSec: 2 }), /aiDelayedAnswerSec/);
   assert.throws(() => normalizeConfig({ aiDelayedAnswerSec: 121 }), /aiDelayedAnswerSec/);
+});
+
+test('AI workspace titles use customer name and phone, and session turns mirror the call', () => {
+  assert.equal(buildAiSessionTitle('王总', '13800138000'), '王总 13800138000');
+  assert.equal(buildAiSessionTitle('', '13800138000'), '13800138000');
+  assert.equal(buildAiSessionTitle('13800138000', '13800138000'), '13800138000');
+  assert.equal(buildAiSessionTitle('王总', ''), '王总');
+  assert.equal(buildAiSessionTitle(' 王总 \n', ' 13800138000 '), '王总 13800138000');
+  const long = buildAiSessionTitle('非常非常长的客户姓名'.repeat(20), '13800138000');
+  assert.ok(long.endsWith(' 13800138000'));
+  assert.ok(Buffer.byteLength(long, 'utf8') <= 120);
+
+  const now = Date.parse('2026-01-01T00:00:00.000Z');
+  let id = 0;
+  const events = buildAiSessionEvents([
+    { role: 'system', text: 'AI 已接听，正在接待', at: '2026-01-01T00:00:00.000Z' },
+    { role: 'ai', text: '您好，请讲。', at: '2026-01-01T00:00:01.000Z' },
+    { role: 'caller', text: '我明天要修空调', at: '2026-01-01T00:00:02.000Z' },
+    { role: 'ai', text: '好的，已记录，会转告机主。', at: '2026-01-01T00:00:03.000Z' },
+    { role: 'caller', text: '谢谢', at: '2026-01-01T00:00:04.000Z' },
+  ], '王总 13800138000', { now, createId: () => `message-${++id}` });
+  assert.deepEqual(events.map((event) => event.type), [
+    'turn/start', 'step/start', 'system/message', 'user/message', 'assistant/message',
+    'step/end', 'turn/end', 'session/title',
+    'turn/start', 'step/start', 'user/message', 'step/end', 'turn/end',
+  ]);
+  events.forEach((event, index) => {
+    assert.equal(event.seq, index);
+    if (index > 0) assert.ok(event.time >= events[index - 1].time);
+  });
+  const titleEvent = events.find((event) => event.type === 'session/title');
+  assert.equal(titleEvent.data.title, '王总 13800138000');
+  assert.equal(titleEvent.data.source.kind, 'user');
+  const userEvents = events.filter((event) => event.type === 'user/message');
+  assert.deepEqual(userEvents.map((event) => event.data.content[0].text), ['我明天要修空调', '谢谢']);
+  const assistantEvent = events.find((event) => event.type === 'assistant/message');
+  assert.equal(assistantEvent.data.message.content[0].text, '好的，已记录，会转告机主。');
+  assert.equal(assistantEvent.data.message.source.kind, 'model');
+  assert.ok(Array.isArray(assistantEvent.data.stream));
+  const lastTurnEnd = events[events.length - 1];
+  assert.equal(lastTurnEnd.data.reason.kind, 'error');
+  assert.equal(lastTurnEnd.data.reason.error.code, 'SIP_AI_NO_REPLY');
+  assert.deepEqual(buildAiSessionEvents([{ role: 'ai', text: '您好' }], '标题'), []);
 });
 
 test('auto-answer scope defaults to all, supports contacts and allowlist, and always answers owner numbers', () => {

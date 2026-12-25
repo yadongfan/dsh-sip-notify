@@ -278,6 +278,8 @@ window.__ModuleLoader__.load({
       aiMaxDurationMsHint: '30 秒到 10 分钟，例如 180000 表示 3 分钟。',
       aiTakeoverAnnouncement: '接管提示语',
       aiTakeoverAnnouncementHint: '点击接管后先播给对方的提示，最多 120 字。',
+      aiWorkspaceDir: 'AI 对话工作区目录',
+      aiWorkspaceDirHint: 'AI 通话产生的会话会显示在这个 DSH 工作区中；留空使用默认目录（DSH 数据目录下的 workspaces/ai-conversations）。',
       aiOwnerPeers: '机主号码',
       aiOwnerPeersHint: '允许远程办公的机主号码/SIP 用户，逗号或换行分隔；这些号码会进入机主任务会话。',
       aiOwnerPasscode: '机主安全口令（预留）',
@@ -752,6 +754,8 @@ window.__ModuleLoader__.load({
       aiMaxDurationMsHint: '30 seconds to 10 minutes; 180000 means 3 minutes.',
       aiTakeoverAnnouncement: 'Takeover announcement',
       aiTakeoverAnnouncementHint: 'Played to the caller before you take over; up to 120 characters.',
+      aiWorkspaceDir: 'AI conversation workspace directory',
+      aiWorkspaceDirHint: 'AI call sessions are shown in this DSH workspace; leave empty to use the default workspaces/ai-conversations directory under DSH data.',
       aiOwnerPeers: 'Owner numbers',
       aiOwnerPeersHint: 'Owner phone numbers or SIP users allowed to reach the owner task session, separated by commas or new lines.',
       aiOwnerPasscode: 'Owner passcode (reserved)',
@@ -1081,6 +1085,7 @@ window.__ModuleLoader__.load({
       aiMaxTurns: 6,
       aiMaxDurationMs: 180000,
       aiTakeoverAnnouncement: '您好，我已经回来了，接下来由我本人接听。',
+      aiWorkspaceDir: '',
       aiOwnerPeers: '',
       aiOwnerPasscode: '',
       aiOwnerSessionMode: 'new',
@@ -1274,6 +1279,7 @@ window.__ModuleLoader__.load({
         aiMaxTurns: text(config.aiMaxTurns ?? AI_DEFAULTS.aiMaxTurns),
         aiMaxDurationMs: text(config.aiMaxDurationMs ?? AI_DEFAULTS.aiMaxDurationMs),
         aiTakeoverAnnouncement: text(config.aiTakeoverAnnouncement ?? AI_DEFAULTS.aiTakeoverAnnouncement),
+        aiWorkspaceDir: text(config.aiWorkspaceDir ?? AI_DEFAULTS.aiWorkspaceDir),
         aiOwnerPeers: text(config.aiOwnerPeers ?? AI_DEFAULTS.aiOwnerPeers),
         aiOwnerPasscode: text(config.aiOwnerPasscode ?? AI_DEFAULTS.aiOwnerPasscode),
         aiOwnerSessionMode: ['new', 'single'].includes(config.aiOwnerSessionMode) ? config.aiOwnerSessionMode : AI_DEFAULTS.aiOwnerSessionMode,
@@ -1457,6 +1463,10 @@ window.__ModuleLoader__.load({
       if (cwd && !/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(cwd)) {
         return `${t('invalidNumber')}：${t('aiOwnerCwd')}`;
       }
+      const workspaceDir = text(draft.aiWorkspaceDir).trim();
+      if (workspaceDir && !/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(workspaceDir)) {
+        return `${t('invalidNumber')}：${t('aiWorkspaceDir')}`;
+      }
       // 模板必须非空，且只能引用本模板白名单中的变量，避免口播时留下未替换的占位符。
       for (const [key, allowed] of Object.entries(TEMPLATE_FIELDS)) {
         const template = text(draft[key]);
@@ -1542,6 +1552,7 @@ window.__ModuleLoader__.load({
       set('aiDelayedAnswerEnabled', draft.aiDelayedAnswerEnabled === true);
       set('aiReceptionPrompt', text(draft.aiReceptionPrompt).trim());
       set('aiTakeoverAnnouncement', text(draft.aiTakeoverAnnouncement).trim());
+      set('aiWorkspaceDir', text(draft.aiWorkspaceDir).trim());
       set('aiOwnerPeers', text(draft.aiOwnerPeers).trim());
       set('aiOwnerPasscode', text(draft.aiOwnerPasscode));
       set('aiOwnerSessionMode', draft.aiOwnerSessionMode);
@@ -2347,7 +2358,15 @@ window.__ModuleLoader__.load({
             numberField('aiMaxTurns', 'aiMaxTurns', 'aiMaxTurnsHint'),
             numberField('aiMaxDurationMs', 'aiMaxDurationMs', 'aiMaxDurationMsHint'),
             numberField('aiSessionRetentionDays', 'aiSessionRetentionDays', 'aiSessionRetentionDaysHint'),
-            numberField('aiSessionMaxRecords', 'aiSessionMaxRecords', 'aiSessionMaxRecordsHint'))),
+            numberField('aiSessionMaxRecords', 'aiSessionMaxRecords', 'aiSessionMaxRecordsHint')),
+          h('div', { className: 'sip-grid sip-grid-single' },
+            h(Field, { id: 'sip-notify-aiWorkspaceDir', label: t('aiWorkspaceDir'), hint: t('aiWorkspaceDirHint') },
+              h(TextInput, {
+                id: 'sip-notify-aiWorkspaceDir',
+                value: draft.aiWorkspaceDir,
+                disabled,
+                onChange: (value) => update('aiWorkspaceDir', value),
+              })))),
         h(Section, { title: t('aiOwnerPeers') },
           h('div', { className: 'sip-grid' },
             h(Field, { id: 'sip-notify-aiOwnerPeers', label: t('aiOwnerPeers'), hint: t('aiOwnerPeersHint') },

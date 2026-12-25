@@ -45,6 +45,7 @@
       aiMaxTurns: 6,
       aiMaxDurationMs: 180000,
       aiTakeoverAnnouncement: '您好，我已经回来了，接下来由我本人接听。',
+      aiWorkspaceDir: '',
       aiOwnerPeers: '',
       aiOwnerPasscode: '',
       aiOwnerSessionMode: 'new',

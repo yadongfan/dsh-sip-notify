@@ -111,6 +111,7 @@
         aiMaxTurns: text(config.aiMaxTurns ?? AI_DEFAULTS.aiMaxTurns),
         aiMaxDurationMs: text(config.aiMaxDurationMs ?? AI_DEFAULTS.aiMaxDurationMs),
         aiTakeoverAnnouncement: text(config.aiTakeoverAnnouncement ?? AI_DEFAULTS.aiTakeoverAnnouncement),
+        aiWorkspaceDir: text(config.aiWorkspaceDir ?? AI_DEFAULTS.aiWorkspaceDir),
         aiOwnerPeers: text(config.aiOwnerPeers ?? AI_DEFAULTS.aiOwnerPeers),
         aiOwnerPasscode: text(config.aiOwnerPasscode ?? AI_DEFAULTS.aiOwnerPasscode),
         aiOwnerSessionMode: ['new', 'single'].includes(config.aiOwnerSessionMode) ? config.aiOwnerSessionMode : AI_DEFAULTS.aiOwnerSessionMode,
@@ -294,6 +295,10 @@
       if (cwd && !/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(cwd)) {
         return `${t('invalidNumber')}：${t('aiOwnerCwd')}`;
       }
+      const workspaceDir = text(draft.aiWorkspaceDir).trim();
+      if (workspaceDir && !/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(workspaceDir)) {
+        return `${t('invalidNumber')}：${t('aiWorkspaceDir')}`;
+      }
       // 模板必须非空，且只能引用本模板白名单中的变量，避免口播时留下未替换的占位符。
       for (const [key, allowed] of Object.entries(TEMPLATE_FIELDS)) {
         const template = text(draft[key]);
@@ -379,6 +384,7 @@
       set('aiDelayedAnswerEnabled', draft.aiDelayedAnswerEnabled === true);
       set('aiReceptionPrompt', text(draft.aiReceptionPrompt).trim());
       set('aiTakeoverAnnouncement', text(draft.aiTakeoverAnnouncement).trim());
+      set('aiWorkspaceDir', text(draft.aiWorkspaceDir).trim());
       set('aiOwnerPeers', text(draft.aiOwnerPeers).trim());
       set('aiOwnerPasscode', text(draft.aiOwnerPasscode));
       set('aiOwnerSessionMode', draft.aiOwnerSessionMode);

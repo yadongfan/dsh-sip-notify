@@ -259,6 +259,183 @@ test('customer AI reception completes a turn, records summary, reads memory into
 
 // AI 会话分页：列表只返回线程摘要，当前会话详情只返回一页通话；翻页越界、
 // 不存在的 threadKey 与负 offset/0 limit 都不能拖垮或误导面板。
+test('customer AI call publishes a titled transcript session into the configured DSH workspace', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-ai-workspace-'));
+  const workspaceDir = path.join(dir, 'ai-workspace');
+  const file = path.join(dir, 'sessions.json');
+  const dialog = new FakeDialog();
+  const notifier = new EventEmitter();
+  notifier.getLiveDialog = () => dialog;
+  notifier.getLiveCalls = () => (dialog.state === 'active'
+    ? [{ callId: 'call-ws', state: 'active', audioPayloadType: 0, ai: true }]
+    : []);
+  notifier.setLiveTranscript = () => {};
+  notifier.setLiveBroadcastText = () => {};
+  const pacedCalls = [];
+  notifier.sendLiveAudioPaced = async (callId, pcm) => {
+    pacedCalls.push({ callId, pcm });
+    if (pacedCalls.length === 1) setTimeout(() => dialog.afterFirstSpeech(), 120);
+    return 1;
+  };
+  notifier.hangupLiveCall = async () => {
+    if (dialog.state !== 'active') return false;
+    dialog.state = 'ended';
+    dialog.emit('end', 'local-bye');
+    notifier.emit('live-call', { callId: 'call-ws', state: 'ended', endedAt: new Date().toISOString() });
+    return true;
+  };
+  const created = [];
+  const attached = [];
+  const registry = {
+    workspaces: [],
+    async create(target, title) {
+      const canonical = await fs.realpath(target);
+      let workspace = this.workspaces.find((item) => item.path === canonical);
+      if (!workspace) {
+        workspace = {
+          path: canonical,
+          title,
+          sessionIds: [],
+          async attachSession(sessionId) {
+            attached.push(sessionId);
+            this.sessionIds = [sessionId, ...this.sessionIds.filter((id) => id !== sessionId)];
+          },
+        };
+        this.workspaces.push(workspace);
+      }
+      return workspace;
+    },
+  };
+  const sessionData = {
+    async create(id, meta, options) {
+      created.push({ id, meta, seed: options?.seed || [] });
+      return { header: { id, cwd: meta?.cwd }, seed: options?.seed || [] };
+    },
+  };
+  const agents = {
+    async createFromData(data, options) {
+      assert.equal(options?.mode, 'create');
+      assert.ok(Array.isArray(data.seed) && data.seed.length > 0);
+      return { async dispose() {} };
+    },
+  };
+  const base = fakeCtx();
+  const ctx = {
+    ...base,
+    get(name) {
+      if (name === 'workspaceRegistry') return registry;
+      if (name === 'sessionData') return sessionData;
+      if (name === 'agents') return agents;
+      return base.get(name);
+    },
+  };
+  const cfg = config({ aiWorkspaceDir: workspaceDir });
+  const store = new AiSessionStore({ getConfig: () => cfg, file });
+  const reception = new AiReceptionService({ ctx, getConfig: () => cfg, notifier, store, log: () => {} });
+  try {
+    await store.mutate((data) => {
+      data.threads.push({
+        key: '13800138000', displayName: '李女士', kind: 'customer', profile: { name: '', organization: '' },
+        createdAt: new Date().toISOString(), lastCallAt: new Date().toISOString(), unread: false, memories: [], calls: [],
+      });
+    });
+    reception.startAiCall({
+      callId: 'call-ws',
+      call: { peer: '13800138000', peerAlias: '李女士', answeredAt: new Date().toISOString() },
+    });
+    const finished = await waitFor(async () => {
+      await store.load();
+      const found = findCall(store.snapshot(), 'call-ws');
+      return Boolean(found && found.call.status !== 'talking');
+    }, 8000);
+    assert.equal(finished, true, 'AI call should finish');
+    const published = await waitFor(async () => {
+      await store.load();
+      return Boolean(findCall(store.snapshot(), 'call-ws')?.call.dshSessionId);
+    }, 3000);
+    assert.equal(published, true, 'AI call should publish a workspace session id');
+    const found = findCall(store.snapshot(), 'call-ws');
+    assert.equal(created.length, 1);
+    assert.equal(created[0].id, found.call.dshSessionId);
+    assert.equal(created[0].meta.cwd, await fs.realpath(workspaceDir));
+    assert.equal(registry.workspaces.length, 1);
+    assert.equal(registry.workspaces[0].title, 'AI 对话');
+    assert.deepEqual(registry.workspaces[0].sessionIds, [created[0].id]);
+    assert.deepEqual(attached, [created[0].id]);
+    const titleEvent = created[0].seed.find((event) => event.type === 'session/title');
+    assert.equal(titleEvent.data.title, '王总 13800138000');
+    assert.ok(created[0].seed.some((event) => event.type === 'user/message'
+      && event.data.content?.[0]?.text?.includes('修空调')));
+    assert.ok(created[0].seed.some((event) => event.type === 'assistant/message'
+      && event.data.message?.content?.[0]?.text?.includes('转告机主')));
+  } finally {
+    await reception.dispose();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('owner task session opens in the configured AI workspace and uses the caller title', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-ai-owner-workspace-'));
+  const workspaceDir = path.join(dir, 'ai-workspace');
+  const createdOptions = [];
+  const attached = [];
+  const appended = [];
+  const session = {
+    append(type, data) {
+      appended.push({ type, data });
+    },
+  };
+  const ctx = {
+    get(name) {
+      if (name === 'agents') {
+        return {
+          async create(options) {
+            createdOptions.push(options);
+            return { agent: { session }, dispose: async () => {} };
+          },
+        };
+      }
+      if (name === 'workspaceRegistry') {
+        return {
+          async create(target, title) {
+            return {
+              path: await fs.realpath(target),
+              title,
+              async attachSession(sessionId) {
+                attached.push(sessionId);
+              },
+            };
+          },
+        };
+      }
+      if (name === 'agentDefaultModel') {
+        return { currentSelection: () => ({ provider: 'p', model: 'm' }) };
+      }
+      return undefined;
+    },
+  };
+  const owner = new OwnerAgentSession({
+    ctx,
+    store: { load: async () => {}, snapshot: () => ({}), mutate: async () => {} },
+    log: () => {},
+  });
+  try {
+    await owner.open({
+      aiOwnerCwd: '',
+      aiWorkspaceDir: workspaceDir,
+      aiOwnerSessionMode: 'new',
+      aiOwnerPreset: '',
+    }, { title: '机主 1001' });
+    assert.equal(createdOptions.length, 1);
+    assert.equal(createdOptions[0].meta.cwd, await fs.realpath(workspaceDir));
+    assert.deepEqual(attached, [owner.sessionId]);
+    assert.equal(appended.find((event) => event.type === 'session/title')?.data.title, '机主 1001');
+  } finally {
+    await owner.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('AI session state view pages thread summaries and selected call details', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-ai-paging-'));
   const file = path.join(dir, 'sessions.json');
