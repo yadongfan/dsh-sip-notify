@@ -55,7 +55,7 @@
     "rtp-packet": "0.6.0",
     "ws": "^8.23.3"
   },
-  "license": "MIT",
+  "license": "MITNC",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/yadongfan/dsh-sip-notify.git"
