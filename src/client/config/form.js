@@ -682,6 +682,13 @@
             numberField('aiMaxDurationMs', 'aiMaxDurationMs', 'aiMaxDurationMsHint'),
             numberField('aiSessionRetentionDays', 'aiSessionRetentionDays', 'aiSessionRetentionDaysHint'),
             numberField('aiSessionMaxRecords', 'aiSessionMaxRecords', 'aiSessionMaxRecordsHint')),
+          h(SubSection, { title: t('aiEndpointingSection'), description: t('aiEndpointingHint') },
+            h('div', { className: 'sip-grid' },
+              numberField('aiSoftSilenceMs', 'aiSoftSilenceMs', 'aiSoftSilenceMsHint'),
+              numberField('aiHardSilenceMs', 'aiHardSilenceMs', 'aiHardSilenceMsHint'),
+              numberField('aiMinSpeechMs', 'aiMinSpeechMs', 'aiMinSpeechMsHint'),
+              numberField('aiPreRollMs', 'aiPreRollMs', 'aiPreRollMsHint'),
+              numberField('aiShortUtteranceWaitMs', 'aiShortUtteranceWaitMs', 'aiShortUtteranceWaitMsHint'))),
           h('div', { className: 'sip-grid sip-grid-single' },
             h(Field, { id: 'sip-notify-aiWorkspaceDir', label: t('aiWorkspaceDir'), hint: t('aiWorkspaceDirHint') },
               h(TextInput, {

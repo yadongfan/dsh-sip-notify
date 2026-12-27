@@ -112,6 +112,11 @@
         aiSmsReplyMaxChars: text(config.aiSmsReplyMaxChars ?? AI_DEFAULTS.aiSmsReplyMaxChars),
         aiMaxTurns: text(config.aiMaxTurns ?? AI_DEFAULTS.aiMaxTurns),
         aiMaxDurationMs: text(config.aiMaxDurationMs ?? AI_DEFAULTS.aiMaxDurationMs),
+        aiSoftSilenceMs: text(config.aiSoftSilenceMs ?? AI_DEFAULTS.aiSoftSilenceMs),
+        aiHardSilenceMs: text(config.aiHardSilenceMs ?? AI_DEFAULTS.aiHardSilenceMs),
+        aiMinSpeechMs: text(config.aiMinSpeechMs ?? AI_DEFAULTS.aiMinSpeechMs),
+        aiPreRollMs: text(config.aiPreRollMs ?? AI_DEFAULTS.aiPreRollMs),
+        aiShortUtteranceWaitMs: text(config.aiShortUtteranceWaitMs ?? AI_DEFAULTS.aiShortUtteranceWaitMs),
         aiTakeoverAnnouncement: text(config.aiTakeoverAnnouncement ?? AI_DEFAULTS.aiTakeoverAnnouncement),
         aiWorkspaceDir: text(config.aiWorkspaceDir ?? AI_DEFAULTS.aiWorkspaceDir),
         aiOwnerPeers: text(config.aiOwnerPeers ?? AI_DEFAULTS.aiOwnerPeers),
@@ -183,6 +188,9 @@
         if (!Number.isInteger(value) || value < min || value > max) {
           return `${t('invalidNumber')}：${t(key)}`;
         }
+      }
+      if (Number(draft.aiHardSilenceMs) < Number(draft.aiSoftSilenceMs)) {
+        return t('invalidAiSilenceRange');
       }
       // 两端已由上面的范围校验确认是整数，这里只检查起始端口必须小于结束端口。
       if (Number(draft.rtpPortMin) >= Number(draft.rtpPortMax)) {

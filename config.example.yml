@@ -103,6 +103,11 @@
     # aiSmsReplyMaxChars: 300         # AI 短信回复字数上限（20–1000），发送时再与 smsMaxChars 取较小值
     # aiMaxTurns: 6                   # 1–12
     # aiMaxDurationMs: 180000         # 30000–600000
+    # aiSoftSilenceMs: 800            # AI 电话软静音探测（200–5000）；先做一次 ASR 判断是否说完
+    # aiHardSilenceMs: 3000           # AI 电话最终静音上限（500–10000），不能小于 aiSoftSilenceMs
+    # aiMinSpeechMs: 200              # AI 电话最短有效语音（80–1000），过滤喘气/爆音
+    # aiPreRollMs: 400                # AI 电话收音前摇缓冲（0–1500），保留抢话开头
+    # aiShortUtteranceWaitMs: 1200    # 短句续说等待（0–5000）；0 关闭
     # aiTakeoverAnnouncement: "您好，我已经回来了，接下来由我本人接听。"
     # aiWorkspaceDir: ""              # AI 对话工作区目录；留空用 $DSH_HOME/workspaces/ai-conversations
     # aiOwnerPeers: ""                # 机主号码/SIP 用户：进入机主任务会话（当前只读查询），AI 电话与 AI 短信始终开启（联系人卡片的「机主」开关会写这里）

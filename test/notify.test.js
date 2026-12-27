@@ -497,6 +497,11 @@ test('the DSH Config schema exposes editable SIP, TLS, SRTP and password fields'
   assert.equal(defaults.recognizeSpeech, true);
   assert.equal(defaults.listenTimeoutMs, 10000);
   assert.equal(defaults.silenceTimeoutMs, 1500);
+  assert.equal(defaults.aiSoftSilenceMs, 800);
+  assert.equal(defaults.aiHardSilenceMs, 3000);
+  assert.equal(defaults.aiMinSpeechMs, 200);
+  assert.equal(defaults.aiPreRollMs, 400);
+  assert.equal(defaults.aiShortUtteranceWaitMs, 1200);
   assert.equal(defaults.callLogEnabled, true);
   assert.equal(defaults.callLogFile, '');
   assert.equal(defaults.ttsProvider, 'dsh');
@@ -520,6 +525,30 @@ test('the DSH Config schema exposes editable SIP, TLS, SRTP and password fields'
   // schema 的 port=0 表示自动：normalizeConfig 按传输方式补 5061（TLS）或 5060（UDP/TCP）。
   assert.equal(normalizeConfig(Config({ transport: 'tls' })).port, 5061);
   assert.equal(normalizeConfig(Config({ transport: 'udp' })).port, 5060);
+});
+
+test('AI endpointing config keeps soft/hard silence ordered and bounded', () => {
+  const defaults = normalizeConfig({});
+  assert.equal(defaults.aiSoftSilenceMs, 800);
+  assert.equal(defaults.aiHardSilenceMs, 3000);
+  assert.equal(defaults.aiMinSpeechMs, 200);
+  assert.equal(defaults.aiPreRollMs, 400);
+  assert.equal(defaults.aiShortUtteranceWaitMs, 1200);
+  const configured = normalizeConfig({
+    aiSoftSilenceMs: 600,
+    aiHardSilenceMs: 2600,
+    aiMinSpeechMs: 220,
+    aiPreRollMs: 350,
+    aiShortUtteranceWaitMs: 900,
+  });
+  assert.equal(configured.aiSoftSilenceMs, 600);
+  assert.equal(configured.aiHardSilenceMs, 2600);
+  assert.equal(configured.aiMinSpeechMs, 220);
+  assert.equal(configured.aiPreRollMs, 350);
+  assert.equal(configured.aiShortUtteranceWaitMs, 900);
+  assert.throws(() => normalizeConfig({ aiSoftSilenceMs: 2000, aiHardSilenceMs: 1000 }), /不能小于 aiSoftSilenceMs/);
+  assert.throws(() => normalizeConfig({ aiSoftSilenceMs: 100 }), /aiSoftSilenceMs 必须是/);
+  assert.throws(() => normalizeConfig({ aiHardSilenceMs: 20000 }), /aiHardSilenceMs 必须是/);
 });
 
 // 小米 TTS 配置：默认不启用，显式选择 xiaomi 后模型/音色/Key/风格描述透传；

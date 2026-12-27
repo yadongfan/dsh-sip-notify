@@ -11,6 +11,8 @@ import { isHangupIntent } from '../lib/ai/reception/hangup-intent.js';
 import { OwnerAgentSession, summarizeAgentEvents } from '../lib/ai/reception/owner-agent.js';
 import { AiReceptionService } from '../lib/ai/reception/reception.js';
 import { AiSessionStore, findCall } from '../lib/ai/reception/session-store.js';
+import { isLikelyIncompleteUtterance, mergeTranscripts } from '../lib/ai/reception/endpointing.js';
+import { captureReply } from '../lib/telephony/media/reply-capture.js';
 import { getHoldMusicPcm8k, HOLD_MUSIC_SLICE_BYTES } from '../lib/telephony/media/hold-audio.js';
 
 class FakeDialog extends EventEmitter {
@@ -129,6 +131,11 @@ function config(overrides = {}) {
     aiReplyMaxChars: 60,
     aiMaxTurns: 3,
     aiMaxDurationMs: 30000,
+    aiSoftSilenceMs: 150,
+    aiHardSilenceMs: 300,
+    aiMinSpeechMs: 120,
+    aiPreRollMs: 0,
+    aiShortUtteranceWaitMs: 200,
     aiOwnerPeers: '',
     aiOwnerPasscode: '',
     aiOwnerSessionMode: 'new',
@@ -251,6 +258,119 @@ test('customer AI reception completes a turn, records summary, reads memory into
     assert.ok(store.snapshot().threads[0].memories.some((item) => item.text === '偏好周六上午联系'));
     await reception.deleteMemory('1001', added.id);
     assert.ok(!store.snapshot().threads[0].memories.some((item) => item.id === added.id));
+  } finally {
+    await reception.dispose();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('endpointing only guards obvious fragments and merges continuations naturally', () => {
+  for (const text of ['嗯', '嗯嗯', '然后', '然后，', '帮我', '我想', '请问', '那个', '我想问一下', '帮我查一下']) {
+    assert.equal(isLikelyIncompleteUtterance(text), true, `expected fragment: ${text}`);
+  }
+  for (const text of ['好的', '不是', '可以', '我看一下', '明天下午三点', '帮我查一下明天天气', '好的，再见。']) {
+    assert.equal(isLikelyIncompleteUtterance(text), false, `expected complete: ${text}`);
+  }
+  assert.equal(mergeTranscripts('然后', '帮我查天气'), '然后帮我查天气');
+  assert.equal(mergeTranscripts('hello', 'world'), 'hello world');
+});
+
+test('captureReply keeps pre-roll audio for ASR without letting it trigger VAD', async () => {
+  const dialog = new FakeDialog();
+  const preRoll = Buffer.alloc(320 * 8, 0x40);
+  const reply = await captureReply(
+    dialog,
+    { listenTimeoutMs: 80, silenceTimeoutMs: 300, minSpeechMs: 120 },
+    undefined,
+    new Promise(() => {}),
+    { payloadType: 0, preRollPcm: preRoll },
+  );
+  assert.equal(reply.speechDetected, false);
+  assert.equal(reply.reason, 'timeout');
+  assert.equal(reply.pcm8k.length, preRoll.length);
+});
+
+test('soft silence probe ends a complete utterance well before the hard timeout', async () => {
+  const dialog = new FakeDialog();
+  const started = Date.now();
+  const pending = captureReply(
+    dialog,
+    { listenTimeoutMs: 2000, silenceTimeoutMs: 1200, softSilenceMs: 80, minSpeechMs: 120 },
+    undefined,
+    new Promise(() => {}),
+    {
+      payloadType: 0,
+      onSoftSilence: async () => ({ done: true, text: '好的' }),
+    },
+  );
+  setTimeout(() => {
+    for (let i = 0; i < 8; i += 1) {
+      dialog.emit('audio', Buffer.alloc(320, 0x40), { payloadType: 0 });
+    }
+  }, 10);
+  const reply = await pending;
+  const elapsed = Date.now() - started;
+  assert.equal(reply.transcript, '好的');
+  assert.equal(reply.reason, 'silence');
+  assert.ok(elapsed < 700, `soft probe should finish early, took ${elapsed}ms`);
+});
+
+test('a short fragment waits for the caller to continue and merges into one AI turn', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-ai-continuation-'));
+  const file = path.join(dir, 'sessions.json');
+  const dialog = new FakeDialog();
+  const notifier = new EventEmitter();
+  notifier.getLiveDialog = () => dialog;
+  notifier.getLiveCalls = () => (dialog.state === 'active'
+    ? [{ callId: 'call-continue', state: 'active', audioPayloadType: 0, ai: true }]
+    : []);
+  notifier.setLiveTranscript = () => {};
+  notifier.setLiveBroadcastText = () => {};
+  const pacedCalls = [];
+  const emitSpeech = () => {
+    if (dialog.state !== 'active') return;
+    for (let i = 0; i < 8; i += 1) {
+      dialog.emit('audio', Buffer.alloc(320, 0x40), { payloadType: 0 });
+    }
+  };
+  notifier.sendLiveAudioPaced = async (callId, pcm) => {
+    pacedCalls.push({ callId, pcm });
+    if (pacedCalls.length === 1) {
+      // 第一段只说“嗯”；硬静音结束并进入续说窗口后，再补一句完整请求。
+      setTimeout(() => {
+        emitSpeech();
+        setTimeout(emitSpeech, 430);
+      }, 40);
+    }
+    return 1;
+  };
+  notifier.hangupLiveCall = async () => {
+    if (dialog.state !== 'active') return false;
+    dialog.state = 'ended';
+    dialog.emit('end', 'local-bye');
+    notifier.emit('live-call', { callId: 'call-continue', state: 'ended', endedAt: new Date().toISOString() });
+    return true;
+  };
+  const ctx = fakeCtx({ sttTexts: ['嗯', '帮我查一下明天天气'] });
+  const cfg = config({ aiShortUtteranceWaitMs: 200 });
+  const store = new AiSessionStore({ getConfig: () => cfg, file });
+  const reception = new AiReceptionService({ ctx, getConfig: () => cfg, notifier, store, log: () => {} });
+  try {
+    reception.startAiCall({
+      callId: 'call-continue',
+      call: { peer: '1001', peerAlias: '店长', answeredAt: new Date().toISOString() },
+    });
+    const finished = await waitFor(async () => {
+      await store.load();
+      const found = findCall(store.snapshot(), 'call-continue');
+      return Boolean(found && found.call.status !== 'talking');
+    }, 6000);
+    assert.equal(finished, true, 'AI call should finish');
+    const found = findCall(store.snapshot(), 'call-continue');
+    const callerTurns = found.call.turns.filter((turn) => turn.role === 'caller');
+    assert.deepEqual(callerTurns.map((turn) => turn.text), ['嗯帮我查一下明天天气']);
+    const chatRequests = ctx.llm.requests.filter((request) => String(request.system || '').includes('默认助理设定'));
+    assert.equal(chatRequests.length, 1, 'the fragment and its continuation must form one LLM turn');
   } finally {
     await reception.dispose();
     await fs.rm(dir, { recursive: true, force: true });
