@@ -6,6 +6,7 @@ import { registerWebSurfaces } from './lib/app/http/routes.js';
 import {
   createRuntime,
   registerApprovalBridge,
+  registerQuestionBridge,
   registerSkills,
   registerTools,
 } from './lib/app/host/runtime.js';
@@ -41,6 +42,7 @@ export function apply(ctx, rawConfig = {}) {
   void runtime.start();
 
   registerApprovalBridge(ctx, { getConfig, dialogue, notifier, log });
+  registerQuestionBridge(ctx, { getConfig, dialogue, notifier, log });
   registerSkills(ctx);
   registerTools(ctx, { getConfig, notifier, dialogue });
 }

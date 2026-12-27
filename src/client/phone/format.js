@@ -24,6 +24,10 @@
         declined: 'callLogDeclined',
         cancelled: 'callLogCancelled',
         'no-answer': 'callLogNoAnswer',
+        rejected: 'callLogRejected',
+        busy: 'callLogBusy',
+        unavailable: 'callLogCalleeUnavailable',
+        terminated: 'callLogTerminated',
       };
       return t(keys[outcome] || (record?.ok === false ? 'callLogFailed' : 'callLogCompleted'));
     }

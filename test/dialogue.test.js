@@ -11,6 +11,7 @@ import test from 'node:test';
 
 import { normalizeConfig } from '../lib/core/config/config.js';
 import { createApprovalPhoneHandler } from '../lib/conversation/approval/phone-bridge.js';
+import { createQuestionPhoneHandler } from '../lib/conversation/dialogue/question-bridge.js';
 import {
   assertProviderAvailable,
   classifyChoice,
@@ -19,6 +20,7 @@ import {
 } from '../lib/conversation/dialogue/classifier.js';
 import { normalizeDecisionOptions } from '../lib/conversation/dialogue/inputs.js';
 import { DialogueService } from '../lib/conversation/dialogue/service.js';
+import { registerQuestionBridge } from '../lib/app/host/runtime.js';
 import {
   approvalReasonText,
   approvalSummaryPlan,
@@ -268,6 +270,21 @@ function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// 构造一条普通 ask_user_question 请求；overrides 用于覆盖单题字段或整题结构。
+function makeQuestionRequest(overrides = {}) {
+  return {
+    questions: [{
+      id: 'q1',
+      question: '请选择测试选项',
+      options: [
+        { label: 'A', description: '第一个选项' },
+        { label: 'B', description: '第二个选项' },
+      ],
+      ...overrides,
+    }],
+  };
+}
+
 // 三个电话开关可显式关闭；两轮上限、置信度阈值、短口播字数与审批宽限期使用默认值；
 // 模型只配一半、未知模板变量、越界数值和未登记审批收件人都要被 normalizeConfig 拒绝。
 test('config defaults and validation cover the three switches and short-speech limits', () => {
@@ -282,6 +299,7 @@ test('config defaults and validation cover the three switches and short-speech l
   assert.equal(config.decisionMaxTurns, 2);
   assert.equal(config.decisionMinConfidence, 0.6);
   assert.equal(config.shortSpeechMaxChars, 120);
+  assert.equal(config.decisionPhoneDelayMs, 15000);
   assert.equal(config.approvalPhoneDelayMs, 15000);
 
   assert.throws(() => minimalConfig({ decisionModelProvider: '', decisionModel: 'x' }), /同时配置/);
@@ -289,6 +307,7 @@ test('config defaults and validation cover the three switches and short-speech l
   assert.throws(() => minimalConfig({ decisionMaxTurns: 3 }), /1 到 2/);
   assert.throws(() => minimalConfig({ decisionMinConfidence: 1.2 }), /0 到 1/);
   assert.throws(() => minimalConfig({ shortSpeechMaxChars: 39 }), /40 到 500/);
+  assert.throws(() => minimalConfig({ decisionPhoneDelayMs: 120001 }), /0 到 120000/);
   assert.throws(() => minimalConfig({ approvalRecipient: '不存在' }), /未登记/);
 });
 
@@ -453,6 +472,172 @@ test('DialogueService asks one clarifying round and returns the second-round cho
   // 澄清轮把两轮转写一起交给分类器，便于它结合上下文判断，而不是只看最后一句。
   assert.match(harness.llm.calls[1].messages[0].content[0].text, /1\. 不太确定/);
   assert.match(harness.llm.calls[1].messages[0].content[0].text, /2\. 同意/);
+});
+
+// 多题同一通电话逐题确认：第一题明确后继续播报第二题，全程只调用一次 converse；
+// 每道题各预合成首轮与澄清稿，且第二题的分类输入不包含第一题的转写。
+test('DialogueService asks multiple questions in one call and isolates each question context', async () => {
+  const harness = makeHarness({
+    sttTexts: ['方案 B', '大号'],
+    llmResponses: [
+      { decisionId: 'option_2', confidence: 0.95 },
+      { decisionId: 'option_3', confidence: 0.9 },
+    ],
+  });
+  const result = await harness.service.askDecisions({
+    recipient: '客户',
+    agent: AGENT,
+    questions: [
+      { question: '第一题选哪个方案？', options: [{ label: '方案 A' }, { label: '方案 B' }] },
+      { question: '第二题选哪个尺码？', options: [{ label: '小号' }, { label: '中号' }, { label: '大号' }] },
+    ],
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.status, 'confirmed');
+  assert.deepEqual(result.decisions.map((decision) => decision.label), ['方案 B', '大号']);
+  assert.deepEqual(result.questions.map((question) => question.status), ['confirmed', 'confirmed']);
+  assert.deepEqual(result.turns.map((turn) => turn.questionIndex), [1, 2]);
+  assert.equal(harness.notifier.converseCalls.length, 1, 'all questions must share one phone call');
+  assert.equal(harness.notifier.converseCalls[0].maxRounds, 4, 'two questions each allow two rounds');
+  assert.equal(harness.tts.texts.length, 4, 'each question pre-synthesizes its prompt and retry');
+  assert.match(harness.tts.texts[0], /第一题选哪个方案/);
+  assert.match(harness.tts.texts[1], /没有听清/);
+  assert.match(harness.tts.texts[2], /第二题选哪个尺码/);
+  assert.match(harness.tts.texts[3], /没有听清/);
+  assert.equal(harness.llm.calls.length, 2);
+  assert.match(harness.llm.calls[0].messages[0].content[0].text, /第一题选哪个方案/);
+  assert.match(harness.llm.calls[1].messages[0].content[0].text, /第二题选哪个尺码/);
+  assert.doesNotMatch(
+    harness.llm.calls[1].messages[0].content[0].text,
+    /方案 B/,
+    'second question must not classify against the first answer',
+  );
+});
+
+// 当前题第一轮不明确时只重问当前题，取得明确选项后才进入下一题；每题的轮次独立计数。
+test('DialogueService retries only the current question before moving to the next', async () => {
+  const harness = makeHarness({
+    sttTexts: ['不太确定', '方案 A', '大号'],
+    llmResponses: [
+      { decisionId: 'unclear', confidence: 0.2 },
+      { decisionId: 'option_1', confidence: 0.9 },
+      { decisionId: 'option_3', confidence: 0.9 },
+    ],
+  });
+  const result = await harness.service.askDecisions({
+    recipient: '客户',
+    agent: AGENT,
+    questions: [
+      { question: '第一题选哪个方案？', options: [{ label: '方案 A' }, { label: '方案 B' }] },
+      { question: '第二题选哪个尺码？', options: [{ label: '小号' }, { label: '中号' }, { label: '大号' }] },
+    ],
+  });
+  assert.equal(result.status, 'confirmed');
+  assert.deepEqual(result.decisions.map((decision) => decision.label), ['方案 A', '大号']);
+  assert.deepEqual(result.turns.map((turn) => turn.questionIndex), [1, 1, 2]);
+  assert.deepEqual(result.turns.map((turn) => turn.decisionId), ['unclear', 'option_1', 'option_3']);
+  assert.equal(harness.notifier.converseCalls.length, 1);
+  assert.equal(harness.notifier.converseCalls[0].maxRounds, 4);
+});
+
+// fail-closed：前一题已明确、后一题两轮仍不明确时，整体只能是 unclear；不得跳过该题，
+// 也不得把前序答案包装成整份确认；后续题保持未询问。
+test('DialogueService stops on an unresolved question and never reports partial answers as confirmed', async () => {
+  const harness = makeHarness({
+    sttTexts: ['方案 A', '不太确定', '还是不太确定'],
+    llmResponses: [
+      { decisionId: 'option_1', confidence: 0.9 },
+      { decisionId: 'unclear', confidence: 0.2 },
+      { decisionId: 'unclear', confidence: 0.1 },
+    ],
+  });
+  const result = await harness.service.askDecisions({
+    recipient: '客户',
+    agent: AGENT,
+    questions: [
+      { question: '第一题选哪个方案？', options: [{ label: '方案 A' }, { label: '方案 B' }] },
+      { question: '第二题选哪个尺码？', options: [{ label: '小号' }, { label: '中号' }, { label: '大号' }] },
+      { question: '第三题是否需要发票？', options: [{ label: '需要' }, { label: '不需要' }] },
+    ],
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.status, 'unclear');
+  assert.deepEqual(result.decisions.map((decision) => decision?.label ?? null), ['方案 A', null, null]);
+  assert.deepEqual(result.questions.map((question) => question.status), ['confirmed', 'unclear', 'not-asked']);
+  assert.deepEqual(result.turns.map((turn) => turn.questionIndex), [1, 2, 2]);
+  assert.equal(harness.notifier.converseCalls[0].maxRounds, 6);
+});
+
+// 后续题发生模型技术错误时立即结束通话并返回 ok:false / status:'error'；前序题答案保留在
+// 逐题结果中供诊断，但整体不得被当作全部确认。
+test('DialogueService reports a technical failure on a later question without approving the batch', async () => {
+  const harness = makeHarness({
+    sttTexts: ['方案 A', '大号'],
+    llmResponses: [
+      { decisionId: 'option_1', confidence: 0.9 },
+      'not json',
+    ],
+  });
+  const result = await harness.service.askDecisions({
+    recipient: '客户',
+    agent: AGENT,
+    questions: [
+      { question: '第一题选哪个方案？', options: [{ label: '方案 A' }, { label: '方案 B' }] },
+      { question: '第二题选哪个尺码？', options: [{ label: '小号' }, { label: '中号' }, { label: '大号' }] },
+    ],
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'error');
+  assert.match(result.error, /电话判定/);
+  assert.deepEqual(result.questions.map((question) => question.status), ['confirmed', 'error']);
+  assert.equal(result.decisions[0].label, '方案 A');
+  assert.equal(result.decisions[1], null);
+  assert.equal(result.turns.length, 2);
+  assert.equal(harness.notifier.converseCalls.length, 1);
+});
+
+// decisionMaxTurns=1 时每道题只有一次机会：不预合成澄清稿，整通电话轮次上限等于题数。
+test('DialogueService allows one attempt per question when decisionMaxTurns is 1', async () => {
+  const harness = makeHarness({
+    configOverrides: { decisionMaxTurns: 1 },
+    sttTexts: ['方案 B', '大号'],
+    llmResponses: [
+      { decisionId: 'option_2', confidence: 0.95 },
+      { decisionId: 'option_3', confidence: 0.9 },
+    ],
+  });
+  const result = await harness.service.askDecisions({
+    recipient: '客户',
+    agent: AGENT,
+    questions: [
+      { question: '第一题选哪个方案？', options: [{ label: '方案 A' }, { label: '方案 B' }] },
+      { question: '第二题选哪个尺码？', options: [{ label: '小号' }, { label: '中号' }, { label: '大号' }] },
+    ],
+  });
+  assert.equal(result.status, 'confirmed');
+  assert.deepEqual(result.decisions.map((decision) => decision.label), ['方案 B', '大号']);
+  assert.deepEqual(result.turns.map((turn) => turn.questionIndex), [1, 2]);
+  assert.equal(harness.notifier.converseCalls[0].maxRounds, 2);
+  assert.equal(harness.tts.texts.length, 2, 'no clarifying prompts are synthesized when only one attempt is allowed');
+});
+
+// 任一题校验失败（包括后面的题）都必须在任何 TTS 合成或 SIP 拨号前拒绝，不能先拨号再报错。
+test('DialogueService validates every question before synthesizing or dialing', async () => {
+  const harness = makeHarness({});
+  await assert.rejects(harness.service.askDecisions({
+    recipient: '客户',
+    agent: AGENT,
+    questions: [
+      { question: '第一题选哪个方案？', options: [{ label: '方案 A' }, { label: '方案 B' }] },
+      { question: '第二题选哪个尺码？', options: [{ label: '中号' }, { label: '中号' }] },
+    ],
+  }), /重复|选项/);
+  assert.equal(harness.tts.texts.length, 0);
+  assert.equal(harness.notifier.converseCalls.length, 0);
+  await assert.rejects(
+    harness.service.askDecisions({ recipient: '客户', agent: AGENT, questions: [] }),
+    /至少需要一道问题/,
+  );
 });
 
 // fail-closed：两轮都不明确或两轮静音时，结果只能是 status: 'unclear' 且 decision 为 null；
@@ -926,4 +1111,577 @@ test('approval phone bridge withdraws a pending desktop prompt after a phone dec
     return 'rejected';
   }), 'rejected');
   assert.equal(forwarded, original.signal, 'disabled bridge must not replace request.signal');
+});
+
+// 提问电话桥：关闭、配置无效、任一题多选/无选项/超限选项/intent/非法选项（包括多题
+// 请求中只有一题不合法），整份请求都必须原样委托 next()，不得改写 signal 或拨号。
+test('question phone bridge stays out of the way when disabled or not phone-answerable', async () => {
+  let askCalls = 0;
+  const desktopAnswer = { answers: [{ id: 'q1', selected: ['A'] }] };
+  const disabled = createQuestionPhoneHandler({
+    getConfig: () => ({ decisionEnabled: false, decisionPhoneDelayMs: 0 }),
+    askDecision: async () => {
+      askCalls += 1;
+      return { status: 'confirmed', decision: { id: 'option_1', label: 'A' } };
+    },
+    isBusy: () => false,
+  });
+  const original = new AbortController();
+  const disabledRequest = { ...makeQuestionRequest(), signal: original.signal };
+  let forwarded;
+  assert.equal(await disabled(disabledRequest, async () => {
+    forwarded = disabledRequest.signal;
+    return desktopAnswer;
+  }), desktopAnswer);
+  assert.equal(forwarded, original.signal);
+  assert.equal(askCalls, 0);
+
+  const badConfig = createQuestionPhoneHandler({
+    getConfig: () => {
+      throw new Error('bad config');
+    },
+    askDecision: async () => {
+      askCalls += 1;
+    },
+  });
+  assert.equal(await badConfig(makeQuestionRequest(), async () => desktopAnswer), desktopAnswer);
+  assert.equal(askCalls, 0);
+
+  const variants = [
+    {
+      questions: [
+        { id: 'q1', question: '第一题', options: [{ label: 'A' }, { label: 'B' }] },
+        { id: 'q2', question: '第二题', options: [{ label: 'A' }, { label: 'B' }], multiSelect: true },
+      ],
+    },
+    {
+      questions: [
+        { id: 'q1', question: '第一题', options: [{ label: 'A' }, { label: 'B' }] },
+        { id: 'q1', question: '第二题', options: [{ label: 'A' }, { label: 'B' }] },
+      ],
+    },
+    makeQuestionRequest({ multiSelect: true }),
+    makeQuestionRequest({ options: undefined }),
+    makeQuestionRequest({ options: [{ label: '只有一项' }] }),
+    makeQuestionRequest({ options: Array.from({ length: 7 }, (_, index) => ({ label: `选项${index + 1}` })) }),
+    makeQuestionRequest({ intent: { kind: 'plan-review', approve: 'A', detail: 'plan' } }),
+    makeQuestionRequest({ options: [{ label: 'A' }, { label: 'A' }] }),
+    makeQuestionRequest({ options: [{ label: 'A'.repeat(61) }, { label: 'B' }] }),
+  ];
+  const enabled = createQuestionPhoneHandler({
+    getConfig: () => ({ decisionEnabled: true, decisionPhoneDelayMs: 0 }),
+    askDecision: async () => {
+      askCalls += 1;
+      return { status: 'confirmed', decision: { id: 'option_1', label: 'A' } };
+    },
+    isBusy: () => false,
+  });
+  for (const variant of variants) {
+    const controller = new AbortController();
+    const current = { ...variant, signal: controller.signal };
+    let seen;
+    assert.equal(await enabled(current, async () => {
+      seen = current.signal;
+      return desktopAnswer;
+    }), desktopAnswer);
+    assert.equal(seen, controller.signal, 'non-phone request must not have its signal replaced');
+  }
+  assert.equal(askCalls, 0);
+});
+
+// 提问电话桥：宽限期内桌面作答时直接采用桌面答案，定时器清理后不拨号。
+test('question phone bridge lets a desktop answer win before the grace period', async () => {
+  let askCalls = 0;
+  const external = new AbortController();
+  const request = { ...makeQuestionRequest(), signal: external.signal };
+  const desktopAnswer = { answers: [{ id: 'q1', selected: ['A'] }] };
+  const handler = createQuestionPhoneHandler({
+    getConfig: () => ({ decisionEnabled: true, decisionPhoneDelayMs: 40 }),
+    askDecision: async () => {
+      askCalls += 1;
+      return { status: 'confirmed', decision: { id: 'option_1', label: 'A' } };
+    },
+    isBusy: () => false,
+  });
+  let forwarded;
+  const result = await handler(request, async () => {
+    forwarded = request.signal;
+    return desktopAnswer;
+  });
+  assert.equal(result, desktopAnswer);
+  assert.notEqual(forwarded, external.signal);
+  assert.equal(forwarded.aborted, true);
+  assert.equal(request.signal, external.signal, 'request signal is restored after settlement');
+  assert.equal(external.signal.aborted, false);
+  await wait(60);
+  assert.equal(askCalls, 0);
+});
+
+// 提问电话桥：宽限期后拨号，明确选中的选项必须精确回填为 DSH 原始 label，
+// 同时中止交给下游的派生 signal 以撤回桌面提问卡，原始执行 signal 不中止。
+test('question phone bridge calls after grace and feeds the chosen option back to DSH', async () => {
+  const external = new AbortController();
+  const request = {
+    ...makeQuestionRequest({ options: [{ label: '方案 A' }, { label: '方案 B' }] }),
+    signal: external.signal,
+    agent: AGENT,
+  };
+  const calls = [];
+  let forwarded;
+  let withdrawn = false;
+  const handler = createQuestionPhoneHandler({
+    getConfig: () => ({ decisionEnabled: true, decisionPhoneDelayMs: 5 }),
+    askDecision: async (input) => {
+      calls.push(input);
+      return {
+        ok: true,
+        status: 'confirmed',
+        decision: { id: 'option_2', label: '方案 B', confidence: 0.9 },
+      };
+    },
+    isBusy: () => false,
+  });
+  const answer = await handler(request, () => {
+    forwarded = request.signal;
+    return new Promise((resolve, reject) => {
+      const withdraw = () => {
+        withdrawn = true;
+        reject(new Error('desktop question withdrawn'));
+      };
+      if (forwarded.aborted) {
+        withdraw();
+      } else {
+        forwarded.addEventListener('abort', withdraw, { once: true });
+      }
+    });
+  });
+  assert.deepEqual(answer, { answers: [{ id: 'q1', selected: ['方案 B'] }] });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].question, '请选择测试选项');
+  assert.equal(calls[0].agent, AGENT);
+  assert.deepEqual(calls[0].options.map((option) => ({ id: option.id, label: option.label })), [
+    { id: 'option_1', label: '方案 A' },
+    { id: 'option_2', label: '方案 B' },
+  ]);
+  assert.equal(calls[0].signal.aborted, true, 'phone signal is aborted on settlement');
+  assert.equal(forwarded.aborted, true);
+  assert.equal(request.signal, external.signal, 'request signal is restored after settlement');
+  assert.equal(withdrawn, true);
+  assert.equal(external.signal.aborted, false);
+});
+
+// 提问电话桥：一次请求包含多道单选时只调用一次 askDecisions()，在同一通电话里逐题
+// 询问后按原题顺序回填各自的原始选项 label；桌面派生 signal 被中止以撤回提问卡。
+test('question phone bridge asks multiple questions in one call and returns all original labels', async () => {
+  const external = new AbortController();
+  const request = {
+    questions: [
+      { id: 'q1', question: '第一题选哪个方案？', options: [{ label: '方案 A' }, { label: '方案 B' }] },
+      { id: 'q2', question: '第二题选哪个尺码？', options: [{ label: '小号' }, { label: '中号' }, { label: '大号' }] },
+    ],
+    signal: external.signal,
+    agent: AGENT,
+  };
+  const batchCalls = [];
+  let singleCalls = 0;
+  let forwarded;
+  let withdrawn = false;
+  const handler = createQuestionPhoneHandler({
+    getConfig: () => ({ decisionEnabled: true, decisionPhoneDelayMs: 5 }),
+    askDecision: async () => {
+      singleCalls += 1;
+      throw new Error('single-question path must not be used for a multi-question request');
+    },
+    askDecisions: async (input) => {
+      batchCalls.push(input);
+      return {
+        ok: true,
+        status: 'confirmed',
+        decisions: [
+          { id: 'option_2', label: '方案 B', confidence: 0.9 },
+          { id: 'option_3', label: '大号', confidence: 0.9 },
+        ],
+      };
+    },
+    isBusy: () => false,
+  });
+  const answer = await handler(request, () => {
+    forwarded = request.signal;
+    return new Promise((resolve, reject) => {
+      const withdraw = () => {
+        withdrawn = true;
+        reject(new Error('desktop question withdrawn'));
+      };
+      if (forwarded.aborted) {
+        withdraw();
+      } else {
+        forwarded.addEventListener('abort', withdraw, { once: true });
+      }
+    });
+  });
+  assert.deepEqual(answer, {
+    answers: [
+      { id: 'q1', selected: ['方案 B'] },
+      { id: 'q2', selected: ['大号'] },
+    ],
+  });
+  assert.equal(singleCalls, 0);
+  assert.equal(batchCalls.length, 1, 'multi-question request must dial exactly once');
+  assert.equal(batchCalls[0].agent, AGENT);
+  assert.deepEqual(batchCalls[0].questions.map((question) => question.question), [
+    '第一题选哪个方案？',
+    '第二题选哪个尺码？',
+  ]);
+  assert.deepEqual(batchCalls[0].questions[0].options.map(({ id, label }) => ({ id, label })), [
+    { id: 'option_1', label: '方案 A' },
+    { id: 'option_2', label: '方案 B' },
+  ]);
+  assert.deepEqual(batchCalls[0].questions[1].options.map(({ id, label }) => ({ id, label })), [
+    { id: 'option_1', label: '小号' },
+    { id: 'option_2', label: '中号' },
+    { id: 'option_3', label: '大号' },
+  ]);
+  assert.equal(batchCalls[0].signal.aborted, true, 'phone signal is aborted on settlement');
+  assert.equal(forwarded.aborted, true);
+  assert.equal(withdrawn, true);
+  assert.equal(request.signal, external.signal, 'request signal is restored after settlement');
+  assert.equal(external.signal.aborted, false);
+});
+
+// Host 装配：registerQuestionBridge 必须把多题请求接到 DialogueService.askDecisions()，
+// 而不是回退到单题 askDecision() 或按题多次拨号。
+test('registerQuestionBridge wires multi-question requests to askDecisions', async () => {
+  const listeners = [];
+  const ctx = {
+    on(event, handler, options) {
+      listeners.push({ event, handler, options });
+      return () => {};
+    },
+    effect(callback) {
+      callback();
+    },
+  };
+  let batchCalls = 0;
+  const dialogue = {
+    askDecision: async () => {
+      throw new Error('single-question path must not be used for a multi-question request');
+    },
+    askDecisions: async (input) => {
+      batchCalls += 1;
+      assert.deepEqual(input.questions.map((question) => question.question), [
+        '第一题选哪个方案？',
+        '第二题选哪个尺码？',
+      ]);
+      return {
+        ok: true,
+        status: 'confirmed',
+        decisions: [
+          { id: 'option_1', label: '方案 A' },
+          { id: 'option_2', label: '中号' },
+        ],
+      };
+    },
+  };
+  registerQuestionBridge(ctx, {
+    getConfig: () => ({ decisionEnabled: true, decisionPhoneDelayMs: 1 }),
+    dialogue,
+    notifier: { busy: false },
+    log: () => {},
+  });
+  assert.equal(listeners.length, 1);
+  assert.equal(listeners[0].event, 'user-questions/request');
+  const answer = await listeners[0].handler({
+    questions: [
+      { id: 'q1', question: '第一题选哪个方案？', options: [{ label: '方案 A' }, { label: '方案 B' }] },
+      { id: 'q2', question: '第二题选哪个尺码？', options: [{ label: '小号' }, { label: '中号' }, { label: '大号' }] },
+    ],
+  }, async () => {
+    throw new Error('no desktop answerer accepted the request');
+  });
+  assert.deepEqual(answer, {
+    answers: [
+      { id: 'q1', selected: ['方案 A'] },
+      { id: 'q2', selected: ['中号'] },
+    ],
+  });
+  assert.equal(batchCalls, 1);
+});
+
+// 多题结果不完整、选项对不上或抛错时整份请求以错误结束，不返回部分答案、不猜测选项；
+// 失败后同样撤回桌面提问卡并恢复原始执行 signal。
+test('question phone bridge rejects partial or mismatched multi-question phone results', async () => {
+  const cases = [
+    {
+      result: {
+        ok: true,
+        status: 'unclear',
+        decisions: [{ id: 'option_1', label: '方案 A' }, null],
+      },
+      pattern: /未得到全部问题的明确选项/,
+    },
+    {
+      result: {
+        ok: false,
+        status: 'error',
+        error: '第二题线路失败',
+        decisions: [{ id: 'option_1', label: '方案 A' }, null],
+      },
+      pattern: /电话确认失败：第二题线路失败/,
+    },
+    {
+      result: {
+        ok: true,
+        status: 'confirmed',
+        decisions: [{ id: 'option_1', label: '方案 A' }],
+      },
+      pattern: /无法对应/,
+    },
+    {
+      result: {
+        ok: true,
+        status: 'confirmed',
+        decisions: [
+          { id: 'option_1', label: '方案 A' },
+          { id: 'option_1', label: '错误标签' },
+        ],
+      },
+      pattern: /无法对应/,
+    },
+    { error: new Error('multi exploded'), pattern: /multi exploded/ },
+  ];
+  for (const item of cases) {
+    const external = new AbortController();
+    const request = {
+      questions: [
+        { id: 'q1', question: '第一题选哪个方案？', options: [{ label: '方案 A' }, { label: '方案 B' }] },
+        { id: 'q2', question: '第二题选哪个尺码？', options: [{ label: '小号' }, { label: '中号' }, { label: '大号' }] },
+      ],
+      signal: external.signal,
+    };
+    let forwarded;
+    let withdrawn = false;
+    const handler = createQuestionPhoneHandler({
+      getConfig: () => ({ decisionEnabled: true, decisionPhoneDelayMs: 1 }),
+      askDecision: async () => {
+        throw new Error('single-question path must not be used for a multi-question request');
+      },
+      askDecisions: async () => {
+        if (item.error) {
+          throw item.error;
+        }
+        return item.result;
+      },
+      isBusy: () => false,
+    });
+    await assert.rejects(handler(request, () => {
+      forwarded = request.signal;
+      return new Promise((resolve, reject) => {
+        const withdraw = () => {
+          withdrawn = true;
+          reject(new Error('desktop question withdrawn'));
+        };
+        if (forwarded.aborted) {
+          withdraw();
+        } else {
+          forwarded.addEventListener('abort', withdraw, { once: true });
+        }
+      });
+    }), item.pattern);
+    assert.equal(forwarded.aborted, true);
+    assert.equal(withdrawn, true);
+    assert.equal(request.signal, external.signal, 'request signal is restored even on failure');
+    assert.equal(external.signal.aborted, false, 'failure must not look like user cancellation');
+  }
+});
+
+// 提问电话桥：unclear、电话错误、异常和无法对应的选项都只能以错误结束，
+// 不得伪造答案；结束后同样撤回桌面提问卡且不中止原始执行 signal。
+test('question phone bridge never fabricates an answer from unclear or failed calls', async () => {
+  const cases = [
+    { result: { ok: true, status: 'unclear', decision: null }, pattern: /未得到明确选项/ },
+    { result: { ok: false, status: 'error', error: '线路失败', decision: null }, pattern: /电话确认失败：线路失败/ },
+    {
+      result: { ok: true, status: 'confirmed', decision: { id: 'option_2', label: '错误标签' } },
+      pattern: /无法对应/,
+    },
+    { error: new Error('call exploded'), pattern: /call exploded/ },
+  ];
+  for (const item of cases) {
+    const external = new AbortController();
+    const request = { ...makeQuestionRequest(), signal: external.signal };
+    let forwarded;
+    let withdrawn = false;
+    const handler = createQuestionPhoneHandler({
+      getConfig: () => ({ decisionEnabled: true, decisionPhoneDelayMs: 1 }),
+      askDecision: async () => {
+        if (item.error) {
+          throw item.error;
+        }
+        return item.result;
+      },
+      isBusy: () => false,
+    });
+    await assert.rejects(handler(request, () => {
+      forwarded = request.signal;
+      return new Promise((resolve, reject) => {
+        const withdraw = () => {
+          withdrawn = true;
+          reject(new Error('desktop question withdrawn'));
+        };
+        if (forwarded.aborted) {
+          withdraw();
+        } else {
+          forwarded.addEventListener('abort', withdraw, { once: true });
+        }
+      });
+    }), item.pattern);
+    assert.equal(forwarded.aborted, true);
+    assert.equal(request.signal, external.signal, 'request signal is restored even on failure');
+    assert.equal(external.signal.aborted, false, 'failure must not look like user cancellation');
+    assert.equal(withdrawn, true);
+    assert.equal(external.signal.aborted, false);
+  }
+});
+
+// 提问电话桥：电话进行中桌面先作答时取消电话并采用桌面答案，迟到电话结果不得覆盖。
+test('question phone bridge cancels the call when desktop answers during the call', async () => {
+  const external = new AbortController();
+  const request = { ...makeQuestionRequest(), signal: external.signal };
+  let phoneSignal;
+  let phoneAborted = false;
+  let started;
+  const startedPromise = new Promise((resolve) => {
+    started = resolve;
+  });
+  let releaseDesktop;
+  const desktopPromise = new Promise((resolve) => {
+    releaseDesktop = resolve;
+  });
+  let forwarded;
+  const handler = createQuestionPhoneHandler({
+    getConfig: () => ({ decisionEnabled: true, decisionPhoneDelayMs: 1 }),
+    askDecision: async (input) => {
+      phoneSignal = input.signal;
+      started();
+      return new Promise((resolve) => {
+        const onAbort = () => {
+          phoneAborted = true;
+          resolve({ ok: false, status: 'error', error: 'cancelled' });
+        };
+        if (input.signal.aborted) {
+          onAbort();
+        } else {
+          input.signal.addEventListener('abort', onAbort, { once: true });
+        }
+      });
+    },
+    isBusy: () => false,
+  });
+  const pending = handler(request, () => {
+    forwarded = request.signal;
+    return desktopPromise;
+  });
+  await startedPromise;
+  releaseDesktop({ answers: [{ id: 'q1', selected: ['A'] }] });
+  const answer = await pending;
+  assert.deepEqual(answer, { answers: [{ id: 'q1', selected: ['A'] }] });
+  assert.equal(phoneSignal.aborted, true);
+  assert.equal(phoneAborted, true);
+  assert.equal(forwarded.aborted, true);
+  assert.equal(request.signal, external.signal, 'request signal is restored after desktop wins');
+  assert.equal(external.signal.aborted, false);
+});
+
+// 提问电话桥：桌面没有应答者（next 立即拒绝）时仍按宽限期尝试电话；
+// 外部取消则在宽限期内直接结束且不拨号。
+test('question phone bridge still calls without a desktop answerer and aborts cleanly', async () => {
+  let askCalls = 0;
+  const handler = createQuestionPhoneHandler({
+    getConfig: () => ({ decisionEnabled: true, decisionPhoneDelayMs: 1 }),
+    askDecision: async () => {
+      askCalls += 1;
+      return { ok: true, status: 'confirmed', decision: { id: 'option_1', label: 'A', confidence: 0.9 } };
+    },
+    isBusy: () => false,
+  });
+  const answer = await handler(makeQuestionRequest(), async () => {
+    throw new Error('no user-questions answerer accepted the request');
+  });
+  assert.deepEqual(answer, { answers: [{ id: 'q1', selected: ['A'] }] });
+  assert.equal(askCalls, 1);
+
+  const external = new AbortController();
+  const cancelled = { ...makeQuestionRequest(), signal: external.signal };
+  let forwarded;
+  let askCalls2 = 0;
+  const handler2 = createQuestionPhoneHandler({
+    getConfig: () => ({ decisionEnabled: true, decisionPhoneDelayMs: 100 }),
+    askDecision: async () => {
+      askCalls2 += 1;
+      return { ok: true, status: 'confirmed', decision: { id: 'option_1', label: 'A' } };
+    },
+    isBusy: () => false,
+  });
+  const pending = handler2(cancelled, () => {
+    forwarded = cancelled.signal;
+    return new Promise((resolve, reject) => {
+      const withdraw = () => reject(new Error('desktop question withdrawn'));
+      if (forwarded.aborted) {
+        withdraw();
+      } else {
+        forwarded.addEventListener('abort', withdraw, { once: true });
+      }
+    });
+  });
+  await wait(5);
+  external.abort(new Error('tool cancelled'));
+  await assert.rejects(pending, /tool cancelled/);
+  assert.equal(askCalls2, 0);
+  assert.equal(forwarded.aborted, true);
+});
+
+// 提问电话桥：宽限期到期时线路忙则不拨号、不排队，把决定权交还桌面；
+// 桌面已有错误（例如无应答者）时以该错误收尾，不能让问题永久悬挂。
+test('question phone bridge yields to desktop when the phone line is busy', async () => {
+  let askCalls = 0;
+  const external = new AbortController();
+  const request = { ...makeQuestionRequest(), signal: external.signal };
+  let forwarded;
+  let releaseDesktop;
+  const desktopPromise = new Promise((resolve) => {
+    releaseDesktop = resolve;
+  });
+  const handler = createQuestionPhoneHandler({
+    getConfig: () => ({ decisionEnabled: true, decisionPhoneDelayMs: 1 }),
+    askDecision: async () => {
+      askCalls += 1;
+      return { ok: true, status: 'confirmed', decision: { id: 'option_1', label: 'A' } };
+    },
+    isBusy: () => true,
+  });
+  const pending = handler(request, () => {
+    forwarded = request.signal;
+    return desktopPromise;
+  });
+  await wait(20);
+  assert.equal(askCalls, 0);
+  assert.equal(forwarded.aborted, false, 'busy line must leave the desktop question open');
+  releaseDesktop({ answers: [{ id: 'q1', selected: ['B'] }] });
+  assert.deepEqual(await pending, { answers: [{ id: 'q1', selected: ['B'] }] });
+  assert.equal(forwarded.aborted, true);
+  assert.equal(request.signal, external.signal, 'request signal is restored after busy fallback');
+  assert.equal(external.signal.aborted, false);
+
+  const handler2 = createQuestionPhoneHandler({
+    getConfig: () => ({ decisionEnabled: true, decisionPhoneDelayMs: 1 }),
+    askDecision: async () => {
+      askCalls += 1;
+      return { ok: true, status: 'confirmed', decision: { id: 'option_1', label: 'A' } };
+    },
+    isBusy: () => true,
+  });
+  await assert.rejects(handler2(makeQuestionRequest(), async () => {
+    throw new Error('no user-questions answerer accepted the request');
+  }), /no user-questions answerer accepted the request/);
+  assert.equal(askCalls, 0);
 });

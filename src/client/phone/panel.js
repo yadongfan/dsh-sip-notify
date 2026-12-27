@@ -358,13 +358,15 @@
           if (!response.ok || payload?.ok === false) {
             throw new Error(payload?.error || `HTTP ${response.status}`);
           }
-          await load({ aiThreadKey: selectedThreadRef.current || undefined });
           return payload;
         } catch (err) {
           pushToast(`${t('phoneActionError')}${String(err?.message || err)}`, 'error');
           throw err;
         } finally {
           setBusyAction('');
+          // 动作失败（例如外呼被对方拒接）同样会新增一条通话记录；无论成败都刷新快照，
+          // 否则记录会停留在旧数据里，切到“通话记录”页签时看不到刚结束的呼叫。
+          await load({ aiThreadKey: selectedThreadRef.current || undefined });
         }
       };
 

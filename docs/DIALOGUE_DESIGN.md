@@ -1,24 +1,24 @@
 # 对话确认与审批电话设计
 
-本文约定三个“短语音”能力的行为：带选项的电话确认 `sip_ask_decision`、任务完成通知 `sip_notify_completion`，以及权限审批的电话兜底。普通通知 `sip_notify` 的播报与回复识别见 [README](../README.md)。
+本文约定三个“短语音”能力的行为：带选项的电话确认（`sip_ask_decision` 与普通 `ask_user_question` 的电话兜底）、任务完成通知 `sip_notify_completion`，以及权限审批的电话兜底。普通通知 `sip_notify` 的播报与回复识别见 [README](../README.md)。
 
-对应实现位于 `lib/conversation/dialogue/`（模板、输入校验、分类器、编排、工具）和 `lib/conversation/approval/phone-bridge.js`（审批应答器）。配置字段的完整默认值与范围见 [README 的配置字段](../README.md#配置字段)。
+对应实现位于 `lib/conversation/dialogue/`（模板、输入校验、分类器、编排、工具、提问电话桥）和 `lib/conversation/approval/phone-bridge.js`（审批应答器）。配置字段的完整默认值与范围见 [README 的配置字段](../README.md#配置字段)。
 
 ## 1. 目标与边界
 
 要解决的三个问题：
 
-1. **人不在电脑前，任务循环需要判断**：Agent 用 `sip_ask_decision` 拨一通短电话，把问题归到 2–6 个选项之一。只有客户明确选择才算确认。
+1. **人不在电脑前，任务循环被提问阻断**：Agent 通过普通 `ask_user_question`（或显式 `sip_ask_decision`）提出一题或多题、每题 2–6 个选项的单选判断。桌面宽限期内无人回答时，插件自动拨一通短电话，把每道题的回答归到某个选项并写回原问题；多题按顺序在同一通电话里逐题询问。只有客户对每道题都明确选择才算得到整份答案。
 2. **整个任务真正完成后通知客户**：Agent 用 `sip_notify_completion` 播报一句“任务已完成 + 关键结果”。它是独立的一次单向电话。
 3. **权限审批无人处理时补充确认**：复用 DSH 的 `approval/request` 审批机制，并兼容实验性 Auto review（`@deepseek-ai/dsh-experimental-auto-review`）产生的待用户审批请求。先等桌面宽限期，再拨电话；不明确、未接通或失败都不放行。
 
 行为边界：
 
-- 是否发起确认、何时认为任务完成，由主 Agent 判断并显式调用工具；不会自动接管普通 DSH `ask_user_question` 聊天问答，也不会自动判断“任务已经完成”。
-- 三个功能各有独立开关 `decisionEnabled`、`completionNotifyEnabled`、`approvalPhoneEnabled`，默认全部关闭。关闭时对应工具仍注册给模型，但执行前立即拒绝且不拨号；审批电话开关关闭时 handler 直接委托 `next()`。
+- 普通 `ask_user_question` 仅在 `decisionEnabled` 开启、桌面宽限期 `decisionPhoneDelayMs` 内无人回答、且每一题都是单选、2–6 个合法选项、没有 `intent` 时才自动走电话（一题或多题均可；多题同一通电话逐题询问）；多选、无选项/自由文本、任一题选项非法以及 plan-review/approval 意图继续完全由桌面/其它应答者处理。是否显式调用 `sip_ask_decision`、何时认为任务完成仍由主 Agent 判断；插件不会自动判断“任务已经完成”。
+- 三个功能各有独立开关 `decisionEnabled`、`completionNotifyEnabled`、`approvalPhoneEnabled`，默认全部关闭。关闭时对应工具仍注册给模型，但执行前立即拒绝且不拨号；关闭 `decisionEnabled` 时普通提问桥也直接委托 `next()`；审批电话开关关闭时 handler 直接委托 `next()`。
 - 确认电话和完成通知相互独立：确认后任务可能还要继续，插件不会自动追加完成通知；完成通知只由 Agent 显式调用。
 - 权限审批电话只是**审批应答器**：不实现或替代审查模型，不修改 DSH 的 `ask`/`never` 策略，不把审查器的拒绝或审查失败变成用户确认，也不产生“始终允许”或持久化授权。
-- 一通电话只问一件简短的事，不朗读长上下文、URL 或完整对话；问题/原因/结果超长或以英文为主时先由模型概述/翻译，仍超过口播字数上限则拒绝，不做静默截断。
+- 每道题只问一件简短的事，不朗读长上下文、URL 或完整对话；问题/原因/结果超长或以英文为主时先由模型概述/翻译，仍超过口播字数上限则拒绝，不做静默截断。多题共用一通电话，但每道题独立计数、独立分类，互不串用转写。
 - 所有电话共用 `SipNotifier` 的同一个忙标志和 SIP 栈：同一时刻只允许一通电话（含来电/实时外呼/通知类外呼互斥），不排队、不做业务重拨、不持久化通话或决策状态（默认追加呼叫元数据、短信记录与 AI 通话转写，可用 `callLogEnabled: false` 关闭；仅开启 `register` 的呼叫被 403 拒绝时重新注册后重试一次）。
 
 ## 2. 通用电话对话流程
@@ -65,8 +65,24 @@
 - 两轮后仍不明确或没有任何明确选择时：`ok: true`、`status: "unclear"`、`decision: null`。这不是同意。
 - 参数、模板或开关校验失败会抛出错误；预检、语音合成、SIP 通话、识别或模型调用阶段失败返回 `ok: false`、`status: "error"`、`decision: null`、`error` 文本。
 - 非失败结果都包含 `recipient`、`question`、`options`（仅 `id` 和 `label`）、`transcript`（最后一次成功转写）、`turns`（每轮概要），以及通话概要 `callId`、`answeredAt`、`audioCodec`、`audioCodecId`、`audioMs`、`rtpPacketsSent`。有识别失败时带 `recognitionError`。
-- `turns` 每项包含 `index`、`audioMs`、`replyAudioMs`、`speechDetected`、`listenEndedReason`、`transcript`、`decisionId`、`confidence`；失败轮次还会带 `recognitionError` 或 `classificationError`。
+- `turns` 每项包含 `index`、`questionIndex`（题号，从 1 开始）、`audioMs`、`replyAudioMs`、`speechDetected`、`listenEndedReason`、`transcript`、`decisionId`、`confidence`；失败轮次还会带 `recognitionError` 或 `classificationError`。
+- 多题请求的内部入口是 `DialogueService.askDecisions({ questions, agent, signal })`：返回 `questions`（逐题 `status`/`decision`/`transcript`/`turns`）、`decisions`（与题目同序，未明确为 `null`）和合并的 `turns`。只有全部题目都取得明确选项时 `status` 才是 `confirmed`；某题用完轮次仍不明确则 `status: "unclear"`，后续题保持 `not-asked`；技术错误返回 `ok: false`、`status: "error"`，已取得的前序答案仅保留在逐题结果中供诊断，调用方不得把整份结果当作全部确认。
 - 插件只返回决定，不执行决定后的业务动作。调用方不能把 `unclear`、`error`、空转写或“未播放”当作同意。
+
+### 3.3 普通 `ask_user_question` 的电话兜底
+
+`createQuestionPhoneHandler()` 通过 `ctx.on('user-questions/request', handler, { prepend: true })` 注册在提问 waterfall 最前面：
+
+1. 读取配置失败或 `decisionEnabled !== true`：直接 `return next()`，不改写请求、不拨号。
+2. 仅接管 `questions` 非空、每道题都带 `id`、`multiSelect !== true`、`intent === undefined`、`options` 为 2–6 个且能通过 `normalizeDecisionOptions()` 校验的请求（一题或多题均可）；任一题不满足时整份请求直接委托 `next()`，不拨号。
+3. 建立内部 `AbortController` 与 `withdraw` 控制器，把交给下游的 `request.signal` 替换为跟随原始信号、可由本桥主动中止的派生信号；立即调用 `next()` 让原生桌面提问卡显示，并启动宽限期 `decisionPhoneDelayMs`。
+4. 宽限期内桌面/其它应答者返回答案：立即采用桌面答案，取消电话（若已启动），不拨号或中止在途电话。
+5. 宽限期到期且无人回答：若共享电话忙，放弃电话并让位桌面（若桌面此前已报错，则以该错误结束）；否则单题调用 `DialogueService.askDecision()`，多题调用 `DialogueService.askDecisions()`，每题传入问题文本、原始选项（按位置生成 `option_1`… 稳定 id）、`agent` 与内部取消信号。多题在同一通电话里逐题询问：当前题明确选中后才播报下一题；当前题不明确时只重问当前题，每题各自最多 `decisionMaxTurns` 轮，整通电话最多 `decisionMaxTurns × 题数` 轮。
+6. 电话对全部题目都明确选中选项：逐题校验 `decision.id` 与 `decision.label` 都对应原选项后，按原题顺序返回 DSH 结构 `{ answers: [{ id, selected: [原始 label] }, ...] }`，并中止 `withdraw` 以撤回桌面提问卡；原始执行 signal 不中止。
+7. 电话 `unclear`、返回错误、抛错或任一题选项无法对应：整份请求以错误结束该 `ask_user_question`（DSH 映射为 `PROVIDER_ERROR`），绝不返回空选项、猜测选项、部分答案或把失败当作回答；同样撤回桌面提问卡。
+8. 桌面应答者先拒绝（例如 `NO_PROVIDER`）但电话仍可用：继续等待宽限期并尝试电话；电话成功后仍返回答案。外部执行 signal 中止：立即以该错误结束并取消电话，不拨号/不继续。
+
+多选、无选项/自由文本、plan-review/approval 意图以及任一题选项不合法（重复、超长等）的请求完全不改写，继续走原生桌面路径。
 
 ## 4. 任务完成通知 `sip_notify_completion`
 
@@ -149,10 +165,11 @@ DSH 已提供审批请求机制；实验性 Auto review 在工具执行前用模
 
 | 字段 | 默认值 | 不变量 |
 |---|---|---|
-| `decisionEnabled` | `false` | 为 `false` 时工具在调用 `DialogueService` 前拒绝 |
+| `decisionEnabled` | `false` | 为 `false` 时工具在调用 `DialogueService` 前拒绝；提问电话桥直接委托 `next()` |
 | `completionNotifyEnabled` | `false` | 为 `false` 时工具在调用 `DialogueService` 前拒绝 |
 | `approvalPhoneEnabled` | `false` | 为 `false` 时审批 handler 立即委托 `next()` |
 | `decisionMaxTurns` | `2` | 整数 1–2 |
+| `decisionPhoneDelayMs` | `15000` | 整数 0–120000；普通 `ask_user_question` 的桌面宽限期，`0` 表示立即尝试电话 |
 | `decisionModelProvider` | 空 | 与 `decisionModel` 同时为空或同时非空 |
 | `decisionModel` | 空 | 同上 |
 | `decisionMinConfidence` | `0.6` | 0–1 的有限数字 |
@@ -175,19 +192,22 @@ DSH 已提供审批请求机制；实验性 Auto review 在工具执行前用模
 |---|---|
 | 开关默认关闭；关闭时工具在拨号前拒绝；审批桥委托 `next()` | `plugin.test.js`：`disabled decision and completion tools fail before any call path is entered`、`disabled approval phone bridge delegates to the next answerer` |
 | 一轮明确即 `confirmed`；不明确时同一通电话澄清一轮；两轮仍不明确返回 `unclear` | `dialogue.test.js`：`DialogueService confirms on the first clear answer after one question`、`asks one clarifying round ...`、`never treats two unclear answers or silence as approval` |
+| 多题同一通电话逐题确认、每题独立轮次与分类上下文、部分未明确不确认整批、后续题技术错误不确认整批 | `dialogue.test.js`：`DialogueService asks multiple questions in one call ...`、`retries only the current question ...`、`stops on an unresolved question ...`、`reports a technical failure on a later question ...` |
 | 识别或模型失败不当作同意，且不被误归于 `unclear` 流程 | `dialogue.test.js`：`DialogueService reports recognition and model failures without approving` |
 | 超长口播稿在合成/拨号前拒绝（模型概述失败时） | `dialogue.test.js`：`DialogueService rejects overlong speech before any synthesis or call` |
 | 长/英文确认问题与完成结果概述/翻译，审批原因概述及模型失败回退 | `dialogue.test.js`：`decision and completion speech summarize or translate long or English content`、`approval phone summarizes or translates long reasons with the DSH model` |
 | 完成通知单向、只播一句结果 | `dialogue.test.js`：`DialogueService completion notice is one-way and uses the short result` |
 | 审批电话映射、宽限期、电话失败后继续等桌面、取消与忙线、终态后撤回桌面提示且不中止工具执行 signal | `dialogue.test.js`：`DialogueService maps approval-phone replies ...`、`approval phone bridge ...` 五条（含 `withdraws a pending desktop prompt after a phone decision`） |
 | 选项校验、模板变量校验、配置默认值 | `dialogue.test.js` 前三条与 `notify.test.js` 配置/schema 测试 |
+| 普通 `ask_user_question` 的电话兜底：关闭/不可电话作答旁路、桌面优先、宽限期后回填原始选项、多题一次拨号并按序回填、部分/错配结果不伪造答案、unclear/失败不伪造答案、桌面在通话中作答、无桌面应答者、外部取消与忙线 | `dialogue.test.js`：`question phone bridge ...` 九条 |
+| 插件注册 `user-questions/request` 前置监听器 | `plugin.test.js`：`the Host registers all three tools, three skills, and prepended phone bridge listeners` |
 | 同一通 SIP 电话内的两轮播放/收听 | `notify.test.js`：`SipNotifier.converse runs two play/capture rounds inside one SIP dialog` |
 
 ## 10. 不在范围
 
-- 自动判断任务完成、自动接管普通 `ask_user_question` 聊天问答；
+- 自动判断任务完成；接管多选、无选项/自由文本、任一题选项非法或带 plan-review/approval 意图的 `ask_user_question`；
 - 自建或替代 Auto review 审查器、修改审批策略、覆盖审查器拒绝、把审查失败转为用户确认；
-- “1 分钟无人处理”计时、后台等待、延迟外呼、重拨队列、跨重启恢复；
+- 除审批/提问宽限期定时拨号外的任务级后台等待、无人处理重试队列、跨重启恢复；
 - 决策工单、决策卡、持久化决策/授权记录、长期授权；
 - 确认后自动执行动作；
 - 多选问卷、多选后多项确认、复述确认单独一轮、DTMF 菜单、多收件人依次呼叫、微信通知；入站来电与 SIP MESSAGE 短信由软电话面板提供，不属于对话分类/审批流程。

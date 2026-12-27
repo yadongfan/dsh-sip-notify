@@ -23,13 +23,16 @@ import { CallMediaBridge } from '../lib/telephony/phone/media-bridge.js';
 import { SipPhoneService } from '../lib/telephony/phone/service.js';
 
 // 创建最小 Host 上下文并收集注册副作用：
-// tools/skills 记录注册定义，approvalListeners 只记录 approval/request 监听器，
+// tools/skills 记录注册定义，events 记录所有事件监听器，approvalListeners/questionListeners
+// 分别记录 approval/request 与 user-questions/request 监听器，
 // cleanups 通过 effect 收集清理函数；所有 register/on 都返回 no-op 清理器。
 function makePluginContext() {
   const tools = [];
   const skills = [];
   const cleanups = [];
+  const events = [];
   const approvalListeners = [];
+  const questionListeners = [];
   const ctx = {
     // 模拟可选服务未通过 ctx.get 注入；index.js 应回退到 ctx.skills 等直接属性。
     get() {
@@ -49,10 +52,14 @@ function makePluginContext() {
         return () => {};
       },
     },
-    // 只关心 approval/request；记录第三个参数以便校验 prepend，返回清理函数。
+    // 记录全部事件，校验审批电话桥与 ask_user_question 电话兜底桥都只注册一次。
     on(event, handler, options) {
+      events.push({ event, handler, options });
       if (event === 'approval/request') {
         approvalListeners.push({ event, handler, options });
+      }
+      if (event === 'user-questions/request') {
+        questionListeners.push({ event, handler, options });
       }
       return () => {};
     },
@@ -65,7 +72,7 @@ function makePluginContext() {
       }
     },
   };
-  return { ctx, tools, skills, cleanups, approvalListeners };
+  return { ctx, tools, skills, cleanups, events, approvalListeners, questionListeners };
 }
 
 // 覆盖 Host 配置 schema：根级 volatile 标记必须为 true，三个电话功能开关
@@ -107,10 +114,10 @@ test('the Host schema exposes the new switches and defaults them off', () => {
 
 // 覆盖 apply 的装配顺序与注册形状：三个工具按固定顺序注册（即使默认关闭也
 // 注册给模型）、输出 schema 属性必须是单个 type 字符串、三个内置技能顺序正确；
-// 审批监听器只注册一次，事件为 approval/request，带 prepend:true 且签名为
+// 审批监听器与提问电话兜底监听器各注册一次，都带 prepend:true 且签名为
 // (request, next) 两参，确保电话桥能先于桌面应答者并委托 next()。
-test('the Host registers all three tools, three skills, and a prepended approval listener', () => {
-  const { ctx, tools, skills, approvalListeners } = makePluginContext();
+test('the Host registers all three tools, three skills, and prepended phone bridge listeners', () => {
+  const { ctx, tools, skills, approvalListeners, questionListeners } = makePluginContext();
   // 空配置即全默认状态，用来验证关闭开关不影响注册。
   apply(ctx, {});
   // 工具注册顺序与名称是模型可见契约，三个工具必须全部注册。
@@ -134,6 +141,11 @@ test('the Host registers all three tools, three skills, and a prepended approval
   // prepend 让电话桥位于 waterfall 最前，既能调用 next() 又能保留电话兜底控制权。
   assert.equal(approvalListeners.length, 1);
   assert.equal(approvalListeners[0].event, 'approval/request');
+  // 普通提问先由 DSH 原生 QuestionFlow 显示；宽限期无人回答时由提问电话桥兜底。
+  assert.equal(questionListeners.length, 1);
+  assert.equal(questionListeners[0].event, 'user-questions/request');
+  assert.deepEqual(questionListeners[0].options, { prepend: true });
+  assert.equal(questionListeners[0].handler.length, 2, 'question waterfall handlers take (request, next)');
   assert.deepEqual(approvalListeners[0].options, { prepend: true });
   // waterfall 处理函数必须接收 (request, next) 两个参数，否则无法委托桌面结果。
   assert.equal(approvalListeners[0].handler.length, 2, 'approval waterfall handlers take (request, next)');

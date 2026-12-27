@@ -3248,6 +3248,128 @@ test('cancelled outbound live calls are logged once without losing the outcome',
   }
 });
 
+// 对端以明确的 SIP 最终响应拒接/忙线/无法接通时，外呼要按状态码区分结果与提示：
+// 不能误报成“呼叫已取消”，也不能和 503 这类真正的呼叫失败混为一类；日志仍只记一条。
+test('outbound live calls distinguish callee rejection, busy and unavailable from failures', async () => {
+  const cases = [
+    { status: 603, reason: 'Decline', outcome: 'rejected', message: '对方拒接（603 Decline）。' },
+    { status: 486, reason: 'Busy Here', outcome: 'busy', message: '对方忙线（486 Busy Here）。' },
+    {
+      status: 480,
+      reason: 'Temporarily Unavailable',
+      outcome: 'unavailable',
+      message: '对方暂时无法接通（480 Temporarily Unavailable）。',
+    },
+    { status: 503, reason: 'Service Unavailable', outcome: 'failed', message: 'SIP 呼叫失败：503' },
+  ];
+  for (let index = 0; index < cases.length; index += 1) {
+    const item = cases[index];
+    const server = await startMockSipServer({
+      rejectStatus: item.status,
+      rejectReason: item.reason,
+    });
+    const rtpBase = 59000 + index * 60 + Math.floor(Math.random() * 20) * 2;
+    const records = [];
+    const notifier = new SipNotifier({
+      config: normalizeConfig({
+        server: '127.0.0.1',
+        port: server.sipPort,
+        localPort: 65000 + Math.floor(Math.random() * 300),
+        username: 'notify',
+        password: 'test-password',
+        register: false,
+        recipients: { 测试员: '1001' },
+        ringTimeoutMs: 5000,
+        hangupWaitMs: 300,
+        rtpPortMin: rtpBase,
+        rtpPortMax: rtpBase + 20,
+      }),
+      callLogger: {
+        record(entry) {
+          records.push(entry);
+          return Promise.resolve();
+        },
+      },
+      log: () => {},
+    });
+    try {
+      await assert.rejects(
+        () => notifier.startLiveCall({ target: { number: '1001', alias: '测试员' } }),
+        (error) => {
+          const message = String(error?.message || error);
+          assert.ok(message.includes(item.message), `expected "${item.message}", got "${message}"`);
+          // 对端明确拒接/忙线/无法接通时，不应再套上“拨号失败：SIP 呼叫失败：呼叫已取消”。
+          assert.equal(message.includes('呼叫已取消'), false);
+          assert.equal(message.startsWith('拨号失败：'), false);
+          return true;
+        },
+      );
+      assert.equal(records.length, 1);
+      assert.equal(records[0].kind, 'dial');
+      assert.equal(records[0].outcome, item.outcome);
+      assert.equal(records[0].ok, false);
+      assert.equal(records[0].endedReason, `rejected-${item.status}`);
+      assert.ok(records[0].error.startsWith(item.message));
+      assert.equal(notifier.getLiveCalls().length, 0);
+      assert.equal(notifier.busy, false);
+    } finally {
+      await new Promise((resolve) => setImmediate(resolve));
+      await notifier.dispose();
+      await server.close();
+    }
+  }
+});
+
+// AI 外呼/通知类外呼走 _runCall()：对端明确拒接时日志 outcome 同样按 SIP 状态归类，
+// 不再笼统记为 failed；无状态码的本地错误仍由既有用例覆盖为 failed。
+test('notification-style outbound calls log callee rejection by SIP status', async () => {
+  const server = await startMockSipServer({ rejectStatus: 603, rejectReason: 'Decline' });
+  const rtpBase = 59600 + Math.floor(Math.random() * 40) * 2;
+  const records = [];
+  const notifier = new SipNotifier({
+    config: normalizeConfig({
+      server: '127.0.0.1',
+      port: server.sipPort,
+      localPort: 65200 + Math.floor(Math.random() * 300),
+      username: 'notify',
+      password: 'test-password',
+      register: false,
+      recipients: { 测试员: '1001' },
+      ringTimeoutMs: 5000,
+      hangupWaitMs: 300,
+      rtpPortMin: rtpBase,
+      rtpPortMax: rtpBase + 20,
+    }),
+    callLogger: {
+      record(entry) {
+        records.push(entry);
+        return Promise.resolve();
+      },
+    },
+    log: () => {},
+  });
+  try {
+    await assert.rejects(
+      () => notifier.notify(
+        { alias: '测试员', number: '1001' },
+        pcm16To8k(tonePcm(16000, 0.2), 16000),
+        undefined,
+        { kind: 'dial', ai: true, broadcastText: '您好' },
+      ),
+      /对方拒接（603 Decline）/,
+    );
+    assert.equal(records.length, 1);
+    assert.equal(records[0].kind, 'dial');
+    assert.equal(records[0].outcome, 'rejected');
+    assert.equal(records[0].ok, false);
+    assert.equal(records[0].error, '对方拒接（603 Decline）。');
+  } finally {
+    await new Promise((resolve) => setImmediate(resolve));
+    await notifier.dispose();
+    await server.close();
+  }
+});
+
 // 对端对 INVITE/CANCEL 都不回应时，本地挂断仍必须在有限时间内结束待决 Dialog，
 // 释放 RTP socket、端口与栈的单通名额；否则后续拨号会一直报并发已满。
 test('cancelled outbound live call cleans up a pending dialog without a server response', async () => {

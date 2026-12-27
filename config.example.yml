@@ -67,7 +67,8 @@
     # approvalPhoneEnabled: false
 
     # ── 短语音设置 ────────────────────────────────────────────────
-    # decisionMaxTurns: 2             # 1–2
+    # decisionMaxTurns: 2             # 1–2；每道题最多轮数，多题在同一通电话里逐题询问
+    # decisionPhoneDelayMs: 15000     # 0–120000；ask_user_question 桌面宽限期，0 表示立即
     # decisionMinConfidence: 0.6      # 0–1
     # shortSpeechMaxChars: 120        # 40–500
     # decisionModelProvider: ""       # 与 decisionModel 同时留空表示跟随会话/DSH 默认模型

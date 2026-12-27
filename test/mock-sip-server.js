@@ -128,6 +128,10 @@ export async function startMockSipServer(options = {}) {
   const nonce = 'mock-nonce-0123456789';
   const answerDelayMs = options.answerDelayMs ?? 20;
   const answer = options.answer !== false;
+  // 可选：INVITE 通过鉴权后不返回 200 OK，而是回指定最终失败响应（如 603/486/480），
+  // 模拟对端拒接、忙线或暂时无法接通，供呼叫结果分类与提示文案测试使用。
+  const rejectStatus = Number.isInteger(options.rejectStatus) ? options.rejectStatus : null;
+  const rejectReason = options.rejectReason ?? 'Rejected';
   const transport = options.transport ?? 'udp';
   const useSrtp = options.srtp === true;
   const answerCodecDef = getCodecById(options.answerCodec ?? 'pcmu');
@@ -526,6 +530,19 @@ export async function startMockSipServer(options = {}) {
       const ringing = inDialogResponse(request, 180, 'Ringing', toTag);
       ringing.headers.contact = [{ uri: serverContact }];
       instance.send(ringing);
+      if (rejectStatus) {
+        schedule(() => {
+          const pending = pendingInvites.get(callId);
+          if (!pending || pending.answered || pending.canceled) {
+            // 延迟期间可能已收到 CANCEL，此时不能再补发最终失败响应。
+            return;
+          }
+          pending.answered = true;
+          instance.send(inDialogResponse(request, rejectStatus, rejectReason, toTag));
+          pendingInvites.delete(callId);
+        }, answerDelayMs);
+        return;
+      }
       if (!answer) {
         // answer:false 时停在 180 Ringing，留给测试触发 CANCEL 并验证 487 终止。
         return;

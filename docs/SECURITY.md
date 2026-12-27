@@ -32,6 +32,7 @@
 ## 4. 审批授权语义
 
 - 审批电话只是 DSH `approval/request` 的一个应答者，挂在 waterfall 最前面；`approvalPhoneEnabled: false` 时完全委托 `next()`。开启后，所有进入该 waterfall 且桌面在宽限期内没有明确处理的请求都可能触发电话，包括但不限于 Auto review 产生的待用户审批请求。
+- 普通 `ask_user_question` 的电话兜底挂在 `user-questions/request` waterfall 最前面；`decisionEnabled: false`、配置无效或任一题不是单选 2–6 个合法选项/带特殊 `intent` 时完全委托 `next()` 且不改写请求。开启后先让桌面提问卡显示，`decisionPhoneDelayMs` 内无人回答才拨号（多题时同一通电话逐题询问）；电话对每道题返回的选项都必须与该题选项精确对应才作为 DSH 答案，任一题 `unclear`/失败/无法对应时整份请求以错误结束，不伪造答案也不返回部分答案。电话先答会中止交给下游的派生 signal 撤回桌面提问卡，原始执行 signal 不中止。
 - 只有分类器明确返回“同意”且置信度达到 `decisionMinConfidence`，才映射为一次性的 `allowed-once`。明确“不同意”返回 `rejected`；中止返回 `cancelled`；不明确、静音、识别失败、模型错误、通话失败、配置错误、电话忙都返回或归一为 `unavailable`，**不会放行**。
 - `unavailable` 不是终态：电话失败后审批桥继续等桌面结果；如果桌面此前也只能给出 `unavailable`，结果就是 `unavailable`。桌面给出明确拒绝或允许时以桌面为准；电话先给出终态后，迟到的桌面结果不会覆盖。
 - `allowed-once` 只对当前这一个审批请求有效，不写入持久化规则，不产生“始终允许”，不改变会话的 `ask` / `never` 策略。Auto review 的显式 deny、审查失败或策略禁止的请求不会进入插件入口；插件无法覆盖审查器的拒绝。
@@ -40,9 +41,9 @@
 
 ## 5. 语音与模型数据
 
-- 文本转语音：`ttsProvider` 为 `dsh`（默认）时，普通通知的 `message`、确认/审批口播稿、完成通知的 `message` 会交给 DSH 配置的 `textToSpeech` 提供方；为 `xiaomi` 时改由插件直接发送到小米 MiMo 接口（`api.xiaomimimo.com`），内容包括目标播报文本、可选风格指令或音色描述，`voiceclone` 还会上传配置的本地音色样本（Base64）。其中可能包含用户提供的业务内容、通知对象别名和审批原因文本（`displayReason`/`reason`）。语音识别仍交给 DSH `speechToText`，不随 `ttsProvider` 改变。
+- 文本转语音：`ttsProvider` 为 `dsh`（默认）时，普通通知的 `message`、确认/审批口播稿、完成通知的 `message` 会交给 DSH 配置的 `textToSpeech` 提供方；为 `xiaomi` 时改由插件直接发送到小米 MiMo 接口（`api.xiaomimimo.com`），内容包括目标播报文本、可选风格指令或音色描述，`voiceclone` 还会上传配置的本地音色样本（Base64）。其中可能包含用户提供的业务内容、通知对象别名、`ask_user_question` 的问题与选项，以及审批原因文本（`displayReason`/`reason`）。语音识别仍交给 DSH `speechToText`，不随 `ttsProvider` 改变。
 - 语音识别：对方回复的音频（16 kHz WAV）会交给 DSH 配置的 `speechToText` 提供方，转写结果用于返回、分类判定或 AI 通话展示。插件本身不保存音频文件；AI 接听与 AI 外呼会把播报/问候原文（`broadcastText`）与对方回复转写（`transcript`）写入呼叫日志，普通通知、确认与审批电话不写入。
-- LLM 分类：只发送问题/场景文本、选项 `id`/`label`/`description`、按时间顺序的转写；不发送电话号码、SIP 密码、TLS 密钥、原始音频或 SIP 头。模型路由使用配置的 `decisionModelProvider`/`decisionModel`，为空时跟随当前会话或 DSH 默认模型；实际数据处理受对应模型提供方策略约束。
+- LLM 分类：只发送当前题的问题/场景文本、该题选项 `id`/`label`/`description`、当前题按时间顺序的转写；普通 `ask_user_question` 兜底时一次只发送当前题的问题文本和规范化后的选项，不发送其余题目或会话内容。不发送电话号码、SIP 密码、TLS 密钥、原始音频或 SIP 头。模型路由使用配置的 `decisionModelProvider`/`decisionModel`，为空时跟随当前会话或 DSH 默认模型；实际数据处理受对应模型提供方策略约束。
 - 所有工具返回只保存在当前工具调用和 DSH 会话记录中，由 DSH 的会话持久化策略决定是否写入会话历史；插件不创建数据库、录音文件或重试队列。工具输出包含转写文本和决定，用户分享会话记录时请留意这些内容。
 - **联系人档案**：用户在「联系人」页签主动保存的号码、姓名、公司/单位与备注以明文 JSON 保存在固定路径 `$DSH_HOME/logs/sip-notify-contacts.json`（通常为 `~/.dsh/logs/sip-notify-contacts.json`），不提供自定义路径，也不受 `callLogEnabled` 影响；文件保存这些联系资料与各号码的「AI 接管短信」开关（`aiSmsPeers`，只记开启的号码与更新时间）以及「AI 电话」的按号码屏蔽表（`aiPhonePeers`，只记被关闭的号码与更新时间），不保存通话内容、音频、密码或凭据；`aiSmsPeers`/`aiPhonePeers` 与 `contact.aiSmsEnabled`/`contact.aiPhoneEnabled` 会随 `state` 返回给已认证的 owner 面板。机主开关与 AI 电话白名单分别写回插件配置的 `aiOwnerPeers` 与 `aiAnswerAllowlist`（后者同样以明文存于 DSH 配置）。Host 校验字段长度、SIP 用户字符与号码唯一性后串行写入，临时文件原子替换，新文件在支持权限位的平台以 `0600` 创建；写盘失败时回滚内存。共享设备上请按需限制该文件访问；`GET /api/sip-notify/state` 只向已认证的 owner Peer 分页返回合并后的联系人资料（搜索词截到 100 字），同页 `contactHints` 仅附带展示所需的姓名/公司/号码/别名、不包含备注；客户端只能通过 `contact-save`/`contact-delete` 动作提交字段，不能指定存储路径。联系人姓名与公司/单位可能被复制进 AI 会话的客户资料并注入 AI 客户接待提示词，备注与号码不注入模型提示词，也不写入呼叫日志。
 - **呼叫日志（默认开启）**：实际呼叫结束追加 `event: "call"` 元数据（类型、结果、时间与耗时、收件人别名或对方 SIP 用户、callId、编码与 RTP/轮次统计、失败错误文本；实时通话另含 `endedReason`/`byeStatus`/`byeVia`/`byeError`/`byeTarget`/`byeRouteCount` 挂断诊断；AI 通话另含 `ai: true`、播报原文 `broadcastText` 与转写 `transcript`）；短信收发追加 `event: "sms"`（方向、对端用户、短信正文、时间与状态）。普通通知、确认与审批电话不记录口播正文或转写；任何模式都不记录原始音频、完整号码、密码、TLS 配置或 SIP 认证头。默认写入 `$DSH_HOME/logs/sip-notify-calls.jsonl`（通常为 `~/.dsh/logs/sip-notify-calls.jsonl`）；可用 `callLogEnabled: false` 关闭，或用 `callLogFile` 指定其他绝对路径。父目录不存在时会创建；新文件在支持权限位的平台以 `0600` 创建。请确保该路径只有受权人员可读，并自行管理日志保留与轮转；写入失败只记诊断日志，不影响呼叫。

@@ -1,7 +1,7 @@
     // ── 侧栏入口提醒角标 ────────────────────────────────────────
     // 左侧 SIP 通话入口位于根作用域侧栏，与主面板/全局来电层不在同一组件
     // 树里：轮询方每次拿到有效 /state 快照后把未接来电、短信列表与当前模式
-    // 同步到这里，角标结合 smsReadStore 的未读集合判断是否显示红点，入口图标
+    // 同步到这里，角标结合 smsReadStore 的未读集合判断状态点是否变红，入口图标
     // 与标题后的模式状态据此切换。快照对象只在可见状态变化时替换，React 的
     // useState 据此跳过无变化的重渲染。
     const sidebarBadgeStore = (() => {
@@ -105,7 +105,7 @@
     // 悬停时还要让位给取消固定按钮），整行视觉重心因此落在角标上。这里用宿主
     // 渲染器暴露的稳定 data-slot 锚点，只对展开态带 `sip-sidebar-badge-wide`
     // 的角标把外层容器收回标题文字后的文档流并保持可见；收起态不命中，仍由
-    // 宿主把红点叠在图标右上角。选择器比宿主行尾/悬停规则更具体，不依赖哈希类名。
+    // 宿主把状态点叠在图标右上角。选择器比宿主行尾/悬停规则更具体，不依赖哈希类名。
     const SIDEBAR_BADGE_STYLE = `
       span:has(> [data-slot-factory="sidebar.panel.trailing"] [data-slot="sidebar.panellist.trailing"] .sip-sidebar-badge.sip-sidebar-badge-wide) {
         margin-left: 0;
@@ -116,10 +116,11 @@
     `;
 
     /**
-     * 左侧 SIP 通话入口的状态角标：展开态在标题文字后紧跟弱化的模式状态
-     * （与模式同色的小圆点 + 小号弱化文字，不用整块底色药丸），存在未接来电、
-     * 未读入站短信或未查看的 AI 会话时再叠加小红点。收起态只保留红点（模式
-     * 已由图标形状表达），由宿主叠在图标右上角，避免小标签遮挡图标。
+     * 左侧 SIP 通话入口的状态角标：只保留一枚状态点。展开态在标题文字后紧跟
+     * 弱化的模式状态（小圆点 + 小号弱化文字，不用整块底色药丸），收起态由宿主
+     * 把同一枚状态点叠在图标右上角（模式已由图标形状表达，避免小标签遮挡图标）。
+     * 存在未接来电、未读入站短信或未查看的 AI 会话时，这枚状态点由模式色改为
+     * 红色，不再额外叠加第二枚红点。
      * 内容不可交互，视觉隐藏文字供读屏器朗读。
      * @param {{ t?: (key: string) => string, wide?: boolean }} props 插槽注入的翻译函数与展开态标记。
      * @returns {object|null} React 元素；没有提醒且没有可显示的模式信息时为 null。
@@ -132,7 +133,7 @@
       useEffect(() => {
         const sync = () => setBadge(sidebarBadgeStore.getSnapshot());
         // 挂载时同步一次，覆盖轮询先于角标挂载写入状态的时序；随后同时订阅
-        // 轮询快照与已读集合，查看短信后红点无需等下一次轮询即可消失。
+        // 轮询快照与已读集合，查看短信后状态点无需等下一次轮询即可恢复。
         sync();
         const offBadge = sidebarBadgeStore.subscribe(sync);
         const offSmsRead = smsReadStore.subscribe(sync);
@@ -144,20 +145,38 @@
       const hasAlert = badge.missed || badge.unread || badge.ai;
       const mode = badge.mode === 'ai' || badge.mode === 'softphone' ? badge.mode : null;
       const collapsed = props.wide === false;
-      // 收起态没有提醒时不渲染任何节点，保持原有行为（模式由图标本身表达）。
-      if (!hasAlert && !(mode && !collapsed)) {
+      // 既没有模式也没有提醒时不渲染节点，避免在侧栏留下空白占位。
+      if (!hasAlert && !mode) {
         return null;
       }
       const modeColor = mode === 'ai'
         ? 'var(--dsw-alias-brand-primary, #2563eb)'
         : 'var(--dsw-alias-state-success-primary, #16a34a)';
+      // 提醒优先：同一枚状态点变红即可，不再并列第二枚红点。
+      const dotColor = hasAlert
+        ? 'var(--dsw-alias-state-error-primary, #ef4444)'
+        : modeColor;
+      // 展开态的小圆点跟着 10px 文字走，收起态叠在图标上略大一点更易辨认。
+      const dotSize = collapsed ? 6 : 5;
       const modeText = mode === 'ai' ? t('phoneBadgeModeAi') : mode === 'softphone' ? t('phoneBadgeModeSoft') : '';
       const alertText = t('phoneBadgeUnseen');
       const labelText = hasAlert
         ? (modeText ? `${alertText}；${modeText}` : alertText)
         : modeText;
+      const statusDot = h('span', {
+        className: 'sip-sidebar-badge-dot',
+        style: {
+          display: 'block',
+          flex: 'none',
+          width: dotSize,
+          height: dotSize,
+          borderRadius: '999px',
+          background: dotColor,
+        },
+        'aria-hidden': 'true',
+      });
       return h('span', {
-        className: `sip-sidebar-badge${collapsed ? '' : ' sip-sidebar-badge-wide'}${mode ? ` mode-${mode}` : ''}`,
+        className: `sip-sidebar-badge${collapsed ? '' : ' sip-sidebar-badge-wide'}${mode ? ` mode-${mode}` : ''}${hasAlert ? ' alert' : ''}`,
         style: { display: 'inline-flex', alignItems: 'center', gap: 4 },
       },
         h('style', null, SIDEBAR_BADGE_STYLE),
@@ -181,33 +200,10 @@
             },
             'aria-hidden': 'true',
           },
-            h('span', {
-              style: {
-                display: 'block',
-                flex: 'none',
-                width: 5,
-                height: 5,
-                borderRadius: '999px',
-                background: modeColor,
-              },
-            }),
+            statusDot,
             // 侧栏角标只保留最短的模式字样（AI / 实时），完整名称留给读屏文案与拨号页。
             mode === 'ai' ? t('phoneBadgeShortAi') : t('phoneBadgeShortSoft'))
-          : null,
-        hasAlert
-          ? h('span', {
-            className: 'sip-sidebar-badge-dot',
-            style: {
-              display: 'block',
-              flex: 'none',
-              width: 6,
-              height: 6,
-              borderRadius: '999px',
-              background: 'var(--dsw-alias-state-error-primary, #ef4444)',
-            },
-            'aria-hidden': 'true',
-          })
-          : null,
+          : statusDot,
         h('span', {
           className: 'sip-sidebar-badge-label',
           style: {

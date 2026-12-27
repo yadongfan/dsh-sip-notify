@@ -176,6 +176,7 @@ function sampleValue(overrides = {}) {
     completionNotifyEnabled: false,
     approvalPhoneEnabled: true,
     decisionMaxTurns: 2,
+    decisionPhoneDelayMs: 12000,
     decisionModelProvider: '',
     decisionModel: '',
     decisionMinConfidence: 0.75,
@@ -583,6 +584,7 @@ test('client fallback defaults stay in sync with the Host dialogue defaults', ()
     'decisionModel',
     'decisionMinConfidence',
     'shortSpeechMaxChars',
+    'decisionPhoneDelayMs',
     'approvalPhoneDelayMs',
   ]) {
     assert.equal(inputValue(key), String(DIALOGUE_DEFAULTS[key]), key);
@@ -753,6 +755,7 @@ test('saving the visual form submits the SIP, password, TLS/SRTP and recipient f
   assert.equal(byPath.get('decisionMaxTurns'), 2);
   assert.equal(byPath.get('decisionMinConfidence'), 0.75);
   assert.equal(byPath.get('shortSpeechMaxChars'), 100);
+  assert.equal(byPath.get('decisionPhoneDelayMs'), 12000);
   assert.equal(byPath.get('approvalPhoneDelayMs'), 12000);
   assert.equal(byPath.get('approvalRecipient'), '值班');
   assert.equal(byPath.get('aiDelayedAnswerEnabled'), true);
@@ -2893,7 +2896,7 @@ test('the settings section renders through the shared form host and stays read-o
 
 // 未接通的呼叫也要在通话记录里能分辨：未接来电、已拒接、已取消、无人接听各有文案与样式，
 // 不能全部笼统显示成“失败”或“已完成”。
-test('the call history labels missed, declined, cancelled and unanswered calls', async () => {
+test('the call history labels missed, declined, cancelled, unanswered and callee-rejected calls', async () => {
   const { registered, dictionaries } = makePlugin();
   const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
   const panel = registered.find((entry) => entry.slot === 'main');
@@ -2912,6 +2915,10 @@ test('the call history labels missed, declined, cancelled and unanswered calls',
       { event: 'call', kind: 'inbound', outcome: 'declined', ok: false, recipient: '店长', endedReason: 'declined', endedAt: '2026-12-23T00:00:04.000Z', durationMs: 1000 },
       { event: 'call', kind: 'dial', outcome: 'cancelled', ok: false, recipient: '1001', endedReason: 'cancelled', endedAt: '2026-12-23T00:00:03.000Z', durationMs: 800 },
       { event: 'call', kind: 'dial', outcome: 'no-answer', ok: false, recipient: '1001', endedReason: 'ring-timeout', endedAt: '2026-12-23T00:00:02.000Z', durationMs: 3000 },
+      { event: 'call', kind: 'dial', outcome: 'rejected', ok: false, recipient: '1001', endedReason: 'rejected-603', endedAt: '2026-12-23T00:00:01.000Z', durationMs: 900, error: '对方拒接（603 Decline）。' },
+      { event: 'call', kind: 'dial', outcome: 'busy', ok: false, recipient: '1001', endedReason: 'rejected-486', endedAt: '2026-12-23T00:00:00.500Z', durationMs: 700, error: '对方忙线（486 Busy Here）。' },
+      { event: 'call', kind: 'dial', outcome: 'unavailable', ok: false, recipient: '1001', endedReason: 'rejected-480', endedAt: '2026-12-23T00:00:00.400Z', durationMs: 600, error: '对方暂时无法接通（480 Temporarily Unavailable）。' },
+      { event: 'call', kind: 'dial', outcome: 'terminated', ok: false, recipient: '1001', endedReason: 'rejected-487', endedAt: '2026-12-23T00:00:00.300Z', durationMs: 500, error: '呼叫被终止（487 Request Terminated）。' },
     ],
   }), { status: 200, headers: { 'content-type': 'application/json' } });
   let renderer;
@@ -2934,8 +2941,119 @@ test('the call history labels missed, declined, cancelled and unanswered calls',
     assert.ok(texts.includes('已拒接'));
     assert.ok(texts.includes('已取消'));
     assert.ok(texts.includes('无人接听'));
+    assert.ok(texts.includes('对方拒接'));
+    assert.ok(texts.includes('对方忙线'));
+    assert.ok(texts.includes('对方暂时无法接通'));
+    assert.ok(texts.includes('呼叫被终止'));
     const missedBadge = spans.find((node) => node.children.join('') === '未接来电');
     assert.match(String(missedBadge.props.className), /sip-call-log-missed/);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+// 拨号被对端拒接时动作接口返回失败，但日志里已经多了一条 rejected 记录；
+// 面板必须在动作失败后也刷新快照，让用户切到“通话记录”时能看到刚结束的呼叫。
+test('a failed dial action refreshes call history so the rejected call is visible', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  let dialed = false;
+  const rejectedCall = {
+    event: 'call',
+    kind: 'dial',
+    outcome: 'rejected',
+    ok: false,
+    recipient: '1001',
+    endedReason: 'rejected-603',
+    endedAt: '2026-12-23T00:00:02.000Z',
+    durationMs: 900,
+    error: '对方拒接（603 Decline）。',
+  };
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/api/sip-notify/action')) {
+      dialed = true;
+      return Response.json({ ok: false, error: '对方拒接（603 Decline）。' });
+    }
+    const section = new URL(String(url)).searchParams.get('section') || 'overview';
+    const base = {
+      ok: true,
+      live: [],
+      incoming: [],
+      contacts: [],
+      messages: [],
+      features: { inbound: true, sms: true },
+      revisions: { contacts: 'c1', calls: dialed ? 'k2' : 'k1', messages: 'm1', ai: 'a1' },
+      revision: dialed ? 'r2' : 'r1',
+    };
+    if (section === 'shell') {
+      return Response.json({ ...base, section, missed: [], contactHints: [] });
+    }
+    return Response.json({
+      ...base,
+      section: 'overview',
+      calls: dialed ? [rejectedCall] : [],
+      callsPage: { offset: 0, limit: 30, hasMore: false },
+      aiThreads: [],
+      aiThreadsPage: { offset: 0, limit: 30, total: 0, hasMore: false },
+      aiThreadDetail: null,
+      contactHints: [],
+    });
+  };
+  let renderer;
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const numberInput = renderer.root.findByType('input');
+    await TestRenderer.act(async () => {
+      numberInput.props.onChange({ target: { value: '1001' } });
+    });
+    const dialButton = renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-call-btn')
+    ));
+    assert.ok(dialButton);
+    await TestRenderer.act(async () => {
+      dialButton.props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert.equal(dialed, true);
+    assert.ok(renderer.root.findAllByType('div').some((node) => (
+      String(node.props.className || '').includes('sip-phone-toast')
+      && node.findAllByType('span').some((span) => span.children.join('').includes('对方拒接'))
+    )));
+    const callsTab = renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-tab') && node.children.join('') === '通话记录'
+    ));
+    assert.ok(callsTab);
+    await TestRenderer.act(async () => {
+      callsTab.props.onClick();
+    });
+    const spans = renderer.root.findAllByType('span').map((node) => node.children.join(''));
+    assert.ok(spans.includes('对方拒接'));
+    assert.ok(renderer.root.findAllByType('p').some((node) => (
+      node.children.join('').includes('对方拒接（603 Decline）。')
+    )));
   } finally {
     if (renderer) {
       await TestRenderer.act(async () => {
@@ -3040,9 +3158,9 @@ test('the shell overlay shows a missed-call notice until acknowledged', async ()
   }
 });
 
-// 左侧 SIP 通话入口的角标：未接来电被确认前显示小红点，确认后消失；
-// 红点是装饰性的，旁边的视觉隐藏文字向读屏器说明原因。
-test('the sidebar badge shows a red dot for an unacknowledged missed call', async () => {
+// 左侧 SIP 通话入口的角标：未接来电被确认前状态点变红，确认后恢复/消失；
+// 状态点是装饰性的，旁边的视觉隐藏文字向读屏器说明原因。
+test('the sidebar status dot turns red for an unacknowledged missed call', async () => {
   const { registered, dictionaries } = makePlugin();
   const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
   const overlay = registered.find((entry) => entry.slot === 'shell.overlay');
@@ -3133,8 +3251,8 @@ test('the sidebar badge shows a red dot for an unacknowledged missed call', asyn
   }
 });
 
-// 未读入站短信同样点亮侧栏红点；在面板里打开该会话并停留阅读后红点消失。
-test('the sidebar badge shows a red dot for unread SMS until the thread is viewed', async () => {
+// 未读入站短信同样让侧栏状态点变红；在面板里打开该会话并停留阅读后恢复/消失。
+test('the sidebar status dot turns red for unread SMS until the thread is viewed', async () => {
   const { registered, dictionaries } = makePlugin();
   const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
   const panel = registered.find((entry) => entry.slot === 'main');
@@ -3226,7 +3344,8 @@ test('the sidebar badge shows a red dot for unread SMS until the thread is viewe
 
 // 侧栏入口必须能一眼看出当前接听模式：实时通话是“听筒 + 声波”，AI 模式换成
 // “听筒 + 星芒”；展开态在标题文字后紧跟弱化的小号模式状态（无底色药丸、不再
-// 靠右），未接来电红点与模式状态可叠加，收起态只保留红点并把模式交给图标表达。
+// 靠右），收起态把同一枚状态点叠在图标右上角并把模式交给图标表达。只有一枚
+// 状态点：常态用模式色，存在未接来电/未读短信/待处理 AI 会话时变红，不叠加红点。
 test('the sidebar icon and mode pill follow the current AI or live mode', async () => {
   const { registered, dictionaries } = makePlugin();
   const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
@@ -3279,10 +3398,12 @@ test('the sidebar icon and mode pill follow the current AI or live mode', async 
     });
     assert.ok(iconNode());
     assert.equal(String(iconNode().props.className).includes('sip-sidebar-icon-ai'), false);
-    const [wideBadge] = badgeNodes();
-    // 收起态且没有提醒时不渲染节点，模式由图标表达。
-    assert.equal(badgeNodes().length, 1);
+    // 展开态与收起态各渲染一枚状态点；收起态没有文字，模式由图标表达。
+    assert.equal(badgeNodes().length, 2);
+    const wideBadge = badgeNodes().find((node) => String(node.props.className).includes('sip-sidebar-badge-wide'));
+    const collapsedBadge = badgeNodes().find((node) => !String(node.props.className).includes('sip-sidebar-badge-wide'));
     assert.ok(wideBadge);
+    assert.ok(collapsedBadge);
     // 展开态角标通过稳定 data-slot 锚点收回标题后的文档流，不再被宿主 margin-left:auto
     // 推到行尾，也不在悬停让位时整体消失；收起态不带该标记，样式不会命中。
     assert.ok(String(wideBadge.props.className).includes('sip-sidebar-badge-wide'));
@@ -3304,9 +3425,22 @@ test('the sidebar icon and mode pill follow the current AI or live mode', async 
     assert.equal(firstPill.props.style.fontWeight, 500);
     assert.equal(firstPill.props.style.lineHeight, '14px');
     assert.deepEqual(pillText(wideBadge), ['实时']);
+    assert.deepEqual(pillText(collapsedBadge), []);
+    const dotsOf = (node) => node.findAllByType('span').filter((span) => (
+      String(span.props.className || '').includes('sip-sidebar-badge-dot')
+    ));
+    // 每枚角标只有一枚状态点；常态跟随模式色（实时=绿、AI=蓝）。
+    assert.equal(dotsOf(wideBadge).length, 1);
+    assert.equal(dotsOf(collapsedBadge).length, 1);
+    assert.equal(dotsOf(wideBadge)[0].props.style.width, 5);
+    assert.equal(dotsOf(collapsedBadge)[0].props.style.width, 6);
+    assert.ok(String(dotsOf(wideBadge)[0].props.style.background).includes('state-success-primary'));
+    assert.ok(String(dotsOf(collapsedBadge)[0].props.style.background).includes('state-success-primary'));
+    assert.equal(String(wideBadge.props.className).includes(' alert'), false);
     const modeLabel = (node) => node.findAllByType('span')
       .find((span) => String(span.props.className || '').includes('sip-sidebar-badge-label'));
     assert.equal(modeLabel(wideBadge)?.children.join(''), '当前模式：实时通话');
+    assert.equal(modeLabel(collapsedBadge)?.children.join(''), '当前模式：实时通话');
 
     state = { ...state, aiModeEnabled: true };
     await TestRenderer.act(async () => {
@@ -3317,9 +3451,12 @@ test('the sidebar icon and mode pill follow the current AI or live mode', async 
     const sparkle = iconNode().findAllByType('path').find((node) => node.props.stroke === 'none');
     assert.ok(sparkle);
     assert.ok(String(sparkle.props.fill).startsWith('var(--dsw-alias-brand-primary'));
-    const aiWide = badgeNodes()[0];
+    const aiWide = badgeNodes().find((node) => String(node.props.className).includes('sip-sidebar-badge-wide'));
+    const aiCollapsed = badgeNodes().find((node) => !String(node.props.className).includes('sip-sidebar-badge-wide'));
     assert.deepEqual(pillText(aiWide), ['AI']);
     assert.equal(modeLabel(aiWide)?.children.join(''), '当前模式：AI 模式');
+    assert.ok(String(dotsOf(aiWide)[0].props.style.background).includes('brand-primary'));
+    assert.ok(String(dotsOf(aiCollapsed)[0].props.style.background).includes('brand-primary'));
 
     state = {
       ...state,
@@ -3342,15 +3479,16 @@ test('the sidebar icon and mode pill follow the current AI or live mode', async 
     assert.deepEqual(pillText(expandedBadge), ['AI']);
     assert.ok(String(expandedBadge.props.className).includes('sip-sidebar-badge-wide'));
     assert.equal(String(collapsedAlertBadge.props.className).includes('sip-sidebar-badge-wide'), false);
-    const expandedDot = expandedBadge.findAllByType('span').find((node) => (
-      String(node.props.className || '').includes('sip-sidebar-badge-dot')
-    ));
-    assert.ok(expandedDot);
-    assert.equal(expandedDot.props.style.width, 6);
-    assert.equal(expandedDot.props.style.height, 6);
-    assert.ok(collapsedAlertBadge.findAllByType('span').some((node) => (
-      String(node.props.className || '').includes('sip-sidebar-badge-dot')
-    )));
+    // 不叠加第二枚红点：展开态只有模式圆点这一枚状态点，只是它变成红色。
+    assert.equal(dotsOf(expandedBadge).length, 1);
+    const expandedDot = dotsOf(expandedBadge)[0];
+    assert.equal(expandedDot.props.style.width, 5);
+    assert.equal(expandedDot.props.style.height, 5);
+    assert.ok(String(expandedDot.props.style.background).includes('state-error-primary'));
+    assert.ok(String(expandedBadge.props.className).includes(' alert'));
+    assert.equal(dotsOf(collapsedAlertBadge).length, 1);
+    assert.equal(dotsOf(collapsedAlertBadge)[0].props.style.width, 6);
+    assert.ok(String(dotsOf(collapsedAlertBadge)[0].props.style.background).includes('state-error-primary'));
     assert.equal(
       modeLabel(expandedBadge)?.children.join(''),
       '有未接来电或未读短信；当前模式：AI 模式',

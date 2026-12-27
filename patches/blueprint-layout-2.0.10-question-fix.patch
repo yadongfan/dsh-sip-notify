@@ -1,0 +1,77 @@
+Subject: blueprint-layout 2.0.10 question composer crash fix (DSH native UI mode)
+This patch is for @wbohui123/blueprint-layout 2.0.10 in the user's DSH profile.
+
+--- a/client.js
++++ b/client.js
+@@ -7962,6 +7962,9 @@ function 创建恢复问题(frame, send, liveKeys) {
+         // 原生通用问卷仍拥有聚焦、分页与草稿；持久请求没有前台倒计时。
+         takeTime() {}, engage() {}, holdFocus() {}, releaseFocus() {},
+         dismiss: () => Promise.resolve(),
++        // 原生 QuestionFlow 需要这两个方法判断草稿迁移；持久问题关闭即视为撤回。
++        withdrawn: () => closed,
++        markAnswersMoved: () => true,
+         answer(answer) {
+             if (closed) return Promise.reject(new Error(译('这条问题已经处理，请刷新后查看结果。')));
+             if (sending) return sending;
+@@ -8070,6 +8073,11 @@ function 注册持久问题(ctx) {
+         };
+         scope.effect(() => {
+             const sync = () => {
++                // dsh 原生界面交给原生问卷；蓝图持久卡只在 Blueprint 界面接管，避免抢走原生 pending 交互。
++                if (是dsh界面()) {
++                    for (const [id, card] of cards) { card.pending.close(); card.release(); cards.delete(id); }
++                    return;
++                }
+                 const frames = source.getSnapshot();
+                 for (const [id, frame] of frames) if (!cards.has(id)) {
+                     const pending = 创建恢复问题(frame, send, () => [...cards.values()].map(card => card.pending.key));
+@@ -8079,8 +8087,10 @@ function 注册持久问题(ctx) {
+                     card.pending.close(); card.release(); cards.delete(id);
+                 }
+             };
+-            const off = source.subscribe(sync); sync();
+-            return () => { off(); for (const card of cards.values()) card.release(); cards.clear(); };
++            const off = source.subscribe(sync);
++            const offMode = 订界面模式(sync);
++            sync();
++            return () => { off(); offMode(); for (const card of cards.values()) card.release(); cards.clear(); };
+         });
+         // 沿原生问卷的 owner、子槽、草稿 store 和选项交互，仅扩展选举与恢复载体。
+         scope.effect(() => {
+--- a/问题恢复.js
++++ b/问题恢复.js
+@@ -33,6 +33,9 @@ export function 创建恢复问题(frame, send, liveKeys) {
+         // 原生通用问卷仍拥有聚焦、分页与草稿；持久请求没有前台倒计时。
+         takeTime() {}, engage() {}, holdFocus() {}, releaseFocus() {},
+         dismiss: () => Promise.resolve(),
++        // 原生 QuestionFlow 需要这两个方法判断草稿迁移；持久问题关闭即视为撤回。
++        withdrawn: () => closed,
++        markAnswersMoved: () => true,
+         answer(answer) {
+             if (closed) return Promise.reject(new Error(译('这条问题已经处理，请刷新后查看结果。')));
+             if (sending) return sending;
+@@ -141,6 +144,11 @@ function 注册持久问题(ctx) {
+         };
+         scope.effect(() => {
+             const sync = () => {
++                // dsh 原生界面交给原生问卷；蓝图持久卡只在 Blueprint 界面接管，避免抢走原生 pending 交互。
++                if (是dsh界面()) {
++                    for (const [id, card] of cards) { card.pending.close(); card.release(); cards.delete(id); }
++                    return;
++                }
+                 const frames = source.getSnapshot();
+                 for (const [id, frame] of frames) if (!cards.has(id)) {
+                     const pending = 创建恢复问题(frame, send, () => [...cards.values()].map(card => card.pending.key));
+@@ -150,8 +158,10 @@ function 注册持久问题(ctx) {
+                     card.pending.close(); card.release(); cards.delete(id);
+                 }
+             };
+-            const off = source.subscribe(sync); sync();
+-            return () => { off(); for (const card of cards.values()) card.release(); cards.clear(); };
++            const off = source.subscribe(sync);
++            const offMode = 订界面模式(sync);
++            sync();
++            return () => { off(); offMode(); for (const card of cards.values()) card.release(); cards.clear(); };
+         });
+         // 沿原生问卷的 owner、子槽、草稿 store 和选项交互，仅扩展选举与恢复载体。
+         scope.effect(() => {

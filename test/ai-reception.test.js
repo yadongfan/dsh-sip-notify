@@ -288,12 +288,22 @@ test('customer AI call publishes a titled transcript session into the configured
   const attached = [];
   const registry = {
     workspaces: [],
+    directories: new Map(),
+    environments: {
+      mainDirectory(id) {
+        const directory = registry.directories.get(id);
+        if (!directory) throw new Error(`unknown environment: ${id}`);
+        return directory;
+      },
+    },
     async create(target, title) {
       const canonical = await fs.realpath(target);
-      let workspace = this.workspaces.find((item) => item.path === canonical);
+      let workspace = this.workspaces.find((item) => registry.directories.get(item.defaultEnvironmentId) === canonical);
       if (!workspace) {
+        const environmentId = `env-${this.workspaces.length + 1}`;
+        registry.directories.set(environmentId, canonical);
         workspace = {
-          path: canonical,
+          defaultEnvironmentId: environmentId,
           title,
           sessionIds: [],
           async attachSession(sessionId) {
@@ -314,7 +324,7 @@ test('customer AI call publishes a titled transcript session into the configured
   };
   const agents = {
     async createFromData(data, options) {
-      assert.equal(options?.mode, 'create');
+      assert.equal(options, undefined);
       assert.ok(Array.isArray(data.seed) && data.seed.length > 0);
       return { async dispose() {} };
     },
@@ -380,6 +390,7 @@ test('owner task session opens in the configured AI workspace and uses the calle
   const createdOptions = [];
   const attached = [];
   const appended = [];
+  let workspaceCanonical = '';
   const session = {
     append(type, data) {
       appended.push({ type, data });
@@ -397,9 +408,16 @@ test('owner task session opens in the configured AI workspace and uses the calle
       }
       if (name === 'workspaceRegistry') {
         return {
+          environments: {
+            mainDirectory(id) {
+              assert.equal(id, 'env-1');
+              return workspaceCanonical;
+            },
+          },
           async create(target, title) {
+            workspaceCanonical = await fs.realpath(target);
             return {
-              path: await fs.realpath(target),
+              defaultEnvironmentId: 'env-1',
               title,
               async attachSession(sessionId) {
                 attached.push(sessionId);

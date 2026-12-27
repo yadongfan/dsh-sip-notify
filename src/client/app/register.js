@@ -4,7 +4,7 @@
       /**
         * 向 DSH 客户端注册 locale 词典、`plugins.row.config` 表单插槽，
         * 以及 `sidebar.panellist` / `main` 的 SIP 通话入口与记录面板、
-        * `sidebar.panellist.trailing` 的模式标签与未接来电/未读短信红点角标。
+        * `sidebar.panellist.trailing` 的模式标签与状态点角标（有未接来电/未读短信时变红）。
        * 所有注册都包在 ctx.effect 中，插件卸载/重载时由 DSH 执行清理。
        * @param {object} ctx DSH 客户端插件上下文（需要 slots、locale、effect）。
        * @returns {void}
@@ -124,9 +124,9 @@
           locale: NS,
           label: () => t('panel'),
         }, SipCallPanelIcon)), 'sip-notify: sidebar entry');
-        // 同一 id 的状态角标：展开态在标题文字后紧跟弱化的当前模式（实时/AI），
-        // 有未接来电、未查看的入站短信或待处理 AI 会话时再叠加小红点；
-        // 收起侧栏时由 DSH 叠到图标右上角（只保留红点，模式由图标形状表达）。
+        // 同一 id 的状态角标只保留一枚状态点：展开态在标题文字后紧跟弱化的
+        // 当前模式（实时/AI），收起侧栏时由 DSH 叠到图标右上角（模式由图标
+        // 形状表达）；有未接来电、未读短信或待处理 AI 会话时状态点变红。
         ctx.effect(() => ctx.slots.inject('sidebar.panellist.trailing', () => ctx.slots.register({
           name: 'sidebar.panellist.trailing',
           id: 'sip-notify',

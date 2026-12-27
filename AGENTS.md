@@ -4,7 +4,7 @@
 
 ## 开始工作
 
-- Node.js >= 20，DSH `^0.3.0-rc.4`。依赖已锁定在 `package-lock.json`；需要全新安装时用 `npm ci`。
+- Node.js >= 20，DSH `^0.4.0-rc.1`。依赖已锁定在 `package-lock.json`；需要全新安装时用 `npm ci`。
 - `npm run check`：语法检查 + 架构边界检查 + 客户端产物与源码一致性检查。
 - `npm test`：串行运行 `test/notify.test.js`、`test/dialogue.test.js`、`test/contact.test.js`、`test/plugin.test.js`、`test/ai-mode.test.js`、`test/ai-reception.test.js`、`test/client.test.js`。全部离线，使用仓库内模拟 SIP 服务器和测试专用证书，不需要真实线路或凭据。
 - 没有打包器或 lint 步骤；客户端用零依赖脚本 `npm run build:client`，按 `src/client/manifest.json` 的顺序把 `src/client/<功能>/<文件>.js` 拼接成运行时原样加载的 `client.js`。
@@ -32,7 +32,7 @@
 - `lib/core/logging/call-log.js`：默认开启的呼叫/短信记录日志器，把呼叫元数据、短信记录（含正文）与 AI 通话的播报原文/转写追加为 JSONL（可用 `callLogEnabled: false` 关闭）；提供 `readRecent()`、`readMessages()` 与只读 Fetch 路由处理函数供左侧软电话面板使用；不记录普通通知/确认/审批电话的口播正文或转写，也不记录原始音频、密码或完整号码，写入失败不影响通话或短信。
 - `lib/telephony/phone/service.js` 与 `lib/telephony/phone/media-bridge.js`：`SipPhoneService` 聚合面板状态（实时通话、联系人、短信、最近呼叫记录、运行期未接来电、真实注册快照）与拨号/接听/拒接/挂断/短信/`ack-missed` 动作，AI 接听复用 DSH TTS/STT；自动接听的延迟/去重/清理在 `lib/telephony/phone/auto-answer.js`，软电话 HTTP handler 在 `lib/telephony/phone/http.js`；`CallMediaBridge` 提供 HTTP 音频上行/长轮询下行（`/api/sip-notify/audio/send|recv`），并在已认证的 owner WebSocket 上保留可选实时通道，音频不落盘。
 - `lib/conversation/tools/notify.js` 与 `lib/conversation/dialogue/tools.js`：只做工具层校验和结果渲染；`lib/conversation/skills/runtime-skills.js`：三个内置技能提示词。
-- 客户端源码按功能目录拆在 `src/client/<功能>/`（`app`、`config`、`i18n`、`overlay`、`phone`、`ui`，片段共享 UMD 工厂作用域，见该目录 `README.md`），文件名不带数字/排序前缀；拼接顺序由 `src/client/manifest.json` 声明。改完运行 `npm run build:client`；生成的 `client.js` 仍是单文件 UMD 工厂，由 DSH 客户端模块加载器加载，片段不能使用 ESM 或导入 Host 模块。`src/client/` 持有 `zh`/`en` 词典和 `DIALOGUE_DEFAULTS`/数值范围的副本，由 `test/client.test.js` 防止与 Host 漂移。配置页按七个页签组织（连接与账号/通知对象/通话与短信/语音合成/语音识别/AI 电话/高级），插件行配置、`settings.section` 与软电话内嵌设置共用 `configForms`；除 `sidebar.panellist`、`sidebar.panellist.trailing`、`main` 面板外，还注册根作用域 `shell.overlay` 全局来电弹窗与 Web Audio 响铃、未接来电提示和新短信通知。左侧入口角标在存在未接来电或未读入站短信时显示小红点（展开态紧跟标题文字、收起态叠在图标右上角），展开态模式状态为小圆点加弱化小字，由轮询快照结合 `smsReadStore` 驱动；确认未接来电或查看会话后消失。短信未读/已读状态保存在浏览器 `localStorage`；切换主面板时不能丢失来电提醒。
+- 客户端源码按功能目录拆在 `src/client/<功能>/`（`app`、`config`、`i18n`、`overlay`、`phone`、`ui`，片段共享 UMD 工厂作用域，见该目录 `README.md`），文件名不带数字/排序前缀；拼接顺序由 `src/client/manifest.json` 声明。改完运行 `npm run build:client`；生成的 `client.js` 仍是单文件 UMD 工厂，由 DSH 客户端模块加载器加载，片段不能使用 ESM 或导入 Host 模块。`src/client/` 持有 `zh`/`en` 词典和 `DIALOGUE_DEFAULTS`/数值范围的副本，由 `test/client.test.js` 防止与 Host 漂移。配置页按七个页签组织（连接与账号/通知对象/通话与短信/语音合成/语音识别/AI 电话/高级），插件行配置、`settings.section` 与软电话内嵌设置共用 `configForms`；除 `sidebar.panellist`、`sidebar.panellist.trailing`、`main` 面板外，还注册根作用域 `shell.overlay` 全局来电弹窗与 Web Audio 响铃、未接来电提示和新短信通知。左侧入口角标只保留一枚状态点：展开态在标题文字后紧跟弱化模式状态（小圆点 + 小字），收起态由宿主把同一枚状态点叠在图标右上角；存在未接来电、未读入站短信或待处理 AI 会话时状态点由模式色变红（不再叠加额外红点），由轮询快照结合 `smsReadStore` 驱动；确认未接来电或查看会话后恢复。短信未读/已读状态保存在浏览器 `localStorage`；切换主面板时不能丢失来电提醒。
 - `vendor/vexyl-sip/` 是 `@vexyl.ai/sip` 1.0.4 的 CommonJS 修改副本（本地版本 `1.0.4-dsh.4`，经 `createRequire` 加载），不是普通 npm 依赖。本地改动用 `dsh-sip-notify patch` 标记，尽量局部化；升级时保留并重贴补丁、更新版本说明和 `THIRD_PARTY_NOTICES.md`，再跑完整测试。
 
 ## 必须保持的行为约定

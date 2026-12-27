@@ -18,7 +18,7 @@
 // 左侧 `sidebar.panellist` 的入口图标与 `sidebar.panellist.trailing` 状态角标
 // 由全局轮询同步的状态驱动（不依赖软电话面板是否已打开）：图标按实时通话 /
 // AI 模式切换形状，展开侧栏时标题文字后紧跟弱化的当前模式（小圆点 + 小字），
-// 有未接来电或未读入站短信/待处理 AI 会话时再叠加小红点。
+// 有未接来电或未读入站短信/待处理 AI 会话时这枚状态点变红，不再叠加第二枚红点。
 //
 // DSH 加载方式：客户端插件以单文件 UMD 工厂形式由 DSH 客户端模块加载器
 // 通过 `window.__ModuleLoader__.load` 加载；`factory(require)` 只向 DSH 取
@@ -102,6 +102,10 @@ window.__ModuleLoader__.load({
       callLogDeclined: '已拒接',
       callLogCancelled: '已取消',
       callLogNoAnswer: '无人接听',
+      callLogRejected: '对方拒接',
+      callLogBusy: '对方忙线',
+      callLogCalleeUnavailable: '对方暂时无法接通',
+      callLogTerminated: '呼叫被终止',
       callLogKindNotify: '普通通知',
       callLogKindDecision: '电话确认',
       callLogKindCompletion: '完成通知',
@@ -537,13 +541,15 @@ window.__ModuleLoader__.load({
       dialogueSection: '电话确认、任务完成通知与自动审查',
       dialogueHint: '三个功能互相独立。关闭时不会拨号；开启后才允许对应工具或审批电话工作。',
       decisionEnabled: '启用电话确认（带选项的人工判断）',
-      decisionEnabledHint: '任务循环需要客户做带选项的判断且客户不在电脑前时，允许 Agent 调用 sip_ask_decision。',
+      decisionEnabledHint: '开启后，带选项的 ask_user_question 在桌面宽限期内无人回答时会自动拨打电话确认；也允许 Agent 显式调用 sip_ask_decision。',
       completionNotifyEnabled: '启用任务完成通知',
       completionNotifyEnabledHint: '整个任务真正完成后，允许 Agent 调用 sip_notify_completion 简短告知客户关键结果。',
       approvalPhoneEnabled: '启用权限审查电话确认',
       approvalPhoneEnabledHint: '权限审批（包括 Auto review 的待用户授权请求）在桌面宽限期内无人处理时，拨打电话让客户确认；不会覆盖审查器的拒绝。',
       decisionMaxTurns: '确认电话最多轮数',
-      decisionMaxTurnsHint: '同一通电话最多两轮；第二轮只在回答不明确时追问。',
+      decisionMaxTurnsHint: '每道题最多两轮；第二轮只在当前题回答不明确时追问。多题会在同一通电话里逐题询问。',
+      decisionPhoneDelayMs: '提问电话等待宽限期（毫秒）',
+      decisionPhoneDelayMsHint: '先等电脑端回答 ask_user_question；超时无人回答再拨电话。0 表示立即。',
       decisionModelProvider: '电话判定模型 Provider',
       decisionModel: '电话判定模型 Model',
       decisionModelHint: '两项都留空时使用当前会话/DSH 默认模型；不能只填一项。',
@@ -590,6 +596,10 @@ window.__ModuleLoader__.load({
       callLogDeclined: 'Declined',
       callLogCancelled: 'Cancelled',
       callLogNoAnswer: 'No answer',
+      callLogRejected: 'Rejected by callee',
+      callLogBusy: 'Callee busy',
+      callLogCalleeUnavailable: 'Callee unavailable',
+      callLogTerminated: 'Call terminated',
       callLogKindNotify: 'Notification',
       callLogKindDecision: 'Phone confirmation',
       callLogKindCompletion: 'Completion notice',
@@ -1025,13 +1035,15 @@ window.__ModuleLoader__.load({
       dialogueSection: 'Phone confirmation, completion notices, and approval calls',
       dialogueHint: 'The three features are independent. When a switch is off, no call is placed; turn it on to use the corresponding tool or approval phone fallback.',
       decisionEnabled: 'Enable phone confirmation (human judgment with options)',
-      decisionEnabledHint: 'Lets the agent call sip_ask_decision when a loop needs the customer to choose an option while away from the computer.',
+      decisionEnabledHint: 'Calls the customer automatically when an option-based ask_user_question goes unanswered on the desktop past the grace period; also lets the agent call sip_ask_decision directly.',
       completionNotifyEnabled: 'Enable task-completion notices',
       completionNotifyEnabledHint: 'Lets the agent call sip_notify_completion after the whole task is genuinely done, with a short result summary.',
       approvalPhoneEnabled: 'Enable approval-review phone confirmation',
       approvalPhoneEnabledHint: 'Calls the customer when an approval request (including an Auto review pending-authorization request) goes unanswered on the desktop; never overrides a reviewer denial.',
       decisionMaxTurns: 'Maximum confirmation-call rounds',
-      decisionMaxTurnsHint: 'At most two rounds in one call; the second only follows an unclear answer.',
+      decisionMaxTurnsHint: 'At most two rounds per question; the second only follows an unclear answer. Multiple questions are asked in sequence in one call.',
+      decisionPhoneDelayMs: 'Question phone grace period (ms)',
+      decisionPhoneDelayMsHint: 'Wait for desktop responders to answer ask_user_question first; call the phone if nobody answers. 0 means immediately.',
       decisionModelProvider: 'Phone decision LLM provider',
       decisionModel: 'Phone decision LLM model',
       decisionModelHint: 'Leave both empty to use the current session/DSH default model; never set only one.',
@@ -1070,6 +1082,7 @@ window.__ModuleLoader__.load({
       decisionMinConfidence: 0.6,
       decisionPromptTemplate: '{{question}} 请回答：{{options}}。',
       decisionRetryPrompt: '没有听清。{{question}} 请回答：{{options}}。',
+      decisionPhoneDelayMs: 15000,
       shortSpeechMaxChars: 120,
       completionMessageTemplate: '{{recipient}}，任务已完成。{{result}}',
       approvalPhoneDelayMs: 15000,
@@ -1179,6 +1192,7 @@ window.__ModuleLoader__.load({
       smsTimeoutMs: [1000, 60000],
       decisionMaxTurns: [1, 2],
       shortSpeechMaxChars: [40, 500],
+      decisionPhoneDelayMs: [0, 120000],
       approvalPhoneDelayMs: [0, 120000],
       aiReplyMaxChars: [20, 200],
       aiSmsReplyMaxChars: [20, 1000],
@@ -1290,6 +1304,7 @@ window.__ModuleLoader__.load({
         decisionMinConfidence: text(config.decisionMinConfidence ?? DIALOGUE_DEFAULTS.decisionMinConfidence),
         decisionPromptTemplate: text(config.decisionPromptTemplate ?? DIALOGUE_DEFAULTS.decisionPromptTemplate),
         decisionRetryPrompt: text(config.decisionRetryPrompt ?? DIALOGUE_DEFAULTS.decisionRetryPrompt),
+        decisionPhoneDelayMs: text(config.decisionPhoneDelayMs ?? DIALOGUE_DEFAULTS.decisionPhoneDelayMs),
         shortSpeechMaxChars: text(config.shortSpeechMaxChars ?? DIALOGUE_DEFAULTS.shortSpeechMaxChars),
         completionMessageTemplate: text(config.completionMessageTemplate ?? DIALOGUE_DEFAULTS.completionMessageTemplate),
         approvalPhoneDelayMs: text(config.approvalPhoneDelayMs ?? DIALOGUE_DEFAULTS.approvalPhoneDelayMs),
@@ -2302,6 +2317,7 @@ window.__ModuleLoader__.load({
         h(Section, { title: t('settingsGroupModel') },
           h('div', { className: 'sip-grid' },
             numberField('decisionMaxTurns', 'decisionMaxTurns', 'decisionMaxTurnsHint'),
+            numberField('decisionPhoneDelayMs', 'decisionPhoneDelayMs', 'decisionPhoneDelayMsHint', { placeholder: '15000' }),
             numberField('decisionMinConfidence', 'decisionMinConfidence', 'decisionMinConfidenceHint', { placeholder: '0.6' }),
             numberField('shortSpeechMaxChars', 'shortSpeechMaxChars', 'shortSpeechMaxCharsHint'),
             numberField('approvalPhoneDelayMs', 'approvalPhoneDelayMs', 'approvalPhoneDelayMsHint', { placeholder: '15000' }),
@@ -5623,6 +5639,10 @@ window.__ModuleLoader__.load({
         declined: 'callLogDeclined',
         cancelled: 'callLogCancelled',
         'no-answer': 'callLogNoAnswer',
+        rejected: 'callLogRejected',
+        busy: 'callLogBusy',
+        unavailable: 'callLogCalleeUnavailable',
+        terminated: 'callLogTerminated',
       };
       return t(keys[outcome] || (record?.ok === false ? 'callLogFailed' : 'callLogCompleted'));
     }
@@ -5867,7 +5887,7 @@ window.__ModuleLoader__.load({
     // ── 侧栏入口提醒角标 ────────────────────────────────────────
     // 左侧 SIP 通话入口位于根作用域侧栏，与主面板/全局来电层不在同一组件
     // 树里：轮询方每次拿到有效 /state 快照后把未接来电、短信列表与当前模式
-    // 同步到这里，角标结合 smsReadStore 的未读集合判断是否显示红点，入口图标
+    // 同步到这里，角标结合 smsReadStore 的未读集合判断状态点是否变红，入口图标
     // 与标题后的模式状态据此切换。快照对象只在可见状态变化时替换，React 的
     // useState 据此跳过无变化的重渲染。
     const sidebarBadgeStore = (() => {
@@ -5971,7 +5991,7 @@ window.__ModuleLoader__.load({
     // 悬停时还要让位给取消固定按钮），整行视觉重心因此落在角标上。这里用宿主
     // 渲染器暴露的稳定 data-slot 锚点，只对展开态带 `sip-sidebar-badge-wide`
     // 的角标把外层容器收回标题文字后的文档流并保持可见；收起态不命中，仍由
-    // 宿主把红点叠在图标右上角。选择器比宿主行尾/悬停规则更具体，不依赖哈希类名。
+    // 宿主把状态点叠在图标右上角。选择器比宿主行尾/悬停规则更具体，不依赖哈希类名。
     const SIDEBAR_BADGE_STYLE = `
       span:has(> [data-slot-factory="sidebar.panel.trailing"] [data-slot="sidebar.panellist.trailing"] .sip-sidebar-badge.sip-sidebar-badge-wide) {
         margin-left: 0;
@@ -5982,10 +6002,11 @@ window.__ModuleLoader__.load({
     `;
 
     /**
-     * 左侧 SIP 通话入口的状态角标：展开态在标题文字后紧跟弱化的模式状态
-     * （与模式同色的小圆点 + 小号弱化文字，不用整块底色药丸），存在未接来电、
-     * 未读入站短信或未查看的 AI 会话时再叠加小红点。收起态只保留红点（模式
-     * 已由图标形状表达），由宿主叠在图标右上角，避免小标签遮挡图标。
+     * 左侧 SIP 通话入口的状态角标：只保留一枚状态点。展开态在标题文字后紧跟
+     * 弱化的模式状态（小圆点 + 小号弱化文字，不用整块底色药丸），收起态由宿主
+     * 把同一枚状态点叠在图标右上角（模式已由图标形状表达，避免小标签遮挡图标）。
+     * 存在未接来电、未读入站短信或未查看的 AI 会话时，这枚状态点由模式色改为
+     * 红色，不再额外叠加第二枚红点。
      * 内容不可交互，视觉隐藏文字供读屏器朗读。
      * @param {{ t?: (key: string) => string, wide?: boolean }} props 插槽注入的翻译函数与展开态标记。
      * @returns {object|null} React 元素；没有提醒且没有可显示的模式信息时为 null。
@@ -5998,7 +6019,7 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const sync = () => setBadge(sidebarBadgeStore.getSnapshot());
         // 挂载时同步一次，覆盖轮询先于角标挂载写入状态的时序；随后同时订阅
-        // 轮询快照与已读集合，查看短信后红点无需等下一次轮询即可消失。
+        // 轮询快照与已读集合，查看短信后状态点无需等下一次轮询即可恢复。
         sync();
         const offBadge = sidebarBadgeStore.subscribe(sync);
         const offSmsRead = smsReadStore.subscribe(sync);
@@ -6010,20 +6031,38 @@ window.__ModuleLoader__.load({
       const hasAlert = badge.missed || badge.unread || badge.ai;
       const mode = badge.mode === 'ai' || badge.mode === 'softphone' ? badge.mode : null;
       const collapsed = props.wide === false;
-      // 收起态没有提醒时不渲染任何节点，保持原有行为（模式由图标本身表达）。
-      if (!hasAlert && !(mode && !collapsed)) {
+      // 既没有模式也没有提醒时不渲染节点，避免在侧栏留下空白占位。
+      if (!hasAlert && !mode) {
         return null;
       }
       const modeColor = mode === 'ai'
         ? 'var(--dsw-alias-brand-primary, #2563eb)'
         : 'var(--dsw-alias-state-success-primary, #16a34a)';
+      // 提醒优先：同一枚状态点变红即可，不再并列第二枚红点。
+      const dotColor = hasAlert
+        ? 'var(--dsw-alias-state-error-primary, #ef4444)'
+        : modeColor;
+      // 展开态的小圆点跟着 10px 文字走，收起态叠在图标上略大一点更易辨认。
+      const dotSize = collapsed ? 6 : 5;
       const modeText = mode === 'ai' ? t('phoneBadgeModeAi') : mode === 'softphone' ? t('phoneBadgeModeSoft') : '';
       const alertText = t('phoneBadgeUnseen');
       const labelText = hasAlert
         ? (modeText ? `${alertText}；${modeText}` : alertText)
         : modeText;
+      const statusDot = h('span', {
+        className: 'sip-sidebar-badge-dot',
+        style: {
+          display: 'block',
+          flex: 'none',
+          width: dotSize,
+          height: dotSize,
+          borderRadius: '999px',
+          background: dotColor,
+        },
+        'aria-hidden': 'true',
+      });
       return h('span', {
-        className: `sip-sidebar-badge${collapsed ? '' : ' sip-sidebar-badge-wide'}${mode ? ` mode-${mode}` : ''}`,
+        className: `sip-sidebar-badge${collapsed ? '' : ' sip-sidebar-badge-wide'}${mode ? ` mode-${mode}` : ''}${hasAlert ? ' alert' : ''}`,
         style: { display: 'inline-flex', alignItems: 'center', gap: 4 },
       },
         h('style', null, SIDEBAR_BADGE_STYLE),
@@ -6047,33 +6086,10 @@ window.__ModuleLoader__.load({
             },
             'aria-hidden': 'true',
           },
-            h('span', {
-              style: {
-                display: 'block',
-                flex: 'none',
-                width: 5,
-                height: 5,
-                borderRadius: '999px',
-                background: modeColor,
-              },
-            }),
+            statusDot,
             // 侧栏角标只保留最短的模式字样（AI / 实时），完整名称留给读屏文案与拨号页。
             mode === 'ai' ? t('phoneBadgeShortAi') : t('phoneBadgeShortSoft'))
-          : null,
-        hasAlert
-          ? h('span', {
-            className: 'sip-sidebar-badge-dot',
-            style: {
-              display: 'block',
-              flex: 'none',
-              width: 6,
-              height: 6,
-              borderRadius: '999px',
-              background: 'var(--dsw-alias-state-error-primary, #ef4444)',
-            },
-            'aria-hidden': 'true',
-          })
-          : null,
+          : statusDot,
         h('span', {
           className: 'sip-sidebar-badge-label',
           style: {
@@ -7653,13 +7669,15 @@ window.__ModuleLoader__.load({
           if (!response.ok || payload?.ok === false) {
             throw new Error(payload?.error || `HTTP ${response.status}`);
           }
-          await load({ aiThreadKey: selectedThreadRef.current || undefined });
           return payload;
         } catch (err) {
           pushToast(`${t('phoneActionError')}${String(err?.message || err)}`, 'error');
           throw err;
         } finally {
           setBusyAction('');
+          // 动作失败（例如外呼被对方拒接）同样会新增一条通话记录；无论成败都刷新快照，
+          // 否则记录会停留在旧数据里，切到“通话记录”页签时看不到刚结束的呼叫。
+          await load({ aiThreadKey: selectedThreadRef.current || undefined });
         }
       };
 
@@ -10737,7 +10755,7 @@ window.__ModuleLoader__.load({
       /**
         * 向 DSH 客户端注册 locale 词典、`plugins.row.config` 表单插槽，
         * 以及 `sidebar.panellist` / `main` 的 SIP 通话入口与记录面板、
-        * `sidebar.panellist.trailing` 的模式标签与未接来电/未读短信红点角标。
+        * `sidebar.panellist.trailing` 的模式标签与状态点角标（有未接来电/未读短信时变红）。
        * 所有注册都包在 ctx.effect 中，插件卸载/重载时由 DSH 执行清理。
        * @param {object} ctx DSH 客户端插件上下文（需要 slots、locale、effect）。
        * @returns {void}
@@ -10857,9 +10875,9 @@ window.__ModuleLoader__.load({
           locale: NS,
           label: () => t('panel'),
         }, SipCallPanelIcon)), 'sip-notify: sidebar entry');
-        // 同一 id 的状态角标：展开态在标题文字后紧跟弱化的当前模式（实时/AI），
-        // 有未接来电、未查看的入站短信或待处理 AI 会话时再叠加小红点；
-        // 收起侧栏时由 DSH 叠到图标右上角（只保留红点，模式由图标形状表达）。
+        // 同一 id 的状态角标只保留一枚状态点：展开态在标题文字后紧跟弱化的
+        // 当前模式（实时/AI），收起侧栏时由 DSH 叠到图标右上角（模式由图标
+        // 形状表达）；有未接来电、未读短信或待处理 AI 会话时状态点变红。
         ctx.effect(() => ctx.slots.inject('sidebar.panellist.trailing', () => ctx.slots.register({
           name: 'sidebar.panellist.trailing',
           id: 'sip-notify',

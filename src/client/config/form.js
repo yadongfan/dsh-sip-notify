@@ -595,6 +595,7 @@
         h(Section, { title: t('settingsGroupModel') },
           h('div', { className: 'sip-grid' },
             numberField('decisionMaxTurns', 'decisionMaxTurns', 'decisionMaxTurnsHint'),
+            numberField('decisionPhoneDelayMs', 'decisionPhoneDelayMs', 'decisionPhoneDelayMsHint', { placeholder: '15000' }),
             numberField('decisionMinConfidence', 'decisionMinConfidence', 'decisionMinConfidenceHint', { placeholder: '0.6' }),
             numberField('shortSpeechMaxChars', 'shortSpeechMaxChars', 'shortSpeechMaxCharsHint'),
             numberField('approvalPhoneDelayMs', 'approvalPhoneDelayMs', 'approvalPhoneDelayMsHint', { placeholder: '15000' }),
