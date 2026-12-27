@@ -1154,7 +1154,7 @@ window.__ModuleLoader__.load({
       aiSmsReplyMaxChars: 300,
       aiMaxTurns: 6,
       aiMaxDurationMs: 180000,
-      aiGreetingDelayMs: 2000,
+      aiGreetingDelayMs: 300,
       aiSoftSilenceMs: 800,
       aiHardSilenceMs: 3000,
       aiMinSpeechMs: 200,

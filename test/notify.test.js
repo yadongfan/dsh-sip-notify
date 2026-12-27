@@ -535,7 +535,7 @@ test('AI endpointing config keeps soft/hard silence ordered and bounded', () => 
   assert.equal(defaults.aiMinSpeechMs, 200);
   assert.equal(defaults.aiPreRollMs, 400);
   assert.equal(defaults.aiShortUtteranceWaitMs, 1200);
-  assert.equal(defaults.aiGreetingDelayMs, 2000);
+  assert.equal(defaults.aiGreetingDelayMs, 300);
   const configured = normalizeConfig({
     aiGreetingDelayMs: 1500,
     aiSoftSilenceMs: 600,

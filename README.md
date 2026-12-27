@@ -157,7 +157,7 @@ npm ci
 | `aiSmsReplyMaxChars` | `300` | 每条 AI 短信回复最大字数，20–1000；实际发送时再与 `smsMaxChars` 取较小值 |
 | `aiMaxTurns` | `6` | 客户来电单通最多 AI 轮次，1–12 |
 | `aiMaxDurationMs` | `180000` | 客户来电单通最长时长，30000–600000 ms |
-| `aiGreetingDelayMs` | `2000` | 接听后延迟多久再播问候语，0–5000 ms；给网关打开蜂窝音频、稳定路由留时间，避免第一句开头被吞 |
+| `aiGreetingDelayMs` | `300` | 接听后延迟多久再播问候语，0–5000 ms；网关预接就绪后才发起 SIP，通常 300 ms 即可 |
 | `aiSoftSilenceMs` | `800` | AI 电话软静音探测，200–5000 ms；语音后短暂停顿达到该值先做一次识别探测，句子完整才提前进入下一轮 |
 | `aiHardSilenceMs` | `3000` | AI 电话最终静音上限，500–10000 ms，且不能小于 `aiSoftSilenceMs`；连续静音达到该值才真正结束本轮，给喘气、思考留出时间 |
 | `aiMinSpeechMs` | `200` | AI 电话最短有效语音，80–1000 ms；连续有效语音达到该值才算在说话，减少喘气、爆音误触发 |

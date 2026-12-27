@@ -104,7 +104,7 @@
     # aiSmsReplyMaxChars: 300         # AI 短信回复字数上限（20–1000），发送时再与 smsMaxChars 取较小值
     # aiMaxTurns: 6                   # 1–12
     # aiMaxDurationMs: 180000         # 30000–600000
-    # aiGreetingDelayMs: 2000         # 接听后延迟问候语（0–5000），等网关打开蜂窝音频并稳定路由
+# aiGreetingDelayMs: 300          # 接听后延迟问候语（0–5000），网关预接就绪后再发起 SIP
     # aiSoftSilenceMs: 800            # AI 电话软静音探测（200–5000）；先做一次 ASR 判断是否说完
     # aiHardSilenceMs: 3000           # AI 电话最终静音上限（500–10000），不能小于 aiSoftSilenceMs
     # aiMinSpeechMs: 200              # AI 电话最短有效语音（80–1000），过滤喘气/爆音
