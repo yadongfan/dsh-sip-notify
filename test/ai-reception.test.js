@@ -1345,3 +1345,44 @@ test('ending an owner call cancels the agent task and closes its session promptl
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('AI greeting waits for aiGreetingDelayMs before the first spoken audio', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-ai-greeting-delay-'));
+  const file = path.join(dir, 'sessions.json');
+  const dialog = new FakeDialog();
+  const notifier = new EventEmitter();
+  notifier.getLiveDialog = () => dialog;
+  notifier.getLiveCalls = () => (dialog.state === 'active'
+    ? [{ callId: 'call-delay', state: 'active', audioPayloadType: 0, ai: true }]
+    : []);
+  notifier.setLiveTranscript = () => {};
+  notifier.setLiveBroadcastText = () => {};
+  let firstAt = 0;
+  notifier.sendLiveAudioPaced = async (callId) => {
+    if (!firstAt) {
+      firstAt = Date.now();
+      dialog.state = 'ended';
+      dialog.emit('end', 'local-bye');
+      notifier.emit('live-call', { callId, state: 'ended', endedAt: new Date().toISOString() });
+    }
+    return 1;
+  };
+  notifier.hangupLiveCall = async () => false;
+  const cfg = config({ aiGreetingDelayMs: 140 });
+  const ctx = fakeCtx();
+  const store = new AiSessionStore({ getConfig: () => cfg, file });
+  const reception = new AiReceptionService({ ctx, getConfig: () => cfg, notifier, store, log: () => {} });
+  try {
+    const startedAt = Date.now();
+    reception.startAiCall({
+      callId: 'call-delay',
+      call: { peer: '2002', peerAlias: 'delay-test', answeredAt: new Date().toISOString() },
+    });
+    const ok = await waitFor(() => firstAt > 0, 2000);
+    assert.equal(ok, true, 'greeting audio should start after the configured delay');
+    assert.ok(firstAt - startedAt >= 110, `greeting started too early: ${firstAt - startedAt}ms`);
+  } finally {
+    await reception.dispose();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

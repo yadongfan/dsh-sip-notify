@@ -113,6 +113,7 @@ npm ci
 | `xiaomiTtsVoiceSampleFile` | 空 | 音频复刻音色模型的样本文件绝对路径，仅支持 `.mp3` / `.wav`，Base64 后不超过 10 MB |
 | `speakDelayMs` | `250` | 接通后到开始播放前的等待，0–5000 ms |
 | `hangupDelayMs` | `250` | 播放/收音结束后到发 BYE 前的等待，0–5000 ms |
+| `liveHangupTailMs` | `500` | 实时通话（AI 对话/软电话）挂断前的总尾音缓冲，0–2000 ms；默认先发送 300 ms 静音 RTP，再等待 200 ms 才发 BYE，避免“好的，再见”等收尾语被网关缓冲切断 |
 | `hangupWaitMs` | `1500` | 等待 BYE 应答的时间，100–5000 ms；出站对同一路径最多重发一次，入站直连超时（不超过 1200 ms）后改为经配置的 SIP 服务器重发一次（不超过 1500 ms），仍未确认则本地强制清理对话并记录挂断诊断 |
 | `callLogEnabled` | `true` | 是否记录呼叫/短信日志；设为 `false` 后不写入任何记录（面板仍可实时显示本次会话的通话与收到的短信） |
 | `callLogFile` | 空（使用默认路径） | 呼叫/短信记录 JSONL 文件的绝对路径；留空使用 `$DSH_HOME/logs/sip-notify-calls.jsonl`（未设置 `DSH_HOME` 时为 `~/.dsh/logs/sip-notify-calls.jsonl`）。追加呼叫元数据、短信记录（含正文）和 AI 通话的播报原文/转写；不记录原始音频；写入失败不影响通话/短信 |
@@ -156,6 +157,7 @@ npm ci
 | `aiSmsReplyMaxChars` | `300` | 每条 AI 短信回复最大字数，20–1000；实际发送时再与 `smsMaxChars` 取较小值 |
 | `aiMaxTurns` | `6` | 客户来电单通最多 AI 轮次，1–12 |
 | `aiMaxDurationMs` | `180000` | 客户来电单通最长时长，30000–600000 ms |
+| `aiGreetingDelayMs` | `2000` | 接听后延迟多久再播问候语，0–5000 ms；给网关打开蜂窝音频、稳定路由留时间，避免第一句开头被吞 |
 | `aiSoftSilenceMs` | `800` | AI 电话软静音探测，200–5000 ms；语音后短暂停顿达到该值先做一次识别探测，句子完整才提前进入下一轮 |
 | `aiHardSilenceMs` | `3000` | AI 电话最终静音上限，500–10000 ms，且不能小于 `aiSoftSilenceMs`；连续静音达到该值才真正结束本轮，给喘气、思考留出时间 |
 | `aiMinSpeechMs` | `200` | AI 电话最短有效语音，80–1000 ms；连续有效语音达到该值才算在说话，减少喘气、爆音误触发 |
@@ -334,6 +336,7 @@ npm ci
 ## 网络、编解码与兼容性
 
 - **信令**：支持 SIP over UDP、TCP 和 TLS 1.2+；对 REGISTER、INVITE 和出站 MESSAGE 使用 Digest 认证；无人接听超过 `ringTimeoutMs` 后先发 CANCEL，再清理本地状态。UDP/TCP 栈在 `localPort` 上接受入站 INVITE/MESSAGE；TLS 仅作为出向客户端，不开放入站 TLS 监听。
+- **入站主叫识别**：来电与 SIP MESSAGE 的主叫号码按 `P-Asserted-Identity` → `Remote-Party-ID` → `From` 的顺序解析，兼容 `sip:`/`sips:`/`tel:` URI 和带显示名的地址头；中继把 SIP 账号放在 `From`、公网号码放在 PAI 时，界面、机主号码识别与 AI 会话按 PAI 号码工作。
 - **注册绑定保活**：开启 `register` 时，注册绑定所在的 TLS/TCP 出站连接不按空闲回收，并开启 TCP keepalive；连接关闭（对端优雅关闭、服务器/网络断开或 keepalive 发现掉线）会立刻作废本地注册并触发后台重新 REGISTER，避免在“本地注册未过期、服务器连接已消失”的窗口里新建连接发 INVITE 被 403 拒绝。服务器或网络真实断开时仍会有短暂的重连/重注册窗口，期间服务器可能无法把来电路由到本机；插件只负责尽快恢复，不提供离线兜底或来电补送。
 - **403 恢复**：开启 `register` 的呼叫（普通通知、确认、完成通知、审批电话、AI 外呼与实时外呼）遇到服务器 403 时，会重新 REGISTER 后只重试一次；重试仍失败按失败上报，不视为接通，也不会无限重拨目标号码。
 - **TLS 证书**：默认校验证书和主机名。自签证书用 `tlsCaFile`；`tlsServerName` 用于服务器地址是 IP、证书签给域名的情况；`tlsVerify: false` 只建议临时排障。

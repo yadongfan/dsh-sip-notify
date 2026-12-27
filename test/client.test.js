@@ -166,6 +166,7 @@ function sampleValue(overrides = {}) {
     xiaomiTtsVoiceSampleFile: '',
     speakDelayMs: 250,
     hangupDelayMs: 250,
+    liveHangupTailMs: 500,
     hangupWaitMs: 1500,
     recognizeSpeech: true,
     listenTimeoutMs: 10000,
@@ -189,6 +190,7 @@ function sampleValue(overrides = {}) {
     approvalPromptTemplate: '有一项操作需要您确认：{{reason}}。同意请说同意，不同意请说不同意。',
     aiDelayedAnswerEnabled: true,
     aiDelayedAnswerSec: 20,
+    aiGreetingDelayMs: 1800,
     aiSoftSilenceMs: 650,
     aiHardSilenceMs: 2600,
     aiMinSpeechMs: 220,
@@ -405,6 +407,7 @@ test('configuration page renders seven tabs with independent speech, call and ad
   assert.match(advanced, /id="sip-notify-callLogEnabled"/);
   assert.match(advanced, /id="sip-notify-rtpPortMin"/);
   assert.match(advanced, /id="sip-notify-ringTimeoutMs"/);
+  assert.match(advanced, /id="sip-notify-liveHangupTailMs"/);
   assert.doesNotMatch(advanced, /id="sip-notify-ttsTimeoutMs"/);
 });
 
@@ -563,7 +566,7 @@ test('configuration page exposes the three independent switches and short-speech
   assert.match(html, /id="sip-notify-approvalRecipient"/);
   assert.match(html, /id="sip-notify-decisionPromptTemplate"/);
   assert.match(html, /自然对话节奏/);
-  for (const id of ['aiSoftSilenceMs', 'aiHardSilenceMs', 'aiMinSpeechMs', 'aiPreRollMs', 'aiShortUtteranceWaitMs']) {
+  for (const id of ['aiGreetingDelayMs', 'aiSoftSilenceMs', 'aiHardSilenceMs', 'aiMinSpeechMs', 'aiPreRollMs', 'aiShortUtteranceWaitMs']) {
     assert.match(html, new RegExp(`id="sip-notify-${id}"`), id);
   }
   // 模板是多行文本，必须用 textarea 渲染而不是单行 input。
@@ -750,6 +753,7 @@ test('saving the visual form submits the SIP, password, TLS/SRTP and recipient f
   assert.equal(byPath.get('recognizeSpeech'), true);
   assert.equal(byPath.get('listenTimeoutMs'), 10000);
   assert.equal(byPath.get('silenceTimeoutMs'), 1500);
+  assert.equal(byPath.get('liveHangupTailMs'), 500);
   assert.equal(byPath.get('ttsProvider'), 'dsh');
   assert.equal(byPath.get('xiaomiTtsApiKey'), '');
   assert.equal(byPath.get('xiaomiTtsModel'), 'mimo-v2.5-tts');
@@ -769,6 +773,7 @@ test('saving the visual form submits the SIP, password, TLS/SRTP and recipient f
   assert.equal(byPath.get('approvalRecipient'), '值班');
   assert.equal(byPath.get('aiDelayedAnswerEnabled'), true);
   assert.equal(byPath.get('aiDelayedAnswerSec'), 20);
+  assert.equal(byPath.get('aiGreetingDelayMs'), 1800);
   assert.equal(byPath.get('aiSoftSilenceMs'), 650);
   assert.equal(byPath.get('aiHardSilenceMs'), 2600);
   assert.equal(byPath.get('aiMinSpeechMs'), 220);

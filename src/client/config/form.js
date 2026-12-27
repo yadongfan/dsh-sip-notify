@@ -684,6 +684,7 @@
             numberField('aiSessionMaxRecords', 'aiSessionMaxRecords', 'aiSessionMaxRecordsHint')),
           h(SubSection, { title: t('aiEndpointingSection'), description: t('aiEndpointingHint') },
             h('div', { className: 'sip-grid' },
+              numberField('aiGreetingDelayMs', 'aiGreetingDelayMs', 'aiGreetingDelayMsHint'),
               numberField('aiSoftSilenceMs', 'aiSoftSilenceMs', 'aiSoftSilenceMsHint'),
               numberField('aiHardSilenceMs', 'aiHardSilenceMs', 'aiHardSilenceMsHint'),
               numberField('aiMinSpeechMs', 'aiMinSpeechMs', 'aiMinSpeechMsHint'),
@@ -796,6 +797,7 @@
             numberField('registerTimeoutMs', 'registerTimeoutMs'),
             numberField('speakDelayMs', 'speakDelayMs'),
             numberField('hangupDelayMs', 'hangupDelayMs'),
+            numberField('liveHangupTailMs', 'liveHangupTailMs'),
             numberField('hangupWaitMs', 'hangupWaitMs'))));
 
       const activePane = activeTab === 'recipients'

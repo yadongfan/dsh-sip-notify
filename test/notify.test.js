@@ -61,7 +61,7 @@ import {
 } from '../lib/core/config/config.js';
 import { isG722Available } from '../lib/telephony/media/ffmpeg.js';
 import { sendPacedAudio } from '../lib/telephony/media/rtp-pacer.js';
-import { SipNotifier } from '../lib/telephony/sip/client.js';
+import { SipNotifier, resolveInboundPeer } from '../lib/telephony/sip/client.js';
 import { synthesizeAudioSource } from '../lib/speech/providers/dsh-speech.js';
 import {
   parseWavPcm16,
@@ -502,6 +502,7 @@ test('the DSH Config schema exposes editable SIP, TLS, SRTP and password fields'
   assert.equal(defaults.aiMinSpeechMs, 200);
   assert.equal(defaults.aiPreRollMs, 400);
   assert.equal(defaults.aiShortUtteranceWaitMs, 1200);
+  assert.equal(defaults.liveHangupTailMs, 500);
   assert.equal(defaults.callLogEnabled, true);
   assert.equal(defaults.callLogFile, '');
   assert.equal(defaults.ttsProvider, 'dsh');
@@ -534,7 +535,9 @@ test('AI endpointing config keeps soft/hard silence ordered and bounded', () => 
   assert.equal(defaults.aiMinSpeechMs, 200);
   assert.equal(defaults.aiPreRollMs, 400);
   assert.equal(defaults.aiShortUtteranceWaitMs, 1200);
+  assert.equal(defaults.aiGreetingDelayMs, 2000);
   const configured = normalizeConfig({
+    aiGreetingDelayMs: 1500,
     aiSoftSilenceMs: 600,
     aiHardSilenceMs: 2600,
     aiMinSpeechMs: 220,
@@ -542,6 +545,7 @@ test('AI endpointing config keeps soft/hard silence ordered and bounded', () => 
     aiShortUtteranceWaitMs: 900,
   });
   assert.equal(configured.aiSoftSilenceMs, 600);
+  assert.equal(configured.aiGreetingDelayMs, 1500);
   assert.equal(configured.aiHardSilenceMs, 2600);
   assert.equal(configured.aiMinSpeechMs, 220);
   assert.equal(configured.aiPreRollMs, 350);
@@ -549,6 +553,20 @@ test('AI endpointing config keeps soft/hard silence ordered and bounded', () => 
   assert.throws(() => normalizeConfig({ aiSoftSilenceMs: 2000, aiHardSilenceMs: 1000 }), /不能小于 aiSoftSilenceMs/);
   assert.throws(() => normalizeConfig({ aiSoftSilenceMs: 100 }), /aiSoftSilenceMs 必须是/);
   assert.throws(() => normalizeConfig({ aiHardSilenceMs: 20000 }), /aiHardSilenceMs 必须是/);
+  assert.equal(normalizeConfig({ aiGreetingDelayMs: 0 }).aiGreetingDelayMs, 0);
+  assert.equal(normalizeConfig({ aiGreetingDelayMs: 5000 }).aiGreetingDelayMs, 5000);
+  assert.throws(() => normalizeConfig({ aiGreetingDelayMs: -1 }), /aiGreetingDelayMs 必须是/);
+  assert.throws(() => normalizeConfig({ aiGreetingDelayMs: 5001 }), /aiGreetingDelayMs 必须是/);
+});
+
+test('liveHangupTailMs config is bounded and defaults to 500 ms', () => {
+  const defaults = normalizeConfig({});
+  assert.equal(defaults.liveHangupTailMs, 500);
+  assert.equal(normalizeConfig({ liveHangupTailMs: 0 }).liveHangupTailMs, 0);
+  assert.equal(normalizeConfig({ liveHangupTailMs: 800 }).liveHangupTailMs, 800);
+  assert.equal(normalizeConfig({ liveHangupTailMs: 2000 }).liveHangupTailMs, 2000);
+  assert.throws(() => normalizeConfig({ liveHangupTailMs: -1 }), /liveHangupTailMs 必须是/);
+  assert.throws(() => normalizeConfig({ liveHangupTailMs: 2001 }), /liveHangupTailMs 必须是/);
 });
 
 // 小米 TTS 配置：默认不启用，显式选择 xiaomi 后模型/音色/Key/风格描述透传；
@@ -2422,6 +2440,36 @@ test('SIP MESSAGE sends an outbound SMS through the configured server', async ()
   }
 });
 
+// 入站主叫号码优先级：网关把 SIP 账号放在 From、公网号码放在 PAI；PAI 缺失时再依次回退。
+test('resolveInboundPeer prefers PAI, then Remote-Party-ID, then From', () => {
+  assert.equal(resolveInboundPeer({
+    headers: {
+      from: { uri: 'sip:602@sip.example' },
+      'p-asserted-identity': '<sip:13800138000@sip.example>',
+      'remote-party-id': '"外网手机" <sip:13900139000@sip.example>',
+    },
+  }), '13800138000');
+  assert.equal(resolveInboundPeer({
+    headers: {
+      from: { uri: 'sip:602@sip.example' },
+      'remote-party-id': '"外网手机" <sip:13900139000@sip.example>',
+    },
+  }), '13900139000');
+  assert.equal(resolveInboundPeer({
+    headers: { from: { uri: 'sip:602@sip.example' } },
+  }), '602');
+  assert.equal(resolveInboundPeer({
+    headers: { 'p-asserted-identity': '<tel:+8613800138000>' },
+  }), '+8613800138000');
+  assert.equal(resolveInboundPeer({
+    headers: { 'p-asserted-identity': ['<sip:13800138000@sip.example>', '<sip:13900139000@sip.example>'] },
+  }), '13800138000');
+  assert.equal(resolveInboundPeer({
+    headers: { 'p-asserted-identity': '<sip:>', from: { uri: 'sip:602@sip.example' } },
+  }), '602');
+  assert.equal(resolveInboundPeer({ headers: {} }), '');
+});
+
 // 入站 SIP MESSAGE：本地栈监听 UDP 端口，收到 MESSAGE 后回 200 OK 并发出 sms 事件。
 test('SIP MESSAGE receives an inbound SMS and acknowledges it', async () => {
   const localPort = 57000 + Math.floor(Math.random() * 500);
@@ -2465,6 +2513,58 @@ test('SIP MESSAGE receives an inbound SMS and acknowledges it', async () => {
     const [message, response] = await Promise.all([received, responsePromise]);
     assert.equal(message.direction, 'in');
     assert.equal(message.peer, '1001');
+    assert.equal(message.text, body);
+    assert.match(response, /^SIP\/2\.0 200/);
+  } finally {
+    socket.close();
+    await notifier.dispose();
+  }
+});
+
+// SIP MESSAGE 同样优先使用 PAI：短信会话与自动回复按公网号码而不是网关 SIP 账号归档。
+test('SIP MESSAGE uses P-Asserted-Identity as the peer when present', async () => {
+  const localPort = 57500 + Math.floor(Math.random() * 500);
+  const notifier = new SipNotifier({
+    config: normalizeConfig({
+      server: '127.0.0.1',
+      port: 5099,
+      localPort,
+      username: 'notify',
+      password: 'test-password',
+      register: false,
+      recipients: { 测试员: '1001' },
+      smsEnabled: true,
+    }),
+    log: () => {},
+  });
+  const socket = dgram.createSocket('udp4');
+  await new Promise((resolve, reject) => {
+    socket.once('error', reject);
+    socket.bind(0, '127.0.0.1', resolve);
+  });
+  try {
+    await notifier._ensureReady();
+    const received = new Promise((resolve) => notifier.once('sms', resolve));
+    const responsePromise = new Promise((resolve) => socket.once('message', (data) => resolve(data.toString())));
+    const body = '来自公网号码的短信';
+    const raw = [
+      `MESSAGE sip:notify@127.0.0.1:${localPort} SIP/2.0`,
+      `Via: SIP/2.0/UDP 127.0.0.1:${socket.address().port};branch=z9hG4bK${crypto.randomBytes(4).toString('hex')}`,
+      'From: <sip:1001@127.0.0.1>;tag=inbound-sms-pai',
+      'P-Asserted-Identity: <sip:13800138000@127.0.0.1>',
+      'To: <sip:notify@127.0.0.1>',
+      `Call-ID: sms-${crypto.randomUUID()}@127.0.0.1`,
+      'CSeq: 1 MESSAGE',
+      'Max-Forwards: 70',
+      'Content-Type: text/plain; charset=utf-8',
+      `Content-Length: ${Buffer.byteLength(body)}`,
+      '',
+      body,
+    ].join('\r\n');
+    socket.send(raw, localPort, '127.0.0.1');
+    const [message, response] = await Promise.all([received, responsePromise]);
+    assert.equal(message.direction, 'in');
+    assert.equal(message.peer, '13800138000');
     assert.equal(message.text, body);
     assert.match(response, /^SIP\/2\.0 200/);
   } finally {
@@ -2529,6 +2629,7 @@ test('SIP INVITE rings the UI and answers with PCMU media', async () => {
       `INVITE sip:notify@127.0.0.1:${localPort} SIP/2.0`,
       `Via: SIP/2.0/UDP 127.0.0.1:${socket.address().port};branch=z9hG4bK${crypto.randomBytes(4).toString('hex')}`,
       'From: <sip:1001@127.0.0.1>;tag=inbound-call',
+      'P-Asserted-Identity: <sip:13800138000@127.0.0.1>',
       'To: <sip:notify@127.0.0.1>',
       `Call-ID: invite-${crypto.randomUUID()}@127.0.0.1`,
       'CSeq: 1 INVITE',
@@ -2548,7 +2649,7 @@ test('SIP INVITE rings the UI and answers with PCMU media', async () => {
     });
     socket.send(raw, localPort, '127.0.0.1');
     const call = await ringing;
-    assert.equal(call.peer, '1001');
+    assert.equal(call.peer, '13800138000');
     for (let index = 0; index < 50 && !responses.some((item) => item.startsWith('SIP/2.0 180')); index += 1) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
