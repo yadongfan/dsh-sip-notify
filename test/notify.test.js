@@ -3551,3 +3551,174 @@ test('cancelled outbound live call cleans up a pending dialog without a server r
     await notifier.dispose();
   }
 });
+
+test('live call blind transfer sends REFER and tracks NOTIFY sipfrag progress', async () => {
+  const notifier = new SipNotifier({
+    getConfig: () => normalizeConfig({ server: '127.0.0.1', username: 'notify', recipients: {} }),
+    log: () => {},
+  });
+  try {
+    const referred = [];
+    const dialog = {
+      state: 'active',
+      refer: async (uri) => {
+        referred.push(uri);
+        return { status: 202 };
+      },
+    };
+    const callId = 'transfer-call-1';
+    const call = notifier._newLiveCall({
+      callId,
+      direction: 'inbound',
+      dialog,
+      peer: '1001',
+      peerAlias: '',
+    });
+    call.state = 'active';
+    call.accepted = true;
+    const started = await notifier.transferLiveCall(callId, '801');
+    assert.deepEqual(referred, ['sip:801@127.0.0.1']);
+    assert.equal(started.ok, true);
+    assert.equal(started.target, '801');
+    assert.equal(started.state, 'accepted');
+
+    const outcomePromise = notifier.waitTransferOutcome(callId, 5000);
+    notifier._handleTransferNotify(call, { content: 'SIP/2.0 100 Trying\r\n' });
+    assert.equal(call.transfer.state, 'accepted');
+    notifier._handleTransferNotify(call, { content: 'SIP/2.0 180 Ringing\r\n' });
+    assert.equal(call.transfer.state, 'ringing');
+    notifier._handleTransferNotify(call, { content: 'SIP/2.0 200 OK\r\n' });
+    const outcome = await outcomePromise;
+    assert.equal(outcome.state, 'completed');
+    assert.equal(outcome.target, '801');
+    assert.equal(outcome.code, 200);
+
+    // 非法目标（URI 注入样式）与非活动通话在发 REFER 前拒绝。
+    await assert.rejects(
+      () => notifier.transferLiveCall(callId, 'sip:801@evil.example'),
+      /转接目标无效/,
+    );
+    await assert.rejects(
+      () => notifier.transferLiveCall('missing-call', '801'),
+      /没有可转接的通话/,
+    );
+
+    // REFER 被拒绝时进入 failed，并唤醒等待方。
+    call.transfer = null;
+    dialog.refer = async () => {
+      throw new Error('REFER failed: 486 Busy Here');
+    };
+    await assert.rejects(() => notifier.transferLiveCall(callId, '802'), /转接失败/);
+    assert.equal(call.transfer.state, 'failed');
+    const failed = await notifier.waitTransferOutcome(callId, 1000);
+    assert.equal(failed.state, 'failed');
+    assert.equal(failed.target, '802');
+
+    // 受理后一直收不到最终 NOTIFY：超时按失败处理，并把状态落为 failed 以允许重新转接。
+    call.transfer = null;
+    dialog.refer = async () => ({ status: 202 });
+    await notifier.transferLiveCall(callId, '803');
+    const timeoutOutcome = await notifier.waitTransferOutcome(callId, 1000);
+    assert.equal(timeoutOutcome.state, 'failed');
+    assert.equal(call.transfer.state, 'failed');
+    assert.match(call.transfer.message, /超时/);
+  } finally {
+    await notifier.dispose();
+  }
+});
+
+// 回归：PBX 下发的 Contact/Record-Route 常省略 transport，且 Contact 域名会被 vendor
+// 的 NAT 判断改写成 Via 来源 IP（缺端口时回退 5060）。TLS-only 栈若照此发送 REFER/BYE，
+// 底层会把下一跳解析成未启用的 UDP 并本地合成空原因 503（REFER failed: 503）。
+// 发起对话内请求前必须把路由规范到当前配置的传输与端口，并在结束后恢复原字段。
+test('in-dialog REFER and BYE use the configured transport instead of the PBX Contact defaults', async () => {
+  const notifier = new SipNotifier({
+    getConfig: () => normalizeConfig({
+      server: 'sip.beisulu.com',
+      port: 5061,
+      transport: 'tls',
+      username: '601',
+      recipients: {},
+      hangupWaitMs: 200,
+    }),
+    log: () => {},
+  });
+  try {
+    const dialog = {
+      state: 'active',
+      direction: 'inbound',
+      _remoteTarget: 'sip:106@sip.beisulu.com',
+      _routeSet: [{ uri: 'sip:203.0.113.10:5061;lr' }],
+      _natAddress: { host: '203.0.113.10', port: 5060 },
+      refer: async (uri) => {
+        dialog._seenRefer = {
+          uri,
+          remoteTarget: dialog._remoteTarget,
+          routeSet: dialog._routeSet.map((aor) => aor.uri),
+          natAddress: dialog._natAddress,
+        };
+        return { status: 202 };
+      },
+    };
+    const callId = 'transfer-tls-route-1';
+    const call = notifier._newLiveCall({
+      callId,
+      direction: 'inbound',
+      dialog,
+      peer: '106',
+      peerAlias: '',
+    });
+    call.state = 'active';
+    call.accepted = true;
+
+    const started = await notifier.transferLiveCall(callId, '801');
+    assert.equal(started.ok, true);
+    assert.equal(dialog._seenRefer.uri, 'sip:801@sip.beisulu.com');
+    assert.equal(dialog._seenRefer.remoteTarget, 'sip:106@sip.beisulu.com:5061;transport=tls');
+    assert.deepEqual(dialog._seenRefer.routeSet, ['sip:203.0.113.10:5061;lr;transport=tls']);
+    assert.equal(dialog._seenRefer.natAddress, null);
+    // 请求结束后恢复 Dialog 原始路由字段，避免影响后续其它逻辑。
+    assert.equal(dialog._remoteTarget, 'sip:106@sip.beisulu.com');
+    assert.equal(dialog._routeSet[0].uri, 'sip:203.0.113.10:5061;lr');
+    assert.deepEqual(dialog._natAddress, { host: '203.0.113.10', port: 5060 });
+
+    // 本地 BYE 同样按配置的 TLS 传输发出，而不是被 NAT 改写成 IP:5060 UDP。
+    const seenByes = [];
+    dialog.bye = async () => {
+      seenByes.push({
+        remoteTarget: dialog._remoteTarget,
+        routeSet: dialog._routeSet.map((aor) => aor.uri),
+        natAddress: dialog._natAddress,
+      });
+      dialog.state = 'ended';
+      return { status: 200, reason: 'OK' };
+    };
+    await notifier._safeBye(dialog);
+    assert.equal(seenByes.length, 1);
+    assert.equal(seenByes[0].remoteTarget, 'sip:106@sip.beisulu.com:5061;transport=tls');
+    assert.deepEqual(seenByes[0].routeSet, ['sip:203.0.113.10:5061;lr;transport=tls']);
+    assert.equal(seenByes[0].natAddress, null);
+
+    // 直连 BYE 失败后改经服务器重发时，服务器 URI 也必须带配置的 transport。
+    const fallbackDialog = {
+      state: 'active',
+      direction: 'inbound',
+      remoteUri: 'sip:106@sip.beisulu.com',
+      _remoteTarget: 'sip:106@sip.beisulu.com',
+      _routeSet: [],
+      _natAddress: { host: '203.0.113.10', port: 5060 },
+      _buildRequest: () => ({}),
+      _sipSend: () => ({ shutdown() {} }),
+      bye: async () => {
+        fallbackDialog._seenTarget = fallbackDialog._remoteTarget;
+        fallbackDialog.state = 'ended';
+        return { status: 200, reason: 'OK' };
+      },
+    };
+    const fallbackRestored = await notifier._safeByeViaServer(fallbackDialog);
+    assert.equal(fallbackRestored, true);
+    assert.equal(fallbackDialog._seenTarget, 'sip:106@sip.beisulu.com:5061;transport=tls');
+  } finally {
+    await notifier.dispose();
+  }
+});

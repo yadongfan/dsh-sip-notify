@@ -9,7 +9,7 @@ provided. Nothing in this file changes those licenses.
 ## Vendored code
 
 `vendor/vexyl-sip/` is a modified copy of `@vexyl.ai/sip` 1.0.4 (MIT License,
-copyright its contributors; local package metadata version `1.0.4-dsh.4`). The original license text is kept in
+copyright its contributors; local package metadata version `1.0.4-dsh.5`). The original license text is kept in
 `vendor/vexyl-sip/LICENSE`. Local modifications are described in
 `vendor/vexyl-sip/README.md` and are marked with `dsh-sip-notify patch`
 comments where practical. In summary, the local copy adds:

@@ -1026,6 +1026,103 @@ test('the sidebar panel renders the dial pad and call records from the Host stat
   }
 });
 
+test('the active call bar submits a blind transfer to an extension and shows transfer status', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  const call = {
+    callId: 'panel-transfer',
+    direction: 'inbound',
+    state: 'active',
+    peer: '1001',
+    peerAlias: '店长',
+    startedAt: '2026-12-23T00:00:00.000Z',
+    answeredAt: '2026-12-23T00:00:01.000Z',
+    endedAt: null,
+    transcript: '',
+    ai: false,
+    transfer: null,
+  };
+  const actions = [];
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).includes('/api/sip-notify/action')) {
+      const body = JSON.parse(init.body);
+      actions.push(body);
+      if (body.action === 'transfer') {
+        call.transfer = {
+          target: body.target,
+          state: 'accepted',
+          code: 202,
+          message: `服务器已受理转接至分机 ${body.target}。`,
+        };
+        return Response.json({ ok: true, callId: body.callId, target: body.target, state: 'accepted' });
+      }
+      return Response.json({ ok: true });
+    }
+    return Response.json({
+      ok: true,
+      live: [call],
+      incoming: [],
+      contacts: [],
+      messages: [],
+      calls: [],
+      missed: [],
+      features: { inbound: true, sms: true },
+      aiModeEnabled: false,
+      aiThreads: [],
+      aiUnread: 0,
+    });
+  };
+  const textOf = (node) => (node.children || []).map((child) => (
+    typeof child === 'string' ? child : (child?.children ? textOf(child) : '')
+  )).join('');
+  let renderer;
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const input = renderer.root.findAllByType('input')
+      .find((node) => node.props.placeholder === '分机号（如 801）');
+    assert.ok(input, 'active call bar should render a transfer target input');
+    await TestRenderer.act(async () => {
+      input.props.onChange({ target: { value: '801' } });
+    });
+    const transferButton = buttonByText(renderer.root, '转接');
+    assert.ok(transferButton, 'active call bar should render a transfer button');
+    await TestRenderer.act(async () => {
+      transferButton.props.onClick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.deepEqual(actions, [{ action: 'transfer', callId: 'panel-transfer', target: '801' }]);
+    const active = renderer.root.findAllByType('div')
+      .find((node) => String(node.props.className || '').includes('sip-phone-active'));
+    assert.ok(active);
+    assert.match(textOf(active), /服务器已受理转接至分机 801/);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
 // 联系人模块：表单通过 Host 动作保存/编辑/删除，状态轮询后同步列表与错误提示。
 test('the contact manager creates, edits, and deletes contacts through Host actions', async () => {
   const { registered, dictionaries } = makePlugin();

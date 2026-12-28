@@ -8,7 +8,11 @@ import test from 'node:test';
 
 import { normalizeConfig, defaultAiWorkspaceDir } from '../lib/core/config/config.js';
 import { AI_DEFAULTS, DEFAULT_AI_RECEPTION_PROMPT } from '../lib/ai/reception/defaults.js';
-import { buildAiSessionEvents, buildAiSessionTitle } from '../lib/ai/reception/ai-workspace.js';
+import {
+  buildAiCallNote,
+  buildAiSessionEvents,
+  buildAiSessionTitle,
+} from '../lib/ai/reception/ai-workspace.js';
 import { parseOrganizedMemory, parseReply, parseSummary, speakable } from '../lib/ai/reception/chat.js';
 import { AiReceptionService } from '../lib/ai/reception/reception.js';
 import { describeCustomerMemory } from '../lib/ai/memory/customer-memory.js';
@@ -46,6 +50,8 @@ test('config normalizes AI mode defaults and validates enums', () => {
   assert.equal(cfg.aiDelayedAnswerSec, 15);
   assert.equal(cfg.aiReceptionPrompt, DEFAULT_AI_RECEPTION_PROMPT);
   assert.equal(cfg.aiReplyMaxChars, AI_DEFAULTS.aiReplyMaxChars);
+  assert.equal(cfg.aiTransferEnabled, true);
+  assert.equal(cfg.aiTransferTargets, '');
   assert.equal(cfg.aiOwnerSessionMode, 'new');
   assert.equal(cfg.aiWorkspaceDir, defaultAiWorkspaceDir());
   assert.match(cfg.aiWorkspaceDir, /workspaces[\\/]ai-conversations$/);
@@ -58,6 +64,10 @@ test('config normalizes AI mode defaults and validates enums', () => {
   assert.equal(normalizeConfig({ aiDelayedAnswerEnabled: true, aiDelayedAnswerSec: 30 }).aiDelayedAnswerSec, 30);
   assert.throws(() => normalizeConfig({ aiDelayedAnswerSec: 2 }), /aiDelayedAnswerSec/);
   assert.throws(() => normalizeConfig({ aiDelayedAnswerSec: 121 }), /aiDelayedAnswerSec/);
+  assert.equal(normalizeConfig({ aiTransferEnabled: false }).aiTransferEnabled, false);
+  assert.equal(normalizeConfig({ aiTransferTargets: '801, 802\n801' }).aiTransferTargets, '801,802');
+  assert.throws(() => normalizeConfig({ aiTransferTargets: '801, sales' }), /aiTransferTargets/);
+  assert.throws(() => normalizeConfig({ aiTransferTargets: '12345678901' }), /aiTransferTargets/);
 });
 
 test('AI workspace titles use customer name and phone, and session turns mirror the call', () => {
@@ -80,8 +90,10 @@ test('AI workspace titles use customer name and phone, and session turns mirror 
     { role: 'caller', text: '谢谢', at: '2026-01-01T00:00:04.000Z' },
   ], '王总 13800138000', { now, createId: () => `message-${++id}` });
   assert.deepEqual(events.map((event) => event.type), [
-    'turn/start', 'step/start', 'system/message', 'user/message', 'assistant/message',
+    'turn/start', 'step/start', 'system/message', 'assistant/message',
     'step/end', 'turn/end', 'session/title',
+    'turn/start', 'step/start', 'user/message', 'step/end', 'turn/end',
+    'turn/start', 'step/start', 'assistant/message', 'step/end', 'turn/end',
     'turn/start', 'step/start', 'user/message', 'step/end', 'turn/end',
   ]);
   events.forEach((event, index) => {
@@ -93,14 +105,34 @@ test('AI workspace titles use customer name and phone, and session turns mirror 
   assert.equal(titleEvent.data.source.kind, 'user');
   const userEvents = events.filter((event) => event.type === 'user/message');
   assert.deepEqual(userEvents.map((event) => event.data.content[0].text), ['我明天要修空调', '谢谢']);
-  const assistantEvent = events.find((event) => event.type === 'assistant/message');
-  assert.equal(assistantEvent.data.message.content[0].text, '好的，已记录，会转告机主。');
-  assert.equal(assistantEvent.data.message.source.kind, 'model');
-  assert.ok(Array.isArray(assistantEvent.data.stream));
+  const assistantEvents = events.filter((event) => event.type === 'assistant/message');
+  assert.deepEqual(assistantEvents.map((event) => event.data.message.content[0].text), [
+    '您好，请讲。',
+    '好的，已记录，会转告机主。',
+  ]);
+  assert.equal(assistantEvents[0].data.message.source.kind, 'model');
+  assert.ok(Array.isArray(assistantEvents[0].data.stream));
   const lastTurnEnd = events[events.length - 1];
   assert.equal(lastTurnEnd.data.reason.kind, 'error');
   assert.equal(lastTurnEnd.data.reason.error.code, 'SIP_AI_NO_REPLY');
-  assert.deepEqual(buildAiSessionEvents([{ role: 'ai', text: '您好' }], '标题'), []);
+  // 只有 AI 问候或只有通话记录头的失败通话也必须生成可回看的会话，不能悄悄丢弃。
+  const greetingOnly = buildAiSessionEvents([{ role: 'ai', text: '您好' }], '标题');
+  assert.ok(greetingOnly.some((event) => event.type === 'assistant/message'
+    && event.data.message.content[0].text === '您好'));
+  assert.deepEqual(buildAiSessionEvents([], '标题'), []);
+  const note = buildAiCallNote({
+    mode: 'customer',
+    startedAt: '2026-01-01T00:00:00.000Z',
+    status: 'failed',
+    summaryError: '没有可用转写，未生成概要。',
+    summary: null,
+  });
+  assert.match(note, /【通话记录】客户来电/);
+  assert.match(note, /状态：失败/);
+  assert.match(note, /没有可用转写/);
+  const noteOnly = buildAiSessionEvents([], '标题', { note, noteAt: '2026-01-01T00:00:00.000Z' });
+  assert.ok(noteOnly.some((event) => event.type === 'user/message'
+    && event.data.content[0].text === note));
 });
 
 test('auto-answer scope defaults to all, supports contacts and allowlist, and always answers owner numbers', () => {
@@ -321,7 +353,11 @@ test('AI mode answers immediately even with delayed transfer enabled; live mode 
 
 test('reply parsing enforces brevity and degrades safely; summary parsing refuses non-boolean need', () => {
   const parsed = parseReply('{"reply":"好的，您贵姓？我来记一下。","end":false}', 60);
-  assert.deepEqual(parsed, { reply: '好的，您贵姓？我来记一下。', end: false });
+  assert.deepEqual(parsed, { reply: '好的，您贵姓？我来记一下。', end: false, transfer: '' });
+  assert.equal(parseReply('{"reply":"好的，正在为您转接。","end":false,"transfer":"801"}', 60).transfer, '801');
+  assert.equal(parseReply('{"reply":"好的。","end":false,"transfer":801}', 60).transfer, '801');
+  assert.equal(parseReply('{"reply":"好的。","end":false,"transfer":"sip:801@pbx"}', 60).transfer, '');
+  assert.equal(parseReply('{"reply":"好的。","end":false,"transfer":"12345678901"}', 60).transfer, '');
   const long = parseReply(`{"reply":"${'字'.repeat(80)}","end":true}`, 20);
   assert.equal(long.end, true);
   assert.ok(Array.from(long.reply).length <= 20);

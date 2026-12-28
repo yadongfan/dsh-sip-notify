@@ -705,7 +705,13 @@ Dialog.prototype.refer = function(targetUri) {
     refer.headers['referred-by'] = self.localUri || ('sip:' + self.localTag + '@localhost');
 
     // REFER 的 2xx 只表示转接请求被接受，发出 transferred 事件后返回原始响应；1xx 继续等待。
+    // dsh-sip-notify patch: 底层 send 回调会收到临时响应（如 100 Trying），必须先忽略，
+    // 否则会对端/中间设备发 1xx 时被误判为 REFER 失败；同时用 settled 防止重复回调。
+    var settled = false;
     self._sipSend(refer, function(rs) {
+      if (settled) return;
+      if (rs.status < 200) return;
+      settled = true;
       if (rs.status >= 200 && rs.status < 300) {
         self.emit('transferred', targetUri);
         resolve(rs);

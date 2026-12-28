@@ -3,7 +3,7 @@
 This directory is a local CommonJS copy of [`@vexyl.ai/sip`](https://www.npmjs.com/package/@vexyl.ai/sip) **1.0.4** used by `dsh-sip-notify`. It is not installed from npm and is loaded directly through `createRequire()` from `lib/telephony/sip/client.js`, `lib/telephony/sip/transactions.js` and `lib/telephony/media/codecs.js` (plus the offline SIP test server).
 
 - Upstream license: MIT. The original license text is in [`LICENSE`](LICENSE).
-- Local package metadata (not published): `package.json` version `1.0.4-dsh.4`.
+- Local package metadata (not published): `package.json` version `1.0.4-dsh.5`.
 - The local changes are deliberately small and marked with `dsh-sip-notify patch` comments where practical.
 
 ## Local changes
@@ -24,6 +24,8 @@ This directory is a local CommonJS copy of [`@vexyl.ai/sip`](https://www.npmjs.c
 6. **Persistent outbound stream lifecycle** (`sip.js` `resolve` / `makeTransport` / `makeStreamTransport`):
    - resolved transport targets carry the original URI `host`, and `sip.create()` accepts `streamIdleTimeoutMs` (`0` disables idle destruction and enables TCP keepalive for outbound streams) and `onTransportClose(info)`;
    - only the current outbound stream's `close` removes its `remotes` entry and invokes `onTransportClose({ protocol, host, address, port })`; stale streams closing after a replacement cannot delete the new map entry or emit a close event for it.
+7. **Provisional-safe REFER response handling** (`dialog.js`, `refer`):
+   - the transaction send callback also receives provisional responses such as `100 Trying`; `refer()` now ignores responses below 200 and guards settlement so the REFER is not rejected prematurely and only the final response resolves or rejects the promise.
 
 Everything else (SIP message parsing/building, Digest authentication, dialog state, RTP framing, the PCMU/PCMA codecs, DTMF) comes from upstream and is not maintained here.
 
@@ -36,6 +38,6 @@ Local cleanup therefore means: remove stale patch/path comments (for example the
 ## Upgrading
 
 1. Replace the files from the desired upstream release, keeping the upstream `LICENSE`.
-2. Re-apply the six changes above, or rebase them onto the new upstream code. Keep the `dsh-sip-notify patch` markers accurate.
+2. Re-apply the seven changes above, or rebase them onto the new upstream code. Keep the `dsh-sip-notify patch` markers accurate.
 3. Verify `vendor/vexyl-sip/package.json` metadata and update this file plus [`../../THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md) with the new version.
 4. Run the complete test suite (`npm run check && npm test`), especially the TLS/SRTP, multi-codec, reply-capture, and two-round conversation tests in `test/notify.test.js`.

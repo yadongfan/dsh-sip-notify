@@ -130,6 +130,8 @@
         aiOwnerMaxDurationMs: text(config.aiOwnerMaxDurationMs ?? AI_DEFAULTS.aiOwnerMaxDurationMs),
         aiSessionRetentionDays: text(config.aiSessionRetentionDays ?? AI_DEFAULTS.aiSessionRetentionDays),
         aiSessionMaxRecords: text(config.aiSessionMaxRecords ?? AI_DEFAULTS.aiSessionMaxRecords),
+        aiTransferEnabled: config.aiTransferEnabled !== false,
+        aiTransferTargets: text(config.aiTransferTargets ?? AI_DEFAULTS.aiTransferTargets),
       };
     }
 
@@ -303,6 +305,14 @@
       if (Array.from(text(draft.aiTakeoverAnnouncement).trim()).length > 120) {
         return `${t('invalidNumber')}：${t('aiTakeoverAnnouncement')}`;
       }
+      // 分机号白名单只接受 1–10 位数字分机；留空表示不限制。
+      const transferTargets = text(draft.aiTransferTargets)
+        .split(/[\s,，;；]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      if (transferTargets.some((token) => !/^\d{1,10}$/.test(token))) {
+        return `${t('invalidNumber')}：${t('aiTransferTargets')}`;
+      }
       const cwd = text(draft.aiOwnerCwd).trim();
       if (cwd && !/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(cwd)) {
         return `${t('invalidNumber')}：${t('aiOwnerCwd')}`;
@@ -402,6 +412,8 @@
       set('aiOwnerSessionMode', draft.aiOwnerSessionMode);
       set('aiOwnerPreset', text(draft.aiOwnerPreset).trim());
       set('aiOwnerCwd', text(draft.aiOwnerCwd).trim());
+      set('aiTransferEnabled', draft.aiTransferEnabled !== false);
+      set('aiTransferTargets', text(draft.aiTransferTargets).trim());
       set('aiAnswerScope', draft.aiAnswerScope);
       return operations;
     }

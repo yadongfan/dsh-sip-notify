@@ -1,8 +1,8 @@
 {
   "name": "@local/vexyl-sip-patched",
   "private": true,
-  "version": "1.0.4-dsh.4",
-  "description": "Local CommonJS copy of @vexyl.ai/sip 1.0.4 with outbound TLS, SDES-SRTP hooks, multi-codec SDP offers, inbound codec/SDES-SRTP negotiation, codec-aware RTP timestamps, and persistent outbound stream lifecycle hooks.",
+  "version": "1.0.4-dsh.5",
+  "description": "Local CommonJS copy of @vexyl.ai/sip 1.0.4 with outbound TLS, SDES-SRTP hooks, multi-codec SDP offers, inbound codec/SDES-SRTP negotiation, codec-aware RTP timestamps, persistent outbound stream lifecycle hooks, and provisional-safe REFER responses.",
   "type": "commonjs",
   "license": "MIT"
 }

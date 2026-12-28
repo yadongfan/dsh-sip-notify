@@ -65,6 +65,7 @@
       const [contactEditRequest, setContactEditRequest] = useState(null);
       const [busyAction, setBusyAction] = useState('');
       const [muted, setMuted] = useState(false);
+      const [transferTarget, setTransferTarget] = useState('');
       const [, setSmsReadVersion] = useState(0);
       const [visibilityTick, setVisibilityTick] = useState(0);
       const audioRef = useRef(null);
@@ -983,6 +984,21 @@
         }
       };
 
+      const handleTransfer = async (call) => {
+        const target = transferTarget.trim();
+        if (!target) {
+          pushToast(t('phoneTransferInvalid'), 'error');
+          return;
+        }
+        try {
+          await postAction({ action: 'transfer', callId: call.callId, target });
+          setTransferTarget('');
+          pushToast(t('phoneTransferSent'), 'success');
+        } catch {
+          // postAction 已显示错误提示。
+        }
+      };
+
       const handleSendSms = async () => {
         const to = smsTo.trim();
         const text = smsText.trim();
@@ -1419,6 +1435,8 @@
 
       const renderActive = (call) => {
         const summary = contactSummary(contactLookup, call.peer, call.peerAlias);
+        const transfer = call.transfer && typeof call.transfer === 'object' ? call.transfer : null;
+        const transferBusy = Boolean(transfer && ['requesting', 'accepted', 'ringing'].includes(transfer.state));
         return h('div', { className: 'sip-phone-active' },
           h('div', { className: 'sip-phone-active-main' },
             h('span', { className: 'sip-phone-live-dot' }),
@@ -1456,7 +1474,24 @@
               style: { flex: '0 0 auto' },
               disabled: Boolean(busyAction),
               onClick: () => { void handleHangup(call); },
-            }, t('phoneHangup'))));
+            }, t('phoneHangup'))),
+          h('div', { className: 'sip-phone-active-transfer' },
+            h('input', {
+              type: 'text',
+              className: 'sip-phone-input',
+              value: transferTarget,
+              placeholder: t('phoneTransferPlaceholder'),
+              'aria-label': t('phoneTransferPlaceholder'),
+              disabled: Boolean(busyAction) || transferBusy,
+              onChange: (event) => setTransferTarget(event.target.value.slice(0, 64)),
+            }),
+            h('button', {
+              type: 'button',
+              className: 'sip-phone-secondary-btn',
+              disabled: Boolean(busyAction) || transferBusy || !transferTarget.trim(),
+              onClick: () => { void handleTransfer(call); },
+            }, transferBusy ? t('phoneTransferring') : t('phoneTransfer')),
+            transfer?.message ? h('span', { className: 'sip-hint' }, transfer.message) : null));
       };
 
       const aiStatusLabel = (status) => {

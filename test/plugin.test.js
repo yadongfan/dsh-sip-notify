@@ -543,6 +543,57 @@ test('phone service re-registers once and retries a 403 call rejection', async (
   }
 });
 
+test('phone service transfer action validates target, alias and whitelist', async () => {
+  const notifier = new EventEmitter();
+  const transfers = [];
+  notifier.getLiveCalls = () => [];
+  notifier.transferLiveCall = async (callId, target) => {
+    transfers.push({ callId, target });
+    return { ok: true, callId, target, state: 'accepted' };
+  };
+  const config = normalizeConfig({
+    server: '127.0.0.1',
+    username: 'notify',
+    recipients: { 值班: '801' },
+    aiTransferTargets: '801, 802',
+  });
+  const phone = new SipPhoneService({
+    ctx: {},
+    getConfig: () => config,
+    notifier,
+    log: () => {},
+  });
+  try {
+    const byNumber = await phone.action({ action: 'transfer', callId: 'c1', target: '801' });
+    assert.equal(byNumber.ok, true);
+    assert.equal(byNumber.target, '801');
+    const byAlias = await phone.action({ action: 'transfer', callId: 'c1', target: '值班' });
+    assert.equal(byAlias.target, '801');
+    assert.deepEqual(transfers, [
+      { callId: 'c1', target: '801' },
+      { callId: 'c1', target: '801' },
+    ]);
+    await assert.rejects(
+      () => phone.action({ action: 'transfer', callId: 'c1', target: '803' }),
+      /不在转接白名单内/,
+    );
+    await assert.rejects(
+      () => phone.action({ action: 'transfer', callId: 'c1', target: 'sales' }),
+      /转接目标无效/,
+    );
+    await assert.rejects(
+      () => phone.action({ action: 'transfer', target: '801' }),
+      /缺少通话标识/,
+    );
+    await assert.rejects(
+      () => phone.action({ action: 'transfer', callId: 'c1', target: '' }),
+      /请填写转接分机号/,
+    );
+  } finally {
+    await phone.dispose();
+  }
+});
+
 // 未接来电提示只保存在运行期内存：state 暴露未确认列表，ack-missed 可逐条或全部清除，
 // 同一通 callId 重复事件不会重复提示；即使日志关闭也要能提示。
 test('phone service exposes and acknowledges runtime missed calls', async () => {

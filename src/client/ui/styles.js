@@ -1323,6 +1323,19 @@
         align-items: center;
         gap: 10px;
       }
+      .sip-phone-active-transfer {
+        display: flex;
+        flex: 1 0 100%;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .sip-phone-active-transfer .sip-phone-input {
+        flex: 1 1 160px;
+        min-width: 0;
+        max-width: 260px;
+      }
       .sip-phone-live-dot {
         width: 9px;
         height: 9px;

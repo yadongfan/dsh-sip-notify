@@ -38,7 +38,7 @@ class FakeDialog extends EventEmitter {
   }
 }
 
-function fakeCtx({ onSystem, sttTexts = null } = {}) {
+function fakeCtx({ onSystem, sttTexts = null, replyTexts = null } = {}) {
   const pcm = Buffer.alloc(320, 0x01);
   const ttsTexts = [];
   let sttIndex = 0;
@@ -61,6 +61,7 @@ function fakeCtx({ onSystem, sttTexts = null } = {}) {
     },
   };
   let calls = 0;
+  let replyIndex = 0;
   const requests = [];
   const llm = {
     listProviders: () => [{ id: 'p' }],
@@ -74,7 +75,9 @@ function fakeCtx({ onSystem, sttTexts = null } = {}) {
         ? '{"memory":"【称呼与身份】王总，某公司\\n【沟通偏好】偏好周末联系","notes":["合并重复的称呼与公司信息","删去重复表述"]}'
         : (summary
           ? '{"need":true,"callerName":"王总","organization":"某公司","request":"约明天下午上门维修空调","details":["空调不制冷"],"urgency":"normal","callback":"本号码","commitments":["会转告机主"]}'
-          : '{"reply":"好的，王总，已记下您明天下午维修空调的需求，会转告机主。","end":true}');
+          : (Array.isArray(replyTexts) && replyTexts.length > 0
+            ? replyTexts[Math.min(replyIndex++, replyTexts.length - 1)]
+            : '{"reply":"好的，王总，已记下您明天下午维修空调的需求，会转告机主。","end":true}'));
       return (async function* generate() {
         // 复刻 DSH LlmRuntime.forAdapter 的真实边界：assistant 历史缺少 source 时，
         // 运行时读取 message.source.replayState 会抛 TypeError，并以 finish(error) 结束流。
@@ -570,6 +573,220 @@ test('owner task session opens in the configured AI workspace and uses the calle
     assert.equal(appended.find((event) => event.type === 'session/title')?.data.title, '机主 1001');
   } finally {
     await owner.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('AI workspace sync backfills missing calls and attaches historical sessions idempotently', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-ai-backfill-'));
+  const workspaceDir = path.join(dir, 'ai-workspace');
+  const file = path.join(dir, 'sessions.json');
+  await fs.mkdir(workspaceDir, { recursive: true });
+  const workspaceCanonical = await fs.realpath(workspaceDir);
+  const stored = new Set(['owned-in-target', 'owned-unattached', 'owned-by-other']);
+  const targetWorkspace = {
+    title: 'AI 对话',
+    defaultEnvironmentId: 'env-ai',
+    sessionIds: ['owned-in-target'],
+    accounts(sessionId) {
+      return this.sessionIds.includes(sessionId);
+    },
+    async attachSession(sessionId) {
+      if (sessionId === 'owned-by-other') throw new Error('owned by another workspace');
+      if (!stored.has(sessionId)) throw new Error('unknown session');
+      if (!this.sessionIds.includes(sessionId)) this.sessionIds = [sessionId, ...this.sessionIds];
+    },
+  };
+  const otherWorkspace = {
+    title: '其它工作区',
+    defaultEnvironmentId: 'env-other',
+    sessionIds: ['owned-by-other'],
+    accounts(sessionId) {
+      return this.sessionIds.includes(sessionId);
+    },
+    async attachSession() {
+      throw new Error('should not attach to another workspace');
+    },
+  };
+  const registry = {
+    environments: {
+      mainDirectory(id) {
+        assert.equal(id, 'env-ai');
+        return workspaceCanonical;
+      },
+    },
+    list: () => [targetWorkspace, otherWorkspace],
+    resolveBySession(sessionId) {
+      return [targetWorkspace, otherWorkspace].find((item) => item.accounts(sessionId));
+    },
+    async create(target, title) {
+      assert.equal(await fs.realpath(target), workspaceCanonical);
+      assert.equal(title, 'AI 对话');
+      return targetWorkspace;
+    },
+  };
+  const created = [];
+  const sessionData = {
+    async create(id, meta, options) {
+      stored.add(id);
+      created.push({ id, meta, seed: options?.seed || [] });
+      return { header: { id, cwd: meta?.cwd }, seed: options?.seed || [] };
+    },
+  };
+  const agents = {
+    async createFromData(data) {
+      assert.ok(Array.isArray(data.seed) && data.seed.length > 0);
+      return { async dispose() {} };
+    },
+  };
+  const sessionPersistence = {
+    async stat(id) {
+      return stored.has(id) ? { header: { id } } : undefined;
+    },
+  };
+  const ctx = {
+    get(name) {
+      if (name === 'workspaceRegistry') return registry;
+      if (name === 'sessionData') return sessionData;
+      if (name === 'agents') return agents;
+      if (name === 'sessionPersistence') return sessionPersistence;
+      return undefined;
+    },
+  };
+  const makeCall = (id, extra = {}) => ({
+    id,
+    mode: 'customer',
+    peer: '13800138000',
+    direction: 'inbound',
+    startedAt: '2026-12-20T00:00:00.000Z',
+    endedAt: '2026-12-20T00:00:05.000Z',
+    durationMs: 5000,
+    status: 'need',
+    unread: false,
+    takenOver: false,
+    takenOverAt: null,
+    greeting: '',
+    turns: [],
+    summary: null,
+    summaryError: '',
+    note: '',
+    handledAt: null,
+    dshSessionId: '',
+    failure: null,
+    ...extra,
+  });
+  const cfg = config({ aiWorkspaceDir: workspaceDir });
+  const store = new AiSessionStore({ getConfig: () => cfg, file });
+  const reception = new AiReceptionService({
+    ctx,
+    getConfig: () => cfg,
+    notifier: new EventEmitter(),
+    store,
+    log: () => {},
+  });
+  try {
+    await store.mutate((data) => {
+      data.threads.push({
+        key: '13800138000',
+        displayName: '王总',
+        kind: 'customer',
+        profile: { name: '王总', organization: '' },
+        createdAt: '2026-12-20T00:00:00.000Z',
+        lastCallAt: '2026-12-20T00:00:00.000Z',
+        unread: false,
+        memories: [],
+        calls: [
+          makeCall('call-a', {
+            turns: [
+              { role: 'ai', text: '您好，请讲。', at: '2026-12-20T00:00:01.000Z' },
+              { role: 'caller', text: '我明天要修空调', at: '2026-12-20T00:00:02.000Z' },
+              { role: 'ai', text: '好的，已记录。', at: '2026-12-20T00:00:03.000Z' },
+            ],
+          }),
+          makeCall('call-b', {
+            status: 'failed',
+            summaryError: '没有可用转写，未生成概要。',
+            turns: [{ role: 'ai', text: '您好，请讲。', at: '2026-12-20T00:00:01.000Z' }],
+          }),
+          makeCall('call-c', {
+            status: 'failed',
+            summaryError: '没有可用转写，未生成概要。',
+            turns: [],
+          }),
+          makeCall('call-d', { status: 'no-need', dshSessionId: 'owned-in-target' }),
+          makeCall('call-e', {
+            mode: 'owner',
+            peer: '13900139000',
+            status: 'failed',
+            dshSessionId: 'owned-unattached',
+            turns: [{ role: 'caller', text: '帮我查天气', at: '2026-12-20T00:00:01.000Z' }],
+          }),
+          makeCall('call-f', {
+            mode: 'owner',
+            peer: '13900139000',
+            status: 'failed',
+            dshSessionId: 'owned-by-other',
+          }),
+          makeCall('call-g', {
+            mode: 'owner',
+            peer: '13900139000',
+            status: 'failed',
+            dshSessionId: 'missing-session',
+            turns: [{ role: 'caller', text: '查一下明天的天气', at: '2026-12-20T00:00:01.000Z' }],
+          }),
+          makeCall('call-h', { status: 'talking' }),
+        ],
+      });
+    });
+
+    const first = await reception.syncWorkspaceSessions();
+    assert.equal(first.retry, false);
+    assert.equal(first.failed, 0);
+    assert.equal(first.created, 4);
+    assert.equal(first.attached, 1);
+    const snapshot = store.snapshot();
+    const sessionOf = (callId) => findCall(snapshot, callId).call.dshSessionId;
+    for (const callId of ['call-a', 'call-b', 'call-c', 'call-g']) {
+      assert.ok(sessionOf(callId), `${callId} should receive a DSH session`);
+      assert.ok(targetWorkspace.sessionIds.includes(sessionOf(callId)));
+    }
+    assert.notEqual(sessionOf('call-g'), 'missing-session', 'missing sessions should be recreated');
+    assert.equal(sessionOf('call-d'), 'owned-in-target');
+    assert.equal(sessionOf('call-f'), 'owned-by-other', 'sessions owned by other workspaces must not be stolen');
+    assert.equal(sessionOf('call-e'), 'owned-unattached');
+    assert.ok(targetWorkspace.sessionIds.includes('owned-unattached'));
+    assert.deepEqual(otherWorkspace.sessionIds, ['owned-by-other']);
+    assert.equal(sessionOf('call-h'), '', 'talking calls are filled when they end');
+    assert.equal(created.length, 4);
+    assert.ok(created.every((item) => item.meta.cwd === workspaceCanonical));
+    const seedOf = (sessionId) => created.find((item) => item.id === sessionId).seed;
+    const aiOnlySeed = seedOf(sessionOf('call-b'));
+    assert.ok(aiOnlySeed.some((event) => event.type === 'assistant/message'
+      && event.data.message.content[0].text === '您好，请讲。'));
+    assert.ok(aiOnlySeed.some((event) => event.type === 'user/message'
+      && event.data.content[0].text.includes('【通话记录】')
+      && event.data.content[0].text.includes('失败')));
+    const noteOnlySeed = seedOf(sessionOf('call-c'));
+    assert.ok(noteOnlySeed.some((event) => event.type === 'user/message'
+      && event.data.content[0].text.includes('【通话记录】')));
+    const callASeed = seedOf(sessionOf('call-a'));
+    assert.ok(callASeed.some((event) => event.type === 'assistant/message'
+      && event.data.message.content[0].text === '您好，请讲。'));
+    assert.ok(callASeed.some((event) => event.type === 'user/message'
+      && event.data.content[0].text === '我明天要修空调'));
+    assert.equal(callASeed.find((event) => event.type === 'session/title').data.title, '王总 13800138000');
+
+    const createdBefore = created.length;
+    const attachedBefore = targetWorkspace.sessionIds.length;
+    const second = await reception.syncWorkspaceSessions();
+    assert.equal(second.retry, false);
+    assert.equal(second.created, 0);
+    assert.equal(second.attached, 0);
+    assert.equal(second.failed, 0);
+    assert.equal(created.length, createdBefore);
+    assert.equal(targetWorkspace.sessionIds.length, attachedBefore);
+  } finally {
+    await reception.dispose();
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
@@ -1381,6 +1598,184 @@ test('AI greeting waits for aiGreetingDelayMs before the first spoken audio', as
     const ok = await waitFor(() => firstAt > 0, 2000);
     assert.equal(ok, true, 'greeting audio should start after the configured delay');
     assert.ok(firstAt - startedAt >= 110, `greeting started too early: ${firstAt - startedAt}ms`);
+  } finally {
+    await reception.dispose();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('AI customer transfer REFERs the allowed extension and skips closing line and hangup on success', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-ai-transfer-ok-'));
+  const file = path.join(dir, 'sessions.json');
+  const dialog = new FakeDialog();
+  const notifier = new EventEmitter();
+  notifier.getLiveDialog = () => dialog;
+  notifier.getLiveCalls = () => (dialog.state === 'active'
+    ? [{ callId: 'call-transfer', state: 'active', audioPayloadType: 0, ai: true }]
+    : []);
+  notifier.setLiveTranscript = () => {};
+  notifier.setLiveBroadcastText = () => {};
+  notifier.sendLiveAudioPaced = async () => {
+    setTimeout(() => dialog.afterFirstSpeech(), 20);
+    return 1;
+  };
+  const transferCalls = [];
+  notifier.transferLiveCall = async (callId, target) => {
+    transferCalls.push({ callId, target });
+    return { ok: true, callId, target, state: 'accepted' };
+  };
+  const outcomeCalls = [];
+  notifier.waitTransferOutcome = async (callId, timeoutMs) => {
+    outcomeCalls.push({ callId, timeoutMs });
+    return { state: 'completed', target: '801', code: 200, message: '已转接至分机 801。' };
+  };
+  let hangupCalls = 0;
+  notifier.hangupLiveCall = async () => {
+    hangupCalls += 1;
+    return true;
+  };
+  const ctx = fakeCtx({
+    replyTexts: ['{"reply":"好的，正在为您转接801。","end":false,"transfer":"801"}'],
+  });
+  const cfg = config({ aiTransferEnabled: true, aiTransferTargets: '801,802' });
+  const store = new AiSessionStore({ getConfig: () => cfg, file });
+  const reception = new AiReceptionService({ ctx, getConfig: () => cfg, notifier, store, log: () => {} });
+  try {
+    reception.startAiCall({
+      callId: 'call-transfer',
+      call: { peer: '1001', peerAlias: '客户', answeredAt: new Date().toISOString() },
+    });
+    const finished = await waitFor(async () => {
+      await store.load();
+      const found = findCall(store.snapshot(), 'call-transfer');
+      return Boolean(found && found.call.status !== 'talking');
+    }, 8000);
+    assert.equal(finished, true, 'AI call should finish after successful transfer');
+    assert.deepEqual(transferCalls, [{ callId: 'call-transfer', target: '801' }]);
+    assert.equal(outcomeCalls.length, 1);
+    assert.equal(outcomeCalls[0].callId, 'call-transfer');
+    assert.equal(hangupCalls, 0, '转接成功后不应主动挂断旧被叫腿');
+    const call = findCall(store.snapshot(), 'call-transfer').call;
+    assert.ok(call.turns.some((turn) => turn.role === 'system' && turn.text.includes('客户要求转接分机 801')));
+    assert.equal(call.turns.some((turn) => turn.text.includes('我已记录，会转告机主')), false);
+    assert.equal(ctx.ttsTexts.some((text) => text.includes('我已记录，会转告机主')), false);
+    assert.ok(ctx.llm.requests.some((request) => String(request.system || '').includes('只允许转接以下分机：801、802')));
+  } finally {
+    await reception.dispose();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('AI customer transfer failure apologizes and continues the conversation', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-ai-transfer-fail-'));
+  const file = path.join(dir, 'sessions.json');
+  const dialog = new FakeDialog();
+  const notifier = new EventEmitter();
+  notifier.getLiveDialog = () => dialog;
+  notifier.getLiveCalls = () => (dialog.state === 'active'
+    ? [{ callId: 'call-fail', state: 'active', audioPayloadType: 0, ai: true }]
+    : []);
+  notifier.setLiveTranscript = () => {};
+  notifier.setLiveBroadcastText = () => {};
+  notifier.sendLiveAudioPaced = async () => {
+    setTimeout(() => dialog.afterFirstSpeech(), 20);
+    return 1;
+  };
+  const transferCalls = [];
+  notifier.transferLiveCall = async (callId, target) => {
+    transferCalls.push({ callId, target });
+    return { ok: true, callId, target, state: 'accepted' };
+  };
+  notifier.waitTransferOutcome = async () => ({
+    state: 'failed', target: '801', code: 486, message: '转接失败（486 Busy Here）。',
+  });
+  let hangupCalls = 0;
+  notifier.hangupLiveCall = async () => {
+    hangupCalls += 1;
+    return true;
+  };
+  const ctx = fakeCtx({
+    replyTexts: [
+      '{"reply":"好的，正在为您转接801。","end":false,"transfer":"801"}',
+      '{"reply":"那我帮您记录留言，稍后转告机主。","end":true,"transfer":""}',
+    ],
+  });
+  const cfg = config({ aiTransferEnabled: true, aiTransferTargets: '' });
+  const store = new AiSessionStore({ getConfig: () => cfg, file });
+  const reception = new AiReceptionService({ ctx, getConfig: () => cfg, notifier, store, log: () => {} });
+  try {
+    reception.startAiCall({
+      callId: 'call-fail',
+      call: { peer: '1002', peerAlias: '客户', answeredAt: new Date().toISOString() },
+    });
+    const finished = await waitFor(async () => {
+      await store.load();
+      const found = findCall(store.snapshot(), 'call-fail');
+      return Boolean(found && found.call.status !== 'talking');
+    }, 8000);
+    assert.equal(finished, true, 'AI call should finish after transfer failure and follow-up');
+    assert.deepEqual(transferCalls, [{ callId: 'call-fail', target: '801' }]);
+    assert.equal(hangupCalls, 1, '转接失败后继续对话，最终正常挂断');
+    const call = findCall(store.snapshot(), 'call-fail').call;
+    assert.ok(call.turns.some((turn) => turn.role === 'system' && turn.text.includes('转接分机 801 失败')));
+    assert.ok(call.turns.some((turn) => turn.role === 'ai' && turn.text.includes('转接分机 801 没有成功')));
+    assert.ok(call.turns.some((turn) => turn.role === 'caller'));
+    assert.ok(ctx.ttsTexts.some((text) => text.includes('转接分机 801 没有成功')));
+  } finally {
+    await reception.dispose();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('AI customer transfer is refused when disabled or the extension is not whitelisted', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-ai-transfer-deny-'));
+  const file = path.join(dir, 'sessions.json');
+  const dialog = new FakeDialog();
+  const notifier = new EventEmitter();
+  notifier.getLiveDialog = () => dialog;
+  notifier.getLiveCalls = () => (dialog.state === 'active'
+    ? [{ callId: 'call-deny', state: 'active', audioPayloadType: 0, ai: true }]
+    : []);
+  notifier.setLiveTranscript = () => {};
+  notifier.setLiveBroadcastText = () => {};
+  notifier.sendLiveAudioPaced = async () => {
+    setTimeout(() => dialog.afterFirstSpeech(), 20);
+    return 1;
+  };
+  let transferCalls = 0;
+  notifier.transferLiveCall = async () => {
+    transferCalls += 1;
+    throw new Error('不应发起转接');
+  };
+  notifier.waitTransferOutcome = async () => {
+    throw new Error('不应等待转接结果');
+  };
+  notifier.hangupLiveCall = async () => true;
+  const ctx = fakeCtx({
+    replyTexts: [
+      '{"reply":"好的，正在为您转接801。","end":false,"transfer":"801"}',
+      '{"reply":"那我帮您记录留言，稍后转告机主。","end":true,"transfer":""}',
+    ],
+  });
+  const cfg = config({ aiTransferEnabled: true, aiTransferTargets: '802' });
+  const store = new AiSessionStore({ getConfig: () => cfg, file });
+  const reception = new AiReceptionService({ ctx, getConfig: () => cfg, notifier, store, log: () => {} });
+  try {
+    reception.startAiCall({
+      callId: 'call-deny',
+      call: { peer: '1003', peerAlias: '客户', answeredAt: new Date().toISOString() },
+    });
+    const finished = await waitFor(async () => {
+      await store.load();
+      const found = findCall(store.snapshot(), 'call-deny');
+      return Boolean(found && found.call.status !== 'talking');
+    }, 8000);
+    assert.equal(finished, true, 'AI call should finish after refusal and follow-up');
+    assert.equal(transferCalls, 0, '白名单外分机不能发起 REFER');
+    const call = findCall(store.snapshot(), 'call-deny').call;
+    assert.ok(call.turns.some((turn) => turn.role === 'system' && turn.text.includes('当前不允许转接该分机')));
+    assert.ok(ctx.ttsTexts.some((text) => text.includes('暂时无法为您转接这个分机')));
+    assert.ok(ctx.llm.requests.some((request) => String(request.system || '').includes('只允许转接以下分机：802')));
   } finally {
     await reception.dispose();
     await fs.rm(dir, { recursive: true, force: true });
