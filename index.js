@@ -44,5 +44,5 @@ export function apply(ctx, rawConfig = {}) {
   registerApprovalBridge(ctx, { getConfig, dialogue, notifier, log });
   registerQuestionBridge(ctx, { getConfig, dialogue, notifier, log });
   registerSkills(ctx);
-  registerTools(ctx, { getConfig, notifier, dialogue });
+  registerTools(ctx, { getConfig, notifier, dialogue, phone });
 }

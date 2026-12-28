@@ -227,7 +227,7 @@ function testConfig(server, extra = {}) {
   });
 }
 
-// 用假 ctx 调用插件 apply()，收集注册的三个工具与 effect 清理函数，模拟 DSH Host 装配而不连真实服务。
+// 用假 ctx 调用插件 apply()，收集注册的四个工具与 effect 清理函数，模拟 DSH Host 装配而不连真实服务。
 function registerFakePlugin(rawConfig, tts, stt, skills) {
   const registered = [];
   const cleanups = [];
@@ -1685,7 +1685,7 @@ test('configured callLogFile records successful call metadata from the plugin', 
   }
 });
 
-// sip_notify 普通通知全链路：插件装配注册三个工具并校验必填参数；假 TTS 经真实 SipNotifier
+// sip_notify 普通通知全链路：插件装配注册四个工具并校验必填参数；假 TTS 经真实 SipNotifier
 // 向 mock 服务器 REGISTER、响应 Digest 挑战并 INVITE 播放 300 ms PCMU，随后核对返回字段、
 // SDP 报价顺序、RTP 计数与中文渲染，并确认未登记号码在拨号前被拒绝。
 test('sip_notify tool registers, uses DSH textToSpeech, registers over SIP, plays RTP, and hangs up', async () => {
@@ -1711,8 +1711,8 @@ test('sip_notify tool registers, uses DSH textToSpeech, registers over SIP, play
     rtpPortMax: rtpBase + 20,
   }, tts);
   try {
-    // apply 应注册普通通知、确认、完成通知三个工具；这里只查找并执行 sip_notify。
-    assert.equal(registered.length, 3);
+    // apply 应注册普通通知、确认、完成通知、通话转接四个工具；这里只查找并执行 sip_notify。
+    assert.equal(registered.length, 4);
     const tool = registered.find((item) => item.name === 'sip_notify');
     assert.ok(tool);
     assert.equal(tool.name, 'sip_notify');
@@ -1760,9 +1760,9 @@ test('sip_notify tool registers, uses DSH textToSpeech, registers over SIP, play
   }
 });
 
-// 内置技能注册：插件把三个 SIP 技能交给 DSH skills 服务；sip-phone-notify 同时允许模型与
+// 内置技能注册：插件把四个 SIP 技能交给 DSH skills 服务；sip-phone-notify 同时允许模型与
 // 用户调用，whenToUse 强调用户主动请求，content 必须引导调用 sip_notify、汇报 transcript
-// 并禁止索要电话号码，另外两个技能分别指向确认与完成通知工具。
+// 并禁止索要电话号码，另外三个技能分别指向确认、完成通知与转接工具。
 test('the plugin registers a user-invocable sip-phone-notify skill', async () => {
   const registeredSkills = [];
   const skills = {
@@ -1774,8 +1774,8 @@ test('the plugin registers a user-invocable sip-phone-notify skill', async () =>
   };
   const { cleanups } = registerFakePlugin({}, makeFakeTts(), undefined, skills);
   try {
-    // 三个技能都应注册；本用例重点核对普通通知技能，另两个只检查其引用的工具名。
-    assert.equal(registeredSkills.length, 3);
+    // 四个技能都应注册；本用例重点核对普通通知技能，另外三个只检查其引用的工具名。
+    assert.equal(registeredSkills.length, 4);
     const skill = registeredSkills.find((item) => item.name === 'sip-phone-notify');
     assert.ok(skill);
     assert.equal(skill.name, 'sip-phone-notify');
@@ -1790,6 +1790,9 @@ test('the plugin registers a user-invocable sip-phone-notify skill', async () =>
     assert.match(decisionSkill.content, /sip_ask_decision/);
     const completionSkill = registeredSkills.find((item) => item.name === 'sip-phone-complete');
     assert.match(completionSkill.content, /sip_notify_completion/);
+    const transferSkill = registeredSkills.find((item) => item.name === 'sip-phone-transfer');
+    assert.match(transferSkill.content, /sip_transfer/);
+    assert.match(transferSkill.content, /completed/);
   } finally {
     // 即使没有真实 SIP 配置，apply 仍创建了 SipNotifier；运行清理器释放其资源。
     for (const cleanup of cleanups) {

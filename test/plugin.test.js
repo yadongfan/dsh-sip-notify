@@ -21,6 +21,7 @@ import { CallLogger } from '../lib/core/logging/call-log.js';
 import { createPhoneStateHandler } from '../lib/telephony/phone/http.js';
 import { CallMediaBridge } from '../lib/telephony/phone/media-bridge.js';
 import { SipPhoneService } from '../lib/telephony/phone/service.js';
+import { createTransferTool } from '../lib/conversation/tools/transfer.js';
 
 // 创建最小 Host 上下文并收集注册副作用：
 // tools/skills 记录注册定义，events 记录所有事件监听器，approvalListeners/questionListeners
@@ -112,19 +113,20 @@ test('the Host schema exposes the new switches and defaults them off', () => {
   assert.equal(configured.shortSpeechMaxChars, 80);
 });
 
-// 覆盖 apply 的装配顺序与注册形状：三个工具按固定顺序注册（即使默认关闭也
-// 注册给模型）、输出 schema 属性必须是单个 type 字符串、三个内置技能顺序正确；
+// 覆盖 apply 的装配顺序与注册形状：四个工具按固定顺序注册（即使默认关闭也
+// 注册给模型）、输出 schema 属性必须是单个 type 字符串、四个内置技能顺序正确；
 // 审批监听器与提问电话兜底监听器各注册一次，都带 prepend:true 且签名为
 // (request, next) 两参，确保电话桥能先于桌面应答者并委托 next()。
-test('the Host registers all three tools, three skills, and prepended phone bridge listeners', () => {
+test('the Host registers all four tools, four skills, and prepended phone bridge listeners', () => {
   const { ctx, tools, skills, approvalListeners, questionListeners } = makePluginContext();
   // 空配置即全默认状态，用来验证关闭开关不影响注册。
   apply(ctx, {});
-  // 工具注册顺序与名称是模型可见契约，三个工具必须全部注册。
+  // 工具注册顺序与名称是模型可见契约，四个工具必须全部注册。
   assert.deepEqual(tools.map((tool) => tool.name), [
     'sip_notify',
     'sip_ask_decision',
     'sip_notify_completion',
+    'sip_transfer',
   ]);
   // DSH 输出 schema 的 type 只接受单个字符串；数组写法会让工具注册被拒绝。
   for (const tool of tools) {
@@ -132,11 +134,12 @@ test('the Host registers all three tools, three skills, and prepended phone brid
       assert.equal(Array.isArray(property.type), false, 'DSH output schemas need a single type string');
     }
   }
-  // 三个内置技能与工具一一对应，顺序稳定以便模型按提示词路由。
+  // 四个内置技能与工具对应，顺序稳定以便模型按提示词路由。
   assert.deepEqual(skills.map((skill) => skill.name), [
     'sip-phone-notify',
     'sip-phone-confirm',
     'sip-phone-complete',
+    'sip-phone-transfer',
   ]);
   // prepend 让电话桥位于 waterfall 最前，既能调用 next() 又能保留电话兜底控制权。
   assert.equal(approvalListeners.length, 1);
@@ -592,6 +595,111 @@ test('phone service transfer action validates target, alias and whitelist', asyn
   } finally {
     await phone.dispose();
   }
+});
+
+// sip_transfer 工具（DSH 助手/机主任务主动转接）：复用软电话服务校验与 REFER 发送，
+// 只转接当前 active 的实时通话，并以 waitTransferOutcome() 的 NOTIFY 终态判定成功；
+// 开关关闭、没有活跃通话或参数畸形时必须在调用电话动作前拒绝。
+test('sip_transfer tool validates switch, active call and target before transferring', async () => {
+  const makeTool = ({ config = {}, calls = [], transferImpl } = {}) => {
+    const transfers = [];
+    const waits = [];
+    const phone = {
+      transfer: transferImpl || (async ({ callId, target }) => {
+        transfers.push({ callId, target });
+        return { ok: true, callId, target, state: 'accepted' };
+      }),
+    };
+    const notifier = {
+      getLiveCalls: () => calls,
+      waitTransferOutcome: async (callId, timeoutMs) => {
+        waits.push({ callId, timeoutMs });
+        return { state: 'completed', target: '801', code: 200, message: '已转接至分机 801。' };
+      },
+    };
+    const tool = createTransferTool({
+      getConfig: () => ({ aiTransferEnabled: true, ...config }),
+      phone,
+      notifier,
+    });
+    return { tool, transfers, waits };
+  };
+  const activeCall = [{ callId: 'active-1', state: 'active' }];
+
+  // aiTransferEnabled=false 时即使有活跃通话也必须在任何电话动作前拒绝。
+  const disabled = makeTool({ config: { aiTransferEnabled: false }, calls: activeCall });
+  await assert.rejects(() => disabled.tool.execute({ target: '801' }, {}), /aiTransferEnabled/);
+  assert.deepEqual(disabled.transfers, []);
+  assert.deepEqual(disabled.waits, []);
+
+  // 只有振铃中的来电而没有 active 通话时不能转接。
+  const noActive = makeTool({ calls: [{ callId: 'ringing-1', state: 'ringing' }] });
+  await assert.rejects(() => noActive.tool.execute({ target: '801' }, {}), /当前没有可转接的通话/);
+  assert.deepEqual(noActive.transfers, []);
+
+  // 畸形参数（非字符串或空白）在查找通话前拒绝。
+  const invalid = makeTool({ calls: activeCall });
+  await assert.rejects(() => invalid.tool.execute({ target: 801 }, {}), /target 必须是/);
+  await assert.rejects(() => invalid.tool.execute({ target: '   ' }, {}), /target 必须是/);
+  await assert.rejects(() => invalid.tool.execute({}, {}), /target 必须是/);
+  assert.deepEqual(invalid.transfers, []);
+
+  // 正常路径：只在唯一的 active 通话上调用 phone.transfer，并等待 45 秒内的 NOTIFY 终态。
+  const ok = makeTool({
+    calls: [
+      { callId: 'ringing-1', state: 'ringing' },
+      { callId: 'active-1', state: 'active' },
+    ],
+  });
+  const result = await ok.tool.execute({ target: '801' }, {});
+  assert.deepEqual(ok.transfers, [{ callId: 'active-1', target: '801' }]);
+  assert.deepEqual(ok.waits, [{ callId: 'active-1', timeoutMs: 45000 }]);
+  assert.equal(result.ok, true);
+  assert.equal(result.status, 'completed');
+  assert.equal(result.callId, 'active-1');
+  assert.equal(result.target, '801');
+  assert.equal(result.state, 'completed');
+  assert.equal(result.code, 200);
+  assert.match(ok.tool.output.render([], result)[0].text, /通话已成功转接到分机 801/);
+
+  // 目标/白名单校验由 phone.transfer() 统一负责，工具层必须原样传播其拒绝。
+  const denied = makeTool({
+    calls: activeCall,
+    transferImpl: async () => {
+      throw new Error('目标分机 803 不在转接白名单内。');
+    },
+  });
+  await assert.rejects(() => denied.tool.execute({ target: '803' }, {}), /不在转接白名单内/);
+  assert.deepEqual(denied.waits, []);
+});
+
+test('sip_transfer tool reports failed NOTIFY outcome without claiming success', async () => {
+  const phone = {
+    transfer: async ({ callId, target }) => ({ ok: true, callId, target: '801', state: 'accepted' }),
+  };
+  const notifier = {
+    getLiveCalls: () => [{ callId: 'active-1', state: 'active' }],
+    waitTransferOutcome: async () => ({
+      state: 'failed',
+      target: '801',
+      code: 486,
+      message: '转接中（486 Busy Here）。',
+    }),
+  };
+  const tool = createTransferTool({
+    getConfig: () => ({ aiTransferEnabled: true }),
+    phone,
+    notifier,
+  });
+  const result = await tool.execute({ target: '值班' }, {});
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.target, '801');
+  assert.equal(result.state, 'failed');
+  assert.equal(result.code, 486);
+  assert.equal(result.message, '转接中（486 Busy Here）。');
+  assert.match(tool.output.render([], result)[0].text, /转接分机 801 未成功/);
+  assert.doesNotMatch(tool.output.render([], result)[0].text, /已成功转接/);
 });
 
 // 未接来电提示只保存在运行期内存：state 暴露未确认列表，ack-missed 可逐条或全部清除，

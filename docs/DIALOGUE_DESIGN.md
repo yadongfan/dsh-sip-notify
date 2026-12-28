@@ -180,8 +180,8 @@ DSH 已提供审批请求机制；实验性 Auto review 在工具执行前用模
 | `approvalPhoneDelayMs` | `15000` | 整数 0–120000 |
 | `approvalRecipient` | 空 | 为空回退 `defaultRecipient`；非空必须在 `recipients` 中登记 |
 | `approvalPromptTemplate` | `有一项操作需要您确认：{{reason}}。同意请说同意，不同意请说不同意。` | 只允许 `toolName`、`reason` |
-| `aiTransferEnabled` | `true` | 为 `false` 时 AI 客户接待不发起 REFER 转接，只播报拒绝并继续对话 |
-| `aiTransferTargets` | 空 | 逗号/换行分隔的 1–10 位数字分机白名单；留空表示不限制数字分机；非空时 AI 与软电话转接都必须命中 |
+| `aiTransferEnabled` | `true` | 为 `false` 时 AI 客户接待不发起 REFER 转接，只播报拒绝并继续对话；`sip_transfer` 工具直接拒绝 |
+| `aiTransferTargets` | 空 | 逗号/换行分隔的 1–10 位数字分机白名单；留空表示不限制数字分机；非空时 AI 客户接待、`sip_transfer` 与软电话转接都必须命中 |
 
 补充约束：
 
@@ -196,6 +196,7 @@ DSH 已提供审批请求机制；实验性 Auto review 在工具执行前用模
 | 一轮明确即 `confirmed`；不明确时同一通电话澄清一轮；两轮仍不明确返回 `unclear` | `dialogue.test.js`：`DialogueService confirms on the first clear answer after one question`、`asks one clarifying round ...`、`never treats two unclear answers or silence as approval` |
 | AI 客户要求转接分机时按白名单发起 REFER；成功跳过结束语与挂断；失败/拒绝后继续对话 | `ai-reception.test.js`：`AI customer transfer REFERs the allowed extension and skips closing line and hangup on success`、`AI customer transfer failure apologizes and continues the conversation`、`AI customer transfer is refused when disabled or the extension is not whitelisted` |
 | 软电话转接目标/别名/白名单校验与 REFER/NOTIFY 状态推进 | `plugin.test.js`：`phone service transfer action validates target, alias and whitelist`；`notify.test.js`：`live call blind transfer sends REFER and tracks NOTIFY sipfrag progress` |
+| `sip_transfer` 只转接当前唯一 active 通话，需 `aiTransferEnabled` 开启并命中 `aiTransferTargets` 白名单；等待 NOTIFY 终态，只有 `completed` 返回 `ok: true` | `plugin.test.js`：`sip_transfer tool validates switch, active call and target before transferring`、`sip_transfer tool reports failed NOTIFY outcome without claiming success` |
 | 多题同一通电话逐题确认、每题独立轮次与分类上下文、部分未明确不确认整批、后续题技术错误不确认整批 | `dialogue.test.js`：`DialogueService asks multiple questions in one call ...`、`retries only the current question ...`、`stops on an unresolved question ...`、`reports a technical failure on a later question ...` |
 | 识别或模型失败不当作同意，且不被误归于 `unclear` 流程 | `dialogue.test.js`：`DialogueService reports recognition and model failures without approving` |
 | 超长口播稿在合成/拨号前拒绝（模型概述失败时） | `dialogue.test.js`：`DialogueService rejects overlong speech before any synthesis or call` |
@@ -204,7 +205,7 @@ DSH 已提供审批请求机制；实验性 Auto review 在工具执行前用模
 | 审批电话映射、宽限期、电话失败后继续等桌面、取消与忙线、终态后撤回桌面提示且不中止工具执行 signal | `dialogue.test.js`：`DialogueService maps approval-phone replies ...`、`approval phone bridge ...` 五条（含 `withdraws a pending desktop prompt after a phone decision`） |
 | 选项校验、模板变量校验、配置默认值 | `dialogue.test.js` 前三条与 `notify.test.js` 配置/schema 测试 |
 | 普通 `ask_user_question` 的电话兜底：关闭/不可电话作答旁路、桌面优先、宽限期后回填原始选项、多题一次拨号并按序回填、部分/错配结果不伪造答案、unclear/失败不伪造答案、桌面在通话中作答、无桌面应答者、外部取消与忙线 | `dialogue.test.js`：`question phone bridge ...` 九条 |
-| 插件注册 `user-questions/request` 前置监听器 | `plugin.test.js`：`the Host registers all three tools, three skills, and prepended phone bridge listeners` |
+| 插件注册 `user-questions/request` 前置监听器 | `plugin.test.js`：`the Host registers all four tools, four skills, and prepended phone bridge listeners` |
 | 同一通 SIP 电话内的两轮播放/收听 | `notify.test.js`：`SipNotifier.converse runs two play/capture rounds inside one SIP dialog` |
 
 ## 10. 不在范围

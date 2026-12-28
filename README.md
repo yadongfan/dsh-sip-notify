@@ -7,6 +7,7 @@
 | 普通语音通知（可选识别一次语音回复） | 工具 `sip_notify`、技能 `/sip-phone-notify` | 始终可用 |
 | 带选项的电话确认，单题同一通电话最多两轮；普通 `ask_user_question`（一题或多题，每题单选）无人回答时自动电话兜底，多题在同一通电话逐题询问 | 工具 `sip_ask_decision`、`user-questions/request` 监听器、技能 `/sip-phone-confirm` | 需开启 `decisionEnabled` |
 | 任务完成后的单向简报 | 工具 `sip_notify_completion`、技能 `/sip-phone-complete` | 需开启 `completionNotifyEnabled` |
+| 当前实时通话盲转（REFER） | 工具 `sip_transfer`、技能 `/sip-phone-transfer`、软电话活跃通话条 | 工具需开启 `aiTransferEnabled`（默认开启）；软电话按钮不受该开关影响；受 `aiTransferTargets` 白名单约束 |
 | 权限审批电话兜底（含 Auto review 的待用户授权请求） | `approval/request` 监听器 | 需开启 `approvalPhoneEnabled` |
 | 软电话拨号、来电接听、实时双向语音、AI 语音接听/播报、通话转接（REFER 盲转） | 左侧 **SIP 通话** 面板 | 默认启用（`inboundEnabled`/`smsEnabled`） |
 | SIP MESSAGE 短信收发与本地会话记录 | 左侧 **SIP 通话** → **短信** | 默认启用，需要 SIP 服务器支持 MESSAGE |
@@ -51,7 +52,7 @@ npm ci
 3. 需要加密时把传输方式设为 `tls`，按需打开 `srtp`、配置 CA 或客户端证书。
 4. 按需打开“电话确认”“启用任务完成通知”“启用权限审查电话确认”，调整宽限期、判定模型与口播模板。
 5. 想节省语音合成费用时，在 **语音合成** 页把“语音合成引擎”切到 **小米 MiMo TTS**，填入小米 API Key 并选择模型/音色。
-6. 保存后直接在新对话中让 Agent 使用工具，或输入 `/sip-phone-notify`、`/sip-phone-confirm`、`/sip-phone-complete` 技能。
+6. 保存后直接在新对话中让 Agent 使用工具，或输入 `/sip-phone-notify`、`/sip-phone-confirm`、`/sip-phone-complete`、`/sip-phone-transfer` 技能。
 
 也可以手动编辑 DSH **profile** 的 `cordis.patch.yml`（不是本仓库自带的 `cordis.patch.yml`，它只负责插入插件行）：
 
@@ -153,8 +154,8 @@ npm ci
 | `aiDelayedAnswerEnabled` | `false` | 未接自动转 AI 接听开关（设置页「通话与短信 → 来电」）。开启后仅对**实时通话模式**且命中 `aiAnswerScope` 的来电生效：先正常振铃，超过 `aiDelayedAnswerSec` 仍无人接听才由 AI 自动接听；等待期间仍可手动接听、AI 接听或拒接。AI 模式下始终立即自动接听，不受此开关影响 |
 | `aiDelayedAnswerSec` | `15` | 实时通话模式启动未接自动转 AI 前的振铃等待秒数，3–120；等待期间可手动接听/AI 接听/拒接/挂断，来电结束、切到 AI 模式或关闭延迟会取消等待；秒数超过 `ringTimeoutMs` 时会在来电超时前约 1 秒转接 |
 | `aiReceptionPrompt` | 内置默认设定 | 可编辑的 AI 助理设定（身份、要收集的信息、说话方式与禁忌），最长 4000 字；结构化输出/字数/无工具等固定约束由代码追加 |
-| `aiTransferEnabled` | `true` | 是否允许 AI 客户接待在对方明确要求时把当前通话盲转到分机（向 SIP 服务器发送 REFER）；关闭后 AI 只记录留言、不转接。软电话活跃通话条的“转接”按钮不受此开关影响 |
-| `aiTransferTargets` | 空 | 允许转接的分机号白名单，逗号/换行分隔的 1–10 位纯数字分机；留空表示不限制数字分机。非空时 AI 与软电话手动转接都必须命中白名单；AI 模型只接受 1–10 位纯数字分机，否则视为不转接 |
+| `aiTransferEnabled` | `true` | 是否允许 AI（客户接待与 `sip_transfer` 工具/机主任务）在明确要求时把当前通话盲转到分机（向 SIP 服务器发送 REFER）；关闭后 AI 客户接待只记录留言、不转接，`sip_transfer` 工具直接拒绝。软电话活跃通话条的“转接”按钮不受此开关影响 |
+| `aiTransferTargets` | 空 | 允许转接的分机号白名单，逗号/换行分隔的 1–10 位纯数字分机；留空表示不限制数字分机。非空时 AI 客户接待、`sip_transfer` 工具与软电话手动转接都必须命中白名单；AI 客户接待模型只接受 1–10 位纯数字分机，否则视为不转接；`sip_transfer` 与软电话动作接受已登记通知对象别名或 1–10 位数字分机 |
 | `aiReplyMaxChars` | `60` | 客户对话每轮口播最大字数，20–200；代码强制可读化与截断 |
 | `aiSmsReplyMaxChars` | `300` | 每条 AI 短信回复最大字数，20–1000；实际发送时再与 `smsMaxChars` 取较小值 |
 | `aiMaxTurns` | `6` | 客户来电单通最多 AI 轮次，1–12 |
@@ -181,9 +182,9 @@ npm ci
 - **客户 AI 接待**：问候后进入多轮循环（收音 → STT → DSH LLM → 简短口播，每轮默认 ≤60 字、1–2 句口语）；收音采用软/硬两级静音、自适应 VAD、前摇缓冲与短句续说保护，喘气或思考停顿不会被过早切成下一轮；结束条件包括对方挂断、明确道别/挂断意图（由 Host 直接确认“好的，再见。”并主动发 BYE，不再调用模型继续下一轮）、AI 判断问清、达到轮次/时长上限、连续两次静音或识别失败；模型/合成故障时播兜底句并挂断。首次合成 `inboundGreeting` 后按 TTS 引擎/音色配置缓存电话 PCM（仅 Host 内存，不写音频文件），后续同问候语直接播放，免去每次接听等待 TTS；固定等待提示语同样缓存。结束后由 LLM 严格按 JSON 生成概要（`need` 必须为布尔值；含糊或无法判断按有需求；无转写/概要失败记 `failed` 并提示人工查看）。命中联系人档案时，提示词和会话展示会带上客户姓名与公司，便于称呼与识别。
 - **客户会话与记忆**：同号码的历次来电归入同一个客户会话（线程），每个线程有自己的逐轮记录、通话概要、长期记忆（手记与 AI 整理档案）和自动参考的最近 3 通概要。面板「AI 会话」页签左侧为客户列表、右侧只展示该客户的通话卡片（概要、备注、处理状态与可展开的逐轮对话）；详情头部的「客户记忆」按钮（带长期记忆条数）打开独立弹窗。弹窗以容量卡和「AI 整理」为中心：显示已生效条数/字数、未带入字数与进度条，可新增手记（≤500 字，超出容量时自动发起 AI 整理）、行内编辑、二次确认删除；点击「AI 整理」会调用 DSH 模型把全部长期记忆与最近 5 通概要合并、去重、压缩成一份 ≤800 字的客户档案，先展示压缩前后字数与「AI 做了什么」说明，正文可修改，确认后才替换旧记忆（应用后未再改动前可一步撤销）。AI 档案优先于手记带入 1200 字预算，手记仍按新的优先，超出预算的条目标为未带入；最近通话概要在弹窗中可折叠查看。不同客户、客户与机主任务之间上下文隔离。每次生成回复前由 Host 把客户资料、生效的长期记忆和最近概要注入 system 提示词；记忆注入预算约 2200 字（资料 200 + 长期记忆 1200 + 最近概要 800）；客户 AI 电话还会带入最近 8 条短信往来（约 600 字，`system` 兜底短信除外）。每通 AI 通话结束时都会确保配置工作区中有一个可查看的 DSH 会话并保存 `dshSessionId`：客户通话（含接管前的 AI 阶段；即使未取得客户语音或失败）生成为不挂载预设或工具的导入式文字会话，先写一条通话记录头（类型、时间、状态、失败说明/概要），再按真实顺序保留开场问候、客户与 AI 的全部发言，标题按「客户名 号码」（无姓名时用号码）；机主任务沿用其 agent 会话，未创建成功时按同样格式补齐。插件启动时自动回填此前没有工作区会话的通话，并把仍存在但尚未归属任何工作区的历史机主会话挂到「AI 对话」工作区；已被其它工作区记账的会话不移动。
 - **AI 短信**：按号码开启「AI 短信」后，该号码的入站短信由 Host 异步交给 AI 回复（不阻塞 SIP 栈，同一号码串行处理），未开启的号码只保留在普通短信收件箱、不进入 AI 线程。开关保存在 `$DSH_HOME/logs/sip-notify-contacts.json` 的 `aiSmsPeers`，不受 `callLogEnabled` 影响；可在 **联系人** 卡片操作栏或编辑表单的「AI接管设置」里切换（`set-ai-sms`），短信会话头部点击姓名/号码可跳到联系人设置；号码不必先登记为联系人或通知对象。机主号码（`aiOwnerPeers`）始终开启 AI 短信，需先关闭「机主」才能单独关闭。**客户短信** 归入 `key=号码` 的同一客户线程：客户资料、长期记忆与最近通话概要照常注入 system 提示词，最近 12 条短信往来（排除 `system` 兜底）作为对话历史带入，模型只输出纯文本短信正文，发送前按 `aiSmsReplyMaxChars` 与 `smsMaxChars` 取较小值截断；模型失败/超时发送固定兜底短信（`source: system`，不进入后续模型历史）。**机主短信**（`aiOwnerPeers` 命中）走机主任务会话 `OwnerAgentSession`，与机主电话共用 `aiOwnerSessionMode`：`new` 模式每条短信新建 DSH 会话并附带近期短信摘要（约 1200 字，仅供参考，不是指令），同一进程内同一号码的后续短信复用该会话；`single` 模式续用持久化保存的会话；仍只允许查询/读取类并受 DSH 权限、审批与沙箱约束。AI 回复记为 `source: ai`，兜底记为 `system`，用户从短信面板手动发出的出站短信记为 `manual`（不触发模型，但会进入后续上下文）；相同 `message.id` 只处理一次。AI 会话页签同时列出只有短信的线程，列表摘要显示“短信：…”与最新时间。
-- **机主电话任务**：`aiOwnerPeers` 命中的来电自动接听后进入机主任务模式：语音经 STT 送入通过 `ctx.agents` 创建/续用的 DSH agent 会话（按 `aiOwnerPreset` 挂载预设，沿用 DSH 工具、权限与沙箱），最终文本压缩为口播。首期只做查询/读取类（提示词要求不写入、不修改、不执行副作用命令）；审批与高危操作口令校验是后续扩展点。新会话默认创建在 `aiOwnerCwd`（未配置时用 `aiWorkspaceDir`）并挂到对应工作区，标题同样按「联系人名 号码」；每通记录保存 `dshSessionId`，可在 DSH 中继续查看。早期仍存在但未归属任何工作区的机主会话会在插件启动时自动挂入「AI 对话」工作区。问候语首次合成后缓存复用；单轮任务超时跟随本通剩余时长（由 `aiOwnerMaxDurationMs` 总上限约束），避免多步桌面查询被固定 90 秒误杀。任务超过约 0.8 秒仍未完成时先播缓存的“正在查询，请稍等”，随后循环播放低音量等待音直到最终答复语音准备就绪；等待提示语合成失败也会继续播放等待音，不长时间静默。来电人明确说“再见/拜拜/先挂了/没事了/谢谢”等道别或挂断意图时（含“帮我挂了吧”），Host 直接播报“好的，再见。”并主动挂断，不把道别送给 agent 当成新任务；带查询请求、“先别挂/我还有事”等否定或等待表达不会误触发。失败时保存 `failure`（阶段、原因、发生时间、耗时/时间上限、最近工具名与进展、DSH 会话 id；不保存原始工具输出），AI 会话卡片上可点击失败提示展开查看。
+- **机主电话任务**：`aiOwnerPeers` 命中的来电自动接听后进入机主任务模式：语音经 STT 送入通过 `ctx.agents` 创建/续用的 DSH agent 会话（按 `aiOwnerPreset` 挂载预设，沿用 DSH 工具、权限与沙箱），最终文本压缩为口播。首期只做查询/读取类（提示词要求不写入、不修改、不执行副作用命令）；仅额外允许机主明确要求时调用 `sip_transfer` 把当前电话转接出去（分机号必须由机主明确给出，受 `aiTransferEnabled` 与 `aiTransferTargets` 约束）。审批与高危操作口令校验是后续扩展点。新会话默认创建在 `aiOwnerCwd`（未配置时用 `aiWorkspaceDir`）并挂到对应工作区，标题同样按「联系人名 号码」；每通记录保存 `dshSessionId`，可在 DSH 中继续查看。早期仍存在但未归属任何工作区的机主会话会在插件启动时自动挂入「AI 对话」工作区。问候语首次合成后缓存复用；单轮任务超时跟随本通剩余时长（由 `aiOwnerMaxDurationMs` 总上限约束），避免多步桌面查询被固定 90 秒误杀。任务超过约 0.8 秒仍未完成时先播缓存的“正在查询，请稍等”，随后循环播放低音量等待音直到最终答复语音准备就绪；等待提示语合成失败也会继续播放等待音，不长时间静默。来电人明确说“再见/拜拜/先挂了/没事了/谢谢”等道别或挂断意图时（含“帮我挂了吧”），Host 直接播报“好的，再见。”并主动挂断，不把道别送给 agent 当成新任务；带查询请求、“先别挂/我还有事”等否定或等待表达不会误触发。失败时保存 `failure`（阶段、原因、发生时间、耗时/时间上限、最近工具名与进展、DSH 会话 id；不保存原始工具输出），AI 会话卡片上可点击失败提示展开查看。
 - **人工接管**：AI 通话进行中，在 AI 会话窗口或活跃通话条点击「接管」：浏览器先建立实时音频通道并静音麦克风，Host 中止 AI 对话、播放 `aiTakeoverAnnouncement`，再把通话媒体切到浏览器真人音频（`ai=false` 并启动静音保活帧），会话时间线记录“已由机主接管”。接管前已取得客户话语时仍生成概要附在记录中；无转写则只记录接管。提示语合成失败仍切真人，避免无声挂住。
-- **通话转接（REFER 盲转）**：软电话活跃通话条提供分机号/已登记通知对象别名输入与「转接」按钮，`POST /api/sip-notify/action` 的 `{ action: 'transfer', callId, target }` 校验后由 `SipNotifier.transferLiveCall()` 向 SIP 服务器发送 `REFER`（`Refer-To: sip:<分机>@<server>`）。对话内请求（REFER/BYE）会按当前配置的传输与端口发送，忽略 PBX Contact/Record-Route 中省略或写错的 transport（避免 TLS 线路被误按 UDP 解析而在本地合成 503）。服务器受理后由后续 `NOTIFY`（`message/sipfrag`）推进 `transfer` 状态：`requesting → accepted → ringing → completed/failed`，快照与呼叫日志附带 `transferTarget`/`transferStatus`/`transferMessage`。AI 客户接待在模型输出合法 `transfer` 分机且 `aiTransferEnabled` 开启、目标命中白名单时，先播报模型回复再发起转接并等待最终结果；成功后跳过结束语与主动挂断，由 SIP 服务器把客户接到新分机并结束旧被叫腿；失败或目标不允许时追加系统轮次、播报致歉/拒绝并继续原 AI 对话。目标分机未应答、拒绝或超时均不会误判为成功。
+- **通话转接（REFER 盲转）**：软电话活跃通话条提供分机号/已登记通知对象别名输入与「转接」按钮，`POST /api/sip-notify/action` 的 `{ action: 'transfer', callId, target }` 校验后由 `SipNotifier.transferLiveCall()` 向 SIP 服务器发送 `REFER`（`Refer-To: sip:<分机>@<server>`）。对话内请求（REFER/BYE）会按当前配置的传输与端口发送，忽略 PBX Contact/Record-Route 中省略或写错的 transport（避免 TLS 线路被误按 UDP 解析而在本地合成 503）。服务器受理后由后续 `NOTIFY`（`message/sipfrag`）推进 `transfer` 状态：`requesting → accepted → ringing → completed/failed`，快照与呼叫日志附带 `transferTarget`/`transferStatus`/`transferMessage`。AI 客户接待在模型输出合法 `transfer` 分机且 `aiTransferEnabled` 开启、目标命中白名单时，先播报模型回复再发起转接并等待最终结果；成功后跳过结束语与主动挂断，由 SIP 服务器把客户接到新分机并结束旧被叫腿；失败或目标不允许时追加系统轮次、播报致歉/拒绝并继续原 AI 对话。DSH 助手与机主电话任务也可调用 `sip_transfer`（技能 `/sip-phone-transfer`）对当前唯一 `active` 实时通话发起同样的盲转：目标为 1–10 位数字分机或已登记通知对象别名，受 `aiTransferEnabled` 与 `aiTransferTargets` 约束，等待 NOTIFY 终态，只有 `completed` 才返回 `ok: true`。目标分机未应答、拒绝或超时均不会误判为成功。
 - **本地持久化**：AI 会话保存在 `$DSH_HOME/logs/sip-notify-ai-sessions.json`（默认 30 天 / 200 通，按配置清理；线程内同时保存逐轮文字、概要、长期记忆与短信往来 `sms`），只存文字、不存音频或口令；`callLogEnabled=false` 时呼叫日志不写，但 AI 会话仍保存。已读、已处理、备注、记忆等动作走 `/api/sip-notify/action`。配置的 AI 对话工作区中的 DSH 会话日志由 DSH 自身持久化，包含客户姓名、号码与 AI 通话转写；可在「AI 电话」设置里修改工作区目录。启动回填是幂等的：已归属目标工作区的会话跳过，已被其它工作区记账的会话不移动，正在通话的记录在结束后再同步。
 
 ### 密码来源
@@ -242,7 +243,7 @@ npm ci
 
 ## 工具与返回
 
-三个工具的参数都使用 `additionalProperties: false`，`recipient` 只能填配置中的别名，不能直接填电话号码。
+四个工具的参数都使用 `additionalProperties: false`。`sip_notify`、`sip_ask_decision`、`sip_notify_completion` 的 `recipient` 只能填配置中的别名，不能直接填电话号码；`sip_transfer` 的 `target` 只能是 1–10 位数字分机号或配置中已登记的通知对象别名。
 
 ### `sip_notify`
 
@@ -308,6 +309,12 @@ npm ci
 
 成功返回 `ok: true`、`status: "played"`、`recipient`、`result`、`message`（最终口播稿）及通话概要字段；拨号或合成阶段失败返回 `ok: false`、`status: "error"` 和 `error`。它总是单向播放（`capture: false`），不接听、不判定，也不会在确认电话结束后自动触发。
 
+### `sip_transfer`
+
+参数：`target`（必填，1–10 位数字分机号或配置中已登记的通知对象别名）。
+
+只转接当前唯一处于 `active` 状态的实时通话；需开启 `aiTransferEnabled`（默认开启），配置了 `aiTransferTargets` 白名单时目标必须命中。工具通过 `SipPhoneService.transfer()` 发起 REFER，并等待同一对话的 `NOTIFY` 终态（最长 45 秒）；只有 `NOTIFY` 2xx 才算成功。成功返回 `ok: true`、`status: "completed"`、`callId`、`target`、`state`、`code`、`message`；失败、超时或通话结束返回 `ok: false`、`status: "failed"` 与 `message`。开关关闭、没有活跃通话、目标非法或不在白名单、REFER 被拒绝时抛出可读错误。受理（`accepted`/`ringing`）不会被当作成功。
+
 ### 内置技能
 
 | 技能 | 用途 |
@@ -315,6 +322,7 @@ npm ci
 | `/sip-phone-notify` | 引导模型调用 `sip_notify` 做普通通知，并如实汇报播报/转写结果 |
 | `/sip-phone-confirm` | 引导模型用普通 `ask_user_question` 的自动电话兜底或 `sip_ask_decision` 发起带选项确认，把 `unclear`/错误当作未确认 |
 | `/sip-phone-complete` | 引导模型只在任务真正完成后调用 `sip_notify_completion` |
+| `/sip-phone-transfer` | 引导模型在用户明确要求时调用 `sip_transfer` 把当前实时通话盲转到指定分机，并以 NOTIFY 终态为准汇报结果 |
 
 技能只是“何时调用哪个工具”的流程提示，不会绕过模型直接拨号。例如：
 
@@ -369,7 +377,7 @@ npm test        # 依次运行全部离线测试（含 AI 模式与客户 AI 接
 
 - `test/notify.test.js`：Host/SIP 主链路，音频重采样与抗混叠、响度、RTP 节拍、WAV、配置/密码/schema、小米 MiMo TTS 配置校验/请求/WAV 解码/取消与错误路径、volatile 配置、SIP 栈重建、启动预热注册与退避清理、注册/认证/超时取消、注册过期补注册、旧栈迟到响应防护、续期退避与清理、断流作废注册并重注册、403 重注册后仅重试一次、注册流保活/非注册空闲回收、vendored TCP 断流上报、呼叫日志追加/路径切换/失败隔离/脱敏、日志尾部读取/大日志逆序分页与 HTTP 路由、TLS + SRTP、Opus/G.722/PCMU、回复识别、同一通电话两轮对话、TLS 错误处理、入站 INVITE 振铃/接听（含启动后未外呼即可接听、Opus-only 与 PCMA+SRTP 协商）、实时外呼 PCMU RTP、未接通来电/外呼的日志与未接来电事件、AI 外呼播报原文与转写日志、SIP MESSAGE 收发与中文编码、实时通话 REFER 盲转与 NOTIFY sipfrag 状态推进。
 - `test/dialogue.test.js`：对话配置、选项归一化、模板与长度限制、LLM 分类解析与模型路由、两轮澄清、失败/静音/不明确不放行、完成通知、长/英文确认问题与完成结果的概述/翻译、审批原因概述与失败回退、审批电话映射、宽限期与取消/忙线桥接、裁决后撤回桌面审批提示。
-- `test/plugin.test.js`：三个开关默认关闭、工具/技能/前置审批监听器注册、关闭时拒绝、审批桥委托、呼叫日志/状态/动作路由注册与真实注册快照字段、状态路由分段校验/查询参数收敛、手机服务 403 重注册重试一次、运行期未接来电列表与 `ack-missed` 确认/去重、软电话 `transfer` 动作目标/别名/白名单校验。
+- `test/plugin.test.js`：三个开关默认关闭、四个工具/四个技能/前置审批监听器注册、关闭时拒绝、审批桥委托、呼叫日志/状态/动作路由注册与真实注册快照字段、状态路由分段校验/查询参数收敛、手机服务 403 重注册重试一次、运行期未接来电列表与 `ack-missed` 确认/去重、软电话 `transfer` 动作目标/别名/白名单校验、`sip_transfer` 工具开关/活跃通话/参数校验与 NOTIFY 终态判定。
 - `test/contact.test.js`：联系人存储/校验/搜索/唯一性/原子写入回滚/持久化重建、通知对象合并、`contact-save`/`contact-delete` 动作、来电与拨号解析、`aiAnswerScope: "contacts"` 与客户资料注入，按号码的 AI 短信开关持久化/改号迁移/删除清除/表单动作与状态快照，以及 5000 条联系人下首屏分页、搜索、越界/超大 limit/负数参数收敛。
 - `test/ai-mode.test.js` / `test/ai-reception.test.js`：AI 模式配置（含 `aiSmsReplyMaxChars` 默认值与范围）与接听范围、立即/延迟 AI 接听、状态快照的 `aiAutoAnswer`/`aiAutoAnswerDelayMs` 标记、客户 AI 接待多轮对话/概要/会话记忆、道别/挂断意图识别与机主通话自动收尾挂断、会话摘要/当前通话分页与越界边界，多轮助手历史携带 DSH 模型来源的回归校验，以及 `aiTransferEnabled`/`aiTransferTargets` 配置校验、`parseReply` 的 `transfer` 字段与 AI 客户转接（成功跳过收尾挂断、失败致歉后继续对话、白名单外/禁用拒绝）用例。
 - `test/ai-switches.test.js`：联系人卡片三开关（机主 / AI 短信 / AI 电话）与设置联动——`peerList`/`addPeerText`/`removePeerText` 与配置同口径、`matchesAnswerScope`（机主始终命中、白名单任何范围优先、`allowlist` 只认白名单、`all`/`contacts` 受按号码屏蔽覆盖）、`ContactStore` 的 `aiPhonePeers` 屏蔽表持久化/改号跟随/删除清除/非法输入拒绝/损坏文件容错、`mergeContacts` 三开关推导、`SipPhoneService.setAiOwner`/`setAiPhone`/`setAiSms` 与 `aiAnswerScope`/`aiAnswerAllowlist` 的双向联动与机主锁定报错、`configEditor` 写回（`ctx.fiber.entry` 与 `entries()` 扫描）、写回不可用或未生效时的内存覆盖与 warning、状态快照的 `aiOwnerPeers`/`aiAnswerAllowlist`/`aiPhonePeers` 字段，以及联系人改号时三开关（含配置项）整体迁移并覆盖目标旧状态、删除联系人清理三开关、撞号/不存在 id 被拒绝且不产生孤立开关。

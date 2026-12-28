@@ -16,8 +16,8 @@ Host（DSH）
 ├─ lib/app/http/routes.js  把 Fetch / WebSocket 路由注册到宿主（传输适配）
 ├─ approval/request 前置监听器 ── lib/conversation/approval/phone-bridge.js（lib/app/host/runtime.js 注册）
 ├─ user-questions/request 前置监听器 ── lib/conversation/dialogue/question-bridge.js（lib/app/host/runtime.js 注册）
-├─ 技能：lib/conversation/skills/runtime-skills.js（notify / confirm / complete）
-└─ 工具：lib/conversation/tools/notify.js、lib/conversation/dialogue/tools.js
+├─ 技能：lib/conversation/skills/runtime-skills.js（notify / confirm / complete / transfer）
+└─ 工具：lib/conversation/tools/notify.js、lib/conversation/tools/transfer.js、lib/conversation/dialogue/tools.js
 
 Web Client
 └─ client.js（生成产物，单文件 UMD；scripts/build-client.mjs 按 src/client/manifest.json 拼接 src/client/<功能>/*.js）
@@ -63,8 +63,9 @@ Web Client 源码位于 `src/client/<功能>/<文件>.js`，不保留数字/排�
 | `lib/telephony/phone/auto-answer.js` | `AiAutoAnswerCoordinator`：只管理来电自动接听的判定时点、延迟定时器、重复接听保护与清理；通过注入的 `answer()` 回到 `SipPhoneService`，共用同一路并发闸门 |
 | `lib/telephony/phone/http.js` | 软电话 HTTP 适配：`/state`（`parsePhoneStateQuery` 校验 section、解析并收敛分页/搜索参数，未知 section 返回 400）、`/action`、音频上行/长轮询的请求解析、统一 JSON 响应与 handler 工厂 |
 | `lib/telephony/phone/media-bridge.js` | `CallMediaBridge`：浏览器 8 kHz PCM16 与 `SipNotifier.sendCallAudio()`/`call-audio` 事件互转；HTTP 上行与长轮询下行供面板使用，并保留基于 `ws` 的 `/api/sip-notify/media` 可选 WebSocket 通道（单帧上限 256 KiB）；收到 `live-call` ended 时立即丢弃该通话的内存队列并唤醒挂起轮询，挂断后不保留 callId 条目；`close()` 对所有挂起长轮询走 `finish(null)` 清除超时定时器并立即终止页面连接；音频不落盘 |
-| `lib/conversation/skills/runtime-skills.js` | 三个内置技能的 `name`、`description`、`whenToUse`、`invocation` 与提示词正文 |
+| `lib/conversation/skills/runtime-skills.js` | 四个内置技能的 `name`、`description`、`whenToUse`、`invocation` 与提示词正文 |
 | `lib/conversation/tools/notify.js` | `sip_notify` 工具定义与执行：校验、TTS、SIP 播放、可选回复识别、结果渲染 |
+| `lib/conversation/tools/transfer.js` | `sip_transfer` 工具定义与执行：`aiTransferEnabled`/活跃通话/参数校验，委托 `SipPhoneService.transfer()` 发起 REFER，等待 NOTIFY 终态与结果渲染 |
 | `lib/conversation/dialogue/templates.js` | 默认选项、默认配置（`DIALOGUE_DEFAULTS`）、模板变量校验/渲染、口播稿构造与长度上限、三类电话的概述预算计划、审批原因裁剪与文案回退 |
 | `lib/conversation/dialogue/inputs.js` | `question` / `result` 归一化；`options` 归一化、ID 生成与重复/保留值校验 |
 | `lib/conversation/dialogue/classifier.js` | DSH `llm` 服务与模型路由解析、provider 预检、分类输入构造、流式响应读取、严格 JSON 解析与置信度阈值 |
@@ -102,7 +103,7 @@ Web Client 源码位于 `src/client/<功能>/<文件>.js`，不保留数字/排�
 - 审批监听器只在 `ctx.on` 存在时注册，使用 `{ prepend: true }`；`approvalPhoneEnabled` 为 `false` 时它直接调用 `next()` 且不改写请求对象。
 - 提问电话兜底监听器同样只在 `ctx.on` 存在时注册，挂在 `user-questions/request` 上并使用 `{ prepend: true }`；`decisionEnabled` 为 `false`、配置无效或请求不适合电话作答时直接委托 `next()` 且不改写请求对象。开启后先让原生桌面提问卡显示，宽限期 `decisionPhoneDelayMs` 到期仍无人回答才拨号；电话明确选中的选项会映射回 DSH 原始选项 label，失败则以错误结束而不伪造答案。
 - 技能通过 `ctx.get('skills') ?? ctx.skills` 获取，缺失时跳过注册，不影响工具；每个技能经 `ctx.effect(() => skills.register(skill))` 登记。
-- 三个工具定义始终注册（开关关闭时由工具自身或服务在拨号前拒绝）。
+- 四个工具定义（`sip_notify`、`sip_ask_decision`、`sip_notify_completion`、`sip_transfer`）始终注册（开关关闭时由工具自身或服务在拨号/转接前拒绝）。
 
 ### 配置数据流
 

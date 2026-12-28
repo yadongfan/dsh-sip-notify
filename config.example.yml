@@ -100,7 +100,7 @@
     # aiDelayedAnswerEnabled: false   # 未接自动转 AI 接听（实时通话模式生效；AI 模式始终立即接听）
     # aiDelayedAnswerSec: 15          # 实时通话模式开启后先振铃等待的秒数（3–120）
     # aiReceptionPrompt: ""           # 留空使用内置默认设定；最长 4000 字
-    # aiTransferEnabled: true         # 允许 AI 客户接待按对方明确要求把当前通话盲转到分机（REFER）
+    # aiTransferEnabled: true         # 允许 AI 客户接待/机主任务/sip_transfer 工具按明确要求把当前通话盲转到分机（REFER）
     # aiTransferTargets: ""           # 允许转接的分机号白名单（1–10 位数字，逗号分隔）；留空不限数字分机
     # aiReplyMaxChars: 60             # 20–200
     # aiSmsReplyMaxChars: 300         # AI 短信回复字数上限（20–1000），发送时再与 smsMaxChars 取较小值
