@@ -89,8 +89,11 @@
         rtpPortMax: text(config.rtpPortMax ?? 16100),
         // 三个电话功能默认关闭，只有明确为 true 才开启；对话字段缺失时回退共享默认值。
         decisionEnabled: config.decisionEnabled === true,
+        decisionRingOnly: config.decisionRingOnly === true,
         completionNotifyEnabled: config.completionNotifyEnabled === true,
+        completionRingOnly: config.completionRingOnly === true,
         approvalPhoneEnabled: config.approvalPhoneEnabled === true,
+        approvalRingOnly: config.approvalRingOnly === true,
         decisionMaxTurns: text(config.decisionMaxTurns ?? DIALOGUE_DEFAULTS.decisionMaxTurns),
         decisionModelProvider: text(config.decisionModelProvider ?? DIALOGUE_DEFAULTS.decisionModelProvider),
         decisionModel: text(config.decisionModel ?? DIALOGUE_DEFAULTS.decisionModel),
@@ -364,8 +367,11 @@
       set('register', draft.register !== false);
       set('recognizeSpeech', draft.recognizeSpeech !== false);
       set('decisionEnabled', draft.decisionEnabled === true);
+      set('decisionRingOnly', draft.decisionRingOnly === true);
       set('completionNotifyEnabled', draft.completionNotifyEnabled === true);
+      set('completionRingOnly', draft.completionRingOnly === true);
       set('approvalPhoneEnabled', draft.approvalPhoneEnabled === true);
+      set('approvalRingOnly', draft.approvalRingOnly === true);
       set('tlsVerify', draft.tlsVerify !== false);
       set('tlsCaFile', text(draft.tlsCaFile).trim());
       set('tlsServerName', text(draft.tlsServerName).trim());

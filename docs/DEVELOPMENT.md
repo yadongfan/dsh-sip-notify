@@ -21,8 +21,8 @@ npm run check
 
 | 文件 | 覆盖内容 |
 |---|---|
-| `test/notify.test.js` | 音频重采样/抗混叠/响度/WAV、RTP 20 ms 绝对节拍、配置与密码校验、`Config` schema、volatile 配置重读、小米 MiMo TTS 配置校验/请求形状/WAV 解码/取消与错误路径、连接参数变化重建 SIP 栈、启动预热注册与退避清理、SIP 注册认证、注册过期补注册、旧栈迟到响应防护、续期退避与清理、服务器断流作废注册并立即重注册、403 重注册后仅重试一次（含二次失败继续报错）、注册流保活/非注册空闲回收、vendored TCP 断流上报、呼叫日志 JSONL 追加/路径切换/失败隔离/卸载清理/元数据脱敏、日志尾部读取/大日志逆序分块分页（损坏行/超长行/越界/事件过滤）与只读 HTTP 路由、直接 INVITE、无人接听取消、TLS + SRTP、Opus/G.722/PCMU 双向媒体、回复识别、同一通电话两轮对话、SNI 与 TLS 失败处理、入站 INVITE 振铃/接听（含启动后未外呼即可接听、Opus-only 与 PCMA+SDES-SRTP 协商）、未接通来电（拒接/超时/主叫取消）与未接通外呼（本地取消/对端拒接/忙线/无法接通/503 真失败）的呼叫记录分类与 `missed-call` 事件、实时外呼 PCMU RTP、AI 外呼播报原文/转写日志、SIP MESSAGE 收发与中文编码、实时外呼挂断后对端无最终响应时本地清理待决对话 |
-| `test/dialogue.test.js` | 对话默认值/校验、选项归一化、模板变量与字数、LLM 分类解析与路由、两轮澄清、不明确/静音/ASR/模型失败、完成通知、长/英文确认问题与完成结果概述/翻译、审批原因概述与失败回退、审批电话结果映射、宽限期、取消与忙线桥接、裁决后撤回桌面待审批提示 |
+| `test/notify.test.js` | 音频重采样/抗混叠/响度/WAV、RTP 20 ms 绝对节拍、配置与密码校验、`Config` schema、volatile 配置重读、小米 MiMo TTS 配置校验/请求形状/WAV 解码/取消与错误路径、连接参数变化重建 SIP 栈、启动预热注册与退避清理、SIP 注册认证、注册过期补注册、旧栈迟到响应防护、续期退避与清理、服务器断流作废注册并立即重注册、403 重注册后仅重试一次（含二次失败继续报错）、注册流保活/非注册空闲回收、vendored TCP 断流上报、呼叫日志 JSONL 追加/路径切换/失败隔离/卸载清理/元数据脱敏、日志尾部读取/大日志逆序分块分页（损坏行/超长行/越界/事件过滤）与只读 HTTP 路由、直接 INVITE、无人接听取消、TLS + SRTP、Opus/G.722/PCMU 双向媒体、回复识别、同一通电话两轮对话、仅响铃呼叫（接通静默挂断不发送 RTP、振铃超时按已送达返回）、SNI 与 TLS 失败处理、入站 INVITE 振铃/接听（含启动后未外呼即可接听、Opus-only 与 PCMA+SDES-SRTP 协商）、未接通来电（拒接/超时/主叫取消）与未接通外呼（本地取消/对端拒接/忙线/无法接通/503 真失败）的呼叫记录分类与 `missed-call` 事件、实时外呼 PCMU RTP、AI 外呼播报原文/转写日志、SIP MESSAGE 收发与中文编码、实时外呼挂断后对端无最终响应时本地清理待决对话 |
+| `test/dialogue.test.js` | 对话默认值/校验、选项归一化、模板变量与字数、LLM 分类解析与路由、两轮澄清、不明确/静音/ASR/模型失败、完成通知、电话确认/完成/审批仅响铃模式（不概述/不合成/不收音/不判定，确认不产生选择且提问桥保持桌面提问卡，审批始终 `unavailable`）、长/英文确认问题与完成结果概述/翻译、审批原因概述与失败回退、审批电话结果映射、宽限期、取消与忙线桥接、裁决后撤回桌面待审批提示 |
 | `test/plugin.test.js` | 三个开关默认关闭、四个工具/四个技能/前置审批监听器注册、关闭时拒绝、关闭时委托、呼叫日志/状态/动作路由注册与真实注册快照字段、状态路由 section 校验与分页/搜索参数收敛、`SipPhoneService` 总览/分页/shell 集成与不含备注的 contactHints、媒体桥双向 PCM 转发与挂断清理音频队列/长轮询、手机服务 403 重注册重试一次、运行期未接来电列表与 `ack-missed` 确认/去重、`sip_transfer` 工具开关/活跃通话/参数校验与 NOTIFY 终态判定 |
 | `test/contact.test.js` | `ContactStore` 字段/长度/号码校验、新增编辑删除与号码唯一性、磁盘重建与损坏/缺失文件回退，`mergeContacts` 保留配置别名并叠加联系人资料，`SipPhoneService` 的 `contact-save`/`contact-delete` 动作、快照合并、拨号按联系人号码解析、`aiAnswerScope: "contacts"` 认联系人档案、不写回 `recipients`，以及 5000 条联系人下默认分页/搜索/越界/超大 limit/负数参数收敛 |
 | `test/ai-mode.test.js` / `test/ai-reception.test.js` | AI 配置默认值与枚举/范围校验、`aiWorkspaceDir` 默认目录与绝对路径校验、会话标题按客户名+号码生成且保留号码/限制 UTF-8 字节、客户通话转写种子事件顺序与未回复错误收尾、无客户语音/失败通话与通话记录头种子、启动回填遗漏通话并挂接历史孤立会话（幂等、不抢占其它工作区已记账会话）、客户通话写入工作区并回填 `dshSessionId`、机主会话在配置工作区打开并写入标题、接听范围（全部/联系人/白名单/机主）、振铃即触发 `incoming-call` 与立即 AI 接听、AI 模式即使开启延迟开关仍立即接听、状态快照在 AI 模式标记 `aiAutoAnswer`/`aiAutoAnswerDelayMs: 0`、实时通话模式开启延迟时标记等待秒数、实时通话延迟转 AI 的等待/手动接听取消/结束清理/切到 AI 模式立即接听/最新范围复核与超时上限、AI 电话两级静音/自适应 VAD/pre-roll/短句续说保护（软静音探测、残句合并、明确短回答不误伤）与 `captureReply` 前摇音频不参与 VAD、客户接待多轮概要与会话记忆隔离、客户记忆注入选择（AI 档案优先、手记新的优先、1200 字预算、最近 3 通概要）与快照里生效/超出预算口径、`parseOrganizedMemory` 校验非空/清理空白/≤800 字、AI 记忆整理预览不落盘/审批式应用/stale 签名拒绝/撤销与编辑后不可撤销/仅手记超 500 字拒绝、多轮助手历史按 DSH Message 契约携带 model 来源（严格模拟 `llm.stream()` 的 `message.source.replayState` 读取，回归助手消息缺 `source` 导致模型回复失败）、固定问候语 TTS 缓存与音色变更失效、机主任务超时诊断与可配置单轮预算、机主任务执行中等待提示语+等待音、道别/挂断意图识别与否定/任务请求防误判、机主通话道别后不再调用 agent 并主动挂断、失败记录 `failure` 上下文、通话结束立即中止在途 TTS/机主 agent 并释放运行表（不再合成挂断后收尾语），以及 `stateView()` 会话摘要/当前会话通话分页、缺失会话与越界/非法分页边界 |
@@ -50,7 +50,7 @@ npm run check
 
 1. `lib/core/config/config-schema.js`：声明字段、类型、默认值、数值范围、`.volatile()`。
 2. `lib/core/config/config.js`：`DEFAULTS`、`normalizeConfig()` 的解析/校验/返回字段；若涉及对话默认值，改 `lib/conversation/dialogue/templates.js` 的 `DIALOGUE_DEFAULTS`。
-3. `src/client/`：`i18n/locale.js` 的 `zh`/`en` 词典、`config/defaults.js` 的 `DIALOGUE_DEFAULTS` 副本与数值范围、`config/draft.js` 的 `makeDraft()`/`validateDraft()`/`buildOperations()`，以及 `config/form.js` 中表单控件在 `CONFIG_TABS` 里所属的分类页签（连接与账号/通知对象/通话与短信/语音合成/语音识别/AI 电话/高级）；改完运行 `npm run build:client`。
+3. `src/client/`：`i18n/locale.js` 的 `zh`/`en` 词典、`config/defaults.js` 的 `DIALOGUE_DEFAULTS` 副本与数值范围、`config/draft.js` 的 `makeDraft()`/`validateDraft()`/`buildOperations()`，以及 `config/form.js` 中表单控件在 `CONFIG_TABS` 里所属的分类页签（连接与账号/通知对象/通话与短信/语音合成/语音识别/AI 电话/高级）；「AI 电话」页内再分「基本」与「高级」两个子页签（基本：功能开关、各功能的语音/仅响铃方式、审批收件人与 AI 接听常用项；高级：判定模型与阈值、口播模板、对话节奏与机主任务参数），改完运行 `npm run build:client`。
 4. `test/client.test.js`、`test/dialogue.test.js`、`test/plugin.test.js` 中对应的默认值/校验/保存测试。
 5. `README.md` 配置字段表、`config.example.yml`（示例需要时），以及受影响的 `docs/` 文档。
 
@@ -67,7 +67,8 @@ npm run check
 
 - 结果语义的源头在 `DialogueService`（`askDecision` / `askDecisions` / `askApproval` / `notifyCompletion`）、`lib/conversation/approval/phone-bridge.js` 和 `lib/conversation/dialogue/question-bridge.js`。
 - 必须保持的不变量：
-  - 三个开关默认关闭，关闭时不拨号；
+  - 三个开关与 `decisionRingOnly`、`completionRingOnly`、`approvalRingOnly` 默认关闭，关闭时不拨号；
+  - 仅响铃模式不概述、不合成、不播报、不收音、不判定：`decisionRingOnly` 只提醒回桌面处理，返回 `status:"rung"` 且不产生选择结果，普通提问的桌面提问卡保持等待；`completionRingOnly` 接通后静默挂断，振铃超时仍返回 `status:"rung"`/`answered:false` 视为送达；`approvalRingOnly` 始终返回 `unavailable`（fail-closed），不得放行、拒绝或撤回桌面审批提示；
   - 校验失败、未登记收件人、缺少模型/STT/TTS 服务、概述后仍超长都在合成或拨号前失败；问题/结果/审批原因超长或以英文为主时只先做概述/翻译，对外返回原始 `question`/`result`，不改变选项、判定或授权语义；
   - 只有分类器返回明确选项且置信度达标才是 `confirmed` / `allowed-once`；
   - 识别失败、分类失败、`unclear`、电话未接通/忙线都不能放行；

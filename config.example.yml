@@ -64,8 +64,11 @@
 
     # ── 电话确认 / 完成通知 / 审批电话（三个独立开关，默认全关）───
     # decisionEnabled: false
+    # decisionRingOnly: false        # 电话确认仅响铃提醒，不播报/不收音/不判定（不产生选择结果）
     # completionNotifyEnabled: false
+    # completionRingOnly: false      # 完成通知仅响铃提醒，不概述/不合成/不播报
     # approvalPhoneEnabled: false
+    # approvalRingOnly: false        # 审批电话仅响铃提醒，不收音/不判定（始终 fail-closed）
 
     # ── 短语音设置 ────────────────────────────────────────────────
     # decisionMaxTurns: 2             # 1–2；每道题最多轮数，多题在同一通电话里逐题询问

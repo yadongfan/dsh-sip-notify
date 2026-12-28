@@ -1,14 +1,14 @@
 # DSH SIP 通话与语音通知
 
-把 SIP 电话接入 DeepSeek Harness 的 Host + Client 插件：默认复用 DSH 的 `textToSpeech` 把文字合成语音，也可在设置中切换为小米 MiMo-V2.5-TTS（填写自己的 API Key），经 SIP/RTP 呼出；需要时采集对方回复，交给 DSH `speechToText` 转写，或用 DSH `llm` 对带选项的电话确认做归类并概述/翻译过长的口播内容。左侧面板提供拨号盘、来电接听/拒接、浏览器实时双向语音、AI 语音接听/播报、**联系人档案**（号码 → 姓名/公司/备注）、通话记录和基于 SIP MESSAGE 的短信会话（含未读角标与全局未接来电/新短信提醒）；联系人卡片操作栏在删除按钮后、以及编辑联系人表单里都提供「AI接管设置」的三个紧凑状态开关（机主 / AI 短信 / AI 电话），与设置里的机主号码、白名单号码联动：机主始终由 AI 接听电话并自动回复短信（短信进入机主任务会话），AI 短信按号码自动回复客户或机主短信并与电话共享客户会话与记忆，AI 电话决定该号码的来电是否由 AI 接听；短信会话头部只显示可点击的姓名/号码链接，点击跳到联系人设置，不再重复一套开关。号码在拨号盘、通话记录、短信会话、来电弹窗与 AI 会话中出现时都会带上对应的客户资料。左侧“SIP 通话”入口会按当前接听模式切换图标（实时通话为听筒 + 声波，AI 模式为听筒 + 星芒），展开侧栏时标题文字后紧跟弱化的小号当前模式状态（小圆点 + 小字），收起侧栏时同一枚状态点叠在图标右上角；有未接来电、未查看的短信或待处理 AI 会话时状态点变红（不再叠加额外红点）。支持 SIP over UDP/TCP/TLS、SDES-SRTP 和可视化配置。
+把 SIP 电话接入 DeepSeek Harness 的 Host + Client 插件：默认复用 DSH 的 `textToSpeech` 把文字合成语音，也可在设置中切换为小米 MiMo-V2.5-TTS（填写自己的 API Key），经 SIP/RTP 呼出；需要时采集对方回复，交给 DSH `speechToText` 转写，或用 DSH `llm` 对带选项的电话确认做归类并概述/翻译过长的口播内容；电话确认、任务完成通知与审批电话均可设为仅响铃提醒、不播报语音。左侧面板提供拨号盘、来电接听/拒接、浏览器实时双向语音、AI 语音接听/播报、**联系人档案**（号码 → 姓名/公司/备注）、通话记录和基于 SIP MESSAGE 的短信会话（含未读角标与全局未接来电/新短信提醒）；联系人卡片操作栏在删除按钮后、以及编辑联系人表单里都提供「AI接管设置」的三个紧凑状态开关（机主 / AI 短信 / AI 电话），与设置里的机主号码、白名单号码联动：机主始终由 AI 接听电话并自动回复短信（短信进入机主任务会话），AI 短信按号码自动回复客户或机主短信并与电话共享客户会话与记忆，AI 电话决定该号码的来电是否由 AI 接听；短信会话头部只显示可点击的姓名/号码链接，点击跳到联系人设置，不再重复一套开关。号码在拨号盘、通话记录、短信会话、来电弹窗与 AI 会话中出现时都会带上对应的客户资料。左侧“SIP 通话”入口会按当前接听模式切换图标（实时通话为听筒 + 声波，AI 模式为听筒 + 星芒），展开侧栏时标题文字后紧跟弱化的小号当前模式状态（小圆点 + 小字），收起侧栏时同一枚状态点叠在图标右上角；有未接来电、未查看的短信或待处理 AI 会话时状态点变红（不再叠加额外红点）。支持 SIP over UDP/TCP/TLS、SDES-SRTP 和可视化配置。
 
 | 能力 | 入口 | 默认状态 |
 |---|---|---|
 | 普通语音通知（可选识别一次语音回复） | 工具 `sip_notify`、技能 `/sip-phone-notify` | 始终可用 |
-| 带选项的电话确认，单题同一通电话最多两轮；普通 `ask_user_question`（一题或多题，每题单选）无人回答时自动电话兜底，多题在同一通电话逐题询问 | 工具 `sip_ask_decision`、`user-questions/request` 监听器、技能 `/sip-phone-confirm` | 需开启 `decisionEnabled` |
-| 任务完成后的单向简报 | 工具 `sip_notify_completion`、技能 `/sip-phone-complete` | 需开启 `completionNotifyEnabled` |
+| 带选项的电话确认（可选仅响铃提醒），单题同一通电话最多两轮；普通 `ask_user_question`（一题或多题，每题单选）无人回答时自动电话兜底，多题在同一通电话逐题询问 | 工具 `sip_ask_decision`、`user-questions/request` 监听器、技能 `/sip-phone-confirm` | 需开启 `decisionEnabled`；仅响铃需再开启 `decisionRingOnly` |
+| 任务完成后的单向简报（可选仅响铃、不播报） | 工具 `sip_notify_completion`、技能 `/sip-phone-complete` | 需开启 `completionNotifyEnabled`；仅响铃需再开启 `completionRingOnly` |
 | 当前实时通话盲转（REFER） | 工具 `sip_transfer`、技能 `/sip-phone-transfer`、软电话活跃通话条 | 工具需开启 `aiTransferEnabled`（默认开启）；软电话按钮不受该开关影响；受 `aiTransferTargets` 白名单约束 |
-| 权限审批电话兜底（含 Auto review 的待用户授权请求） | `approval/request` 监听器 | 需开启 `approvalPhoneEnabled` |
+| 权限审批电话兜底（含 Auto review 的待用户授权请求；可选仅响铃提醒） | `approval/request` 监听器 | 需开启 `approvalPhoneEnabled`；仅响铃需再开启 `approvalRingOnly` |
 | 软电话拨号、来电接听、实时双向语音、AI 语音接听/播报、通话转接（REFER 盲转） | 左侧 **SIP 通话** 面板 | 默认启用（`inboundEnabled`/`smsEnabled`） |
 | SIP MESSAGE 短信收发与本地会话记录 | 左侧 **SIP 通话** → **短信** | 默认启用，需要 SIP 服务器支持 MESSAGE |
 | 「AI接管设置」三个开关（机主 / AI 短信 / AI 电话），按号码决定 AI 是否接管电话与短信，并与设置里的机主号码、白名单号码联动 | 左侧 **SIP 通话** → **联系人** 卡片操作栏（删除按钮后）或编辑表单；短信会话头部点击姓名/号码跳到联系人设置 | AI 电话随接听范围（默认全部来电）与白名单；AI 短信默认关闭；机主默认无。改号时三个开关整体跟随联系人，删除联系人时一并清除。短信需要 SIP 服务器支持 MESSAGE |
@@ -50,7 +50,7 @@ npm ci
 1. 打开 DSH 的 **Plugins → SIP 语音通知 → 配置**。
 2. 填写 `server`、`port`、`transport`、`username`、`password`，并在“通知对象”中登记至少一个“别名 → 号码/分机号”。只登记一个对象时可省略默认通知对象。
 3. 需要加密时把传输方式设为 `tls`，按需打开 `srtp`、配置 CA 或客户端证书。
-4. 按需打开“电话确认”“启用任务完成通知”“启用权限审查电话确认”，调整宽限期、判定模型与口播模板。
+4. 按需打开“电话确认”“启用任务完成通知”“启用权限审查电话确认”，并在各自的方式里选择“语音”或“仅响铃提醒”；宽限期、判定模型与口播模板可在「AI 电话 → 高级」调整。
 5. 想节省语音合成费用时，在 **语音合成** 页把“语音合成引擎”切到 **小米 MiMo TTS**，填入小米 API Key 并选择模型/音色。
 6. 保存后直接在新对话中让 Agent 使用工具，或输入 `/sip-phone-notify`、`/sip-phone-confirm`、`/sip-phone-complete`、`/sip-phone-transfer` 技能。
 
@@ -78,7 +78,7 @@ npm ci
 
 ### 可视化表单
 
-配置页由 `client.js` 通过 `plugins.row.config` 插槽注册，同时在 DSH 原生设置里注册 `settings.section` 的 **SIP 设置** 分区；表单字段与 Host 的 `Config` schema 对应，并按“连接与账号”“通知对象”“通话与短信”“语音合成”“语音识别”“AI 电话”“高级”七个页签分类展示（TLS 字段仍在选择 TLS 时出现，语音合成包含引擎、小米 MiMo TTS 参数与合成超时，语音识别包含回复识别开关与监听/静音超时，高级页再分密码来源、呼叫日志、网络与端口、超时与节奏）。表单自身保留纵向滚动条，页面左侧是分类导航，底部是文档流末尾的保存栏与未保存/已保存状态，不会悬浮遮挡设置项；密码框可临时切换显示。保存使用 DSH 配置接口并带 revision 冲突检查；Host 侧还会再次做规范化校验，因此表单校验和 Host 规则不一致的草稿不会被静默写入。客户端还通过 `sidebar.panellist` 与 `main` 插槽在左侧导航注册“SIP 通话”入口，点击后显示拨号、通话记录、短信与设置面板；右上角齿轮直接在当前面板打开同一套 SIP 设置视图（读取 `configForms.get('sip-notify')`，与插件行配置页、原生设置分区共用控制器），不再依赖插件页导航。面板标题区只保留一枚状态药丸（格式为「模式 · 连接状态」），按 Host 返回的真实注册快照显示“就绪”“注册中”“未连接”或“未配置”，并以绿/琥珀/红区分连接状态，不再在栈未启动或注册未成功时固定显示“就绪”；拨号页模式卡不再重复显示“当前模式”角标。
+配置页由 `client.js` 通过 `plugins.row.config` 插槽注册，同时在 DSH 原生设置里注册 `settings.section` 的 **SIP 设置** 分区；表单字段与 Host 的 `Config` schema 对应，并按“连接与账号”“通知对象”“通话与短信”“语音合成”“语音识别”“AI 电话”“高级”七个页签分类展示（TLS 字段仍在选择 TLS 时出现，语音合成包含引擎、小米 MiMo TTS 参数与合成超时，语音识别包含回复识别开关与监听/静音超时，“AI 电话”页内再分“基本”和“高级”两个子页签：基本放功能开关、各功能的语音/仅响铃方式、审批收件人与 AI 接听常用项，高级放判定模型与阈值、口播模板、对话节奏与机主任务参数，高级页再分密码来源、呼叫日志、网络与端口、超时与节奏）。表单自身保留纵向滚动条，宽屏时页面左侧是分类导航，嵌入窄面板或窄窗口时保留左侧导航并收成图标轨（悬停显示分类名），右侧字段按实际宽度自动转为单列，开关子选项与复选框标题左对齐；底部是文档流末尾的保存栏与未保存/已保存状态，不会悬浮遮挡设置项；密码框可临时切换显示。保存使用 DSH 配置接口并带 revision 冲突检查；Host 侧还会再次做规范化校验，因此表单校验和 Host 规则不一致的草稿不会被静默写入。客户端还通过 `sidebar.panellist` 与 `main` 插槽在左侧导航注册“SIP 通话”入口，点击后显示拨号、通话记录、短信与设置面板；右上角齿轮直接在当前面板打开同一套 SIP 设置视图（读取 `configForms.get('sip-notify')`，与插件行配置页、原生设置分区共用控制器），不再依赖插件页导航。面板标题区只保留一枚状态药丸（格式为「模式 · 连接状态」），按 Host 返回的真实注册快照显示“就绪”“注册中”“未连接”或“未配置”，并以绿/琥珀/红区分连接状态，不再在栈未启动或注册未成功时固定显示“就绪”；拨号页模式卡不再重复显示“当前模式”角标。
 
 - 直接填写的 SIP 密码会以明文保存在 DSH profile 的插件配置中。不想落在这里时，留空 `password`，改用 DSH 凭据或密码文件。
 - 配置是根级 volatile 引用，每次操作都会重新读取。通知对象、文案、模板、开关和超时在下次操作时生效；`server`、端口、传输方式、TLS 身份、RTP 端口范围等建栈参数变化后，下一个操作会先停掉旧 SIP 栈再重建，正在进行的通话不受影响。插件装配完成后会立即建栈并按 `register` 注册（不等到第一次外呼），空闲时也保持服务器上的号码绑定可被叫；未配置 `server`/`username`，或 `register`、`inboundEnabled`、`smsEnabled` 全关时不预热。开启 `register` 时承载注册的 TLS/TCP 出站连接会保持存活（不按空闲回收），服务器连接断开即作废本地注册并尽快重新 REGISTER；启动注册、后台续期或断线重注册失败会按指数退避（1s 起、封顶 60s）重试，卸载时取消。关闭 `register` 后不再发送 REGISTER，但仍按入站/短信开关启动监听，出站流保留默认 120s 空闲回收。
@@ -135,8 +135,11 @@ npm ci
 | `tlsServerName` | 空（取 `server` 主机名） | 可选，TLS SNI 与证书主机名校验名；服务器地址是 IP、证书签给域名时填写 |
 | `tlsCertFile` / `tlsKeyFile` | 空 | 可选，双向 TLS 的客户端证书与私钥路径；必须同时填写 |
 | `decisionEnabled` | `false` | 是否启用电话确认：允许 `sip_ask_decision`，并在每题单选、2–6 个选项的普通 `ask_user_question`（一题或多题）桌面宽限期无人回答时自动拨打电话确认；多题在同一通电话里逐题询问 |
+| `decisionRingOnly` | `false` | 电话确认仅响铃提醒：开启后只拨号振铃提醒回桌面处理，不概述、不合成、不收音、不判定，返回 `status: 'rung'` 且不产生选择结果（不能当作确认）；普通 `ask_user_question` 的桌面提问卡继续等待桌面作答 |
 | `completionNotifyEnabled` | `false` | 是否启用 `sip_notify_completion` 完成通知 |
+| `completionRingOnly` | `false` | 完成通知仅响铃提醒：开启后接通即静默挂断，不概述、不合成、不播放语音；振铃超时未接听仍视为提醒已送达，结果 `status: 'rung'`、`answered: false` |
 | `approvalPhoneEnabled` | `false` | 是否启用权限审批电话兜底 |
+| `approvalRingOnly` | `false` | 审批电话仅响铃提醒：开启后只拨号振铃提醒回桌面处理，不概述、不合成、不收音、不判定，始终返回 `unavailable`（fail-closed）；审批电话桥仍先等待桌面结果 |
 | `decisionMaxTurns` | `2` | 确认电话每道题最多几轮，1–2；第二轮只在当前题回答不明确或未取得转写时追问。多题请求按题独立计数，整通电话最多 `decisionMaxTurns × 题数` 轮 |
 | `decisionPhoneDelayMs` | `15000` | 普通 `ask_user_question` 等待桌面回答的宽限期，0–120000 ms；`0` 表示立即尝试电话 |
 | `decisionModelProvider` / `decisionModel` | 空 | 判定所用 LLM；必须同时为空或同时非空。为空时跟随当前会话模型，再回退到 DSH 默认模型 |
@@ -293,13 +296,13 @@ npm ci
 
 参数：`question`（必填，适合口播的一句话）、`options`（可选，2–6 项；每项 `{ "label": "同意" }`，可选 `id` 和 `description`；省略时使用“同意/不同意”）、`recipient`（可选）。
 
-开启 `decisionEnabled` 后，插件还注册了 `user-questions/request` 前置监听器：普通 `ask_user_question` 若每道题都是单选、2–6 个合法选项且没有 `intent`（一题或多题均可），会先照常显示桌面提问卡；超过 `decisionPhoneDelayMs` 仍无人回答时，自动复用本工具的同一套电话确认流程，并把明确选中的原始选项写回 `ask_user_question`。单题调用 `askDecision()`；多题调用 `askDecisions()`，在同一通电话里按题目顺序逐题询问，每题各自最多两轮澄清，前一题明确选中后才播报下一题。桌面先回答则取消电话；电话先回答则撤下桌面提问卡。多选、无选项、自由文本、任一题选项非法或带 plan-review/approval 意图的请求仍只由桌面处理。`unclear`、识别/模型/线路失败会以错误结束该问题（多题时任一题未取得明确选项，整份请求以错误结束，不返回部分答案），不会被当作选项。
+开启 `decisionEnabled` 后，插件还注册了 `user-questions/request` 前置监听器：普通 `ask_user_question` 若每道题都是单选、2–6 个合法选项且没有 `intent`（一题或多题均可），会先照常显示桌面提问卡；超过 `decisionPhoneDelayMs` 仍无人回答时，自动复用本工具的同一套电话确认流程，并把明确选中的原始选项写回 `ask_user_question`。单题调用 `askDecision()`；多题调用 `askDecisions()`，在同一通电话里按题目顺序逐题询问，每题各自最多两轮澄清，前一题明确选中后才播报下一题。桌面先回答则取消电话；电话先回答则撤下桌面提问卡。开启 `decisionRingOnly` 后，宽限期到期只拨号响铃提醒，不播报也不收集选择，桌面提问卡保持等待；响铃结束后仍由桌面作答或外部取消收尾。多选、无选项、自由文本、任一题选项非法或带 plan-review/approval 意图的请求仍只由桌面处理。`unclear`、识别/模型/线路失败会以错误结束该问题（多题时任一题未取得明确选项，整份请求以错误结束，不返回部分答案），不会被当作选项。
 
 - `id` 可省略，插件按位置生成 `option_1`、`option_2`……；`id` 必须以字母开头、最长 32 个字符，不能重复，也不能使用保留值 `unclear`。
 - `label` 必填且不超过 60 个字符，不能重复；`description` 只给判定模型参考，不会朗读。
 - `question`、`options` 和最终口播稿都会做空白归一化；整个首轮/澄清口播稿超过 `shortSpeechMaxChars` 时，在合成和拨号前抛出错误。
 
-返回 `status: "confirmed" | "unclear" | "error"`。`confirmed` 时 `decision` 为 `{ id, label, confidence }`；`unclear` 或失败时 `decision` 为 `null`。另外包含 `recipient`、`question`、`options`（`id` 与 `label`）、`transcript`（最后一次转写）、`turns` 和通话概要字段（`callId`、`answeredAt`、`audioCodec`、`audioCodecId`、`audioMs`、`rtpPacketsSent`）。`turns` 每轮包含 `index`、`questionIndex`（多题时的题号，从 1 开始）、`audioMs`、`replyAudioMs`、`speechDetected`、`listenEndedReason`、`transcript`、`decisionId`、`confidence`，失败轮次还会带 `recognitionError` 或 `classificationError`。参数/模板校验失败会抛错；拨号、识别或模型调用阶段失败则返回 `status: "error"`、`ok: false` 和 `error` 文本。
+返回 `status: "confirmed" | "unclear" | "rung" | "error"`。`confirmed` 时 `decision` 为 `{ id, label, confidence }`；`unclear`、`rung` 或失败时 `decision` 为 `null`。开启 `decisionRingOnly` 时只响铃提醒，成功返回 `ok: true`、`status: "rung"`、`ringOnly: true`、`answered`（接听为 `true`，振铃超时未接听为 `false`）、`decision: null`、`transcript: null`、`turns: []` 与原始 `question`/`options`，不调用 TTS、STT 或 LLM。另外包含 `recipient`、`question`、`options`（`id` 与 `label`）、`transcript`（最后一次转写）、`turns` 和通话概要字段（`callId`、`answeredAt`、`audioCodec`、`audioCodecId`、`audioMs`、`rtpPacketsSent`）。`turns` 每轮包含 `index`、`questionIndex`（多题时的题号，从 1 开始）、`audioMs`、`replyAudioMs`、`speechDetected`、`listenEndedReason`、`transcript`、`decisionId`、`confidence`，失败轮次还会带 `recognitionError` 或 `classificationError`。参数/模板校验失败会抛错；拨号、识别或模型调用阶段失败则返回 `status: "error"`、`ok: false` 和 `error` 文本。
 
 只有明确选中某个选项才是 `confirmed`。`unclear`、静音、两轮失败或任何错误都不能当作同意，也不能作为有风险操作的授权依据。
 
@@ -307,7 +310,7 @@ npm ci
 
 参数：`result`（必填，来自真实任务结果的一两句摘要）、`recipient`（可选）。默认模板拼成 `{{recipient}}，任务已完成。{{result}}`，最终口播稿受 `shortSpeechMaxChars` 限制。
 
-成功返回 `ok: true`、`status: "played"`、`recipient`、`result`、`message`（最终口播稿）及通话概要字段；拨号或合成阶段失败返回 `ok: false`、`status: "error"` 和 `error`。它总是单向播放（`capture: false`），不接听、不判定，也不会在确认电话结束后自动触发。
+成功返回 `ok: true`、`status: "played"`、`recipient`、`result`、`message`（最终口播稿）及通话概要字段；拨号或合成阶段失败返回 `ok: false`、`status: "error"` 和 `error`。它总是单向播放（`capture: false`），不接听、不判定，也不会在确认电话结束后自动触发。开启 `completionRingOnly` 后不概述、不合成也不播放，成功返回 `ok: true`、`status: "rung"`、`ringOnly: true`、`answered`（接听为 `true`，振铃超时未接听为 `false`）、`message: ""` 与原始 `result`；振铃超时仍视为提醒已送达。
 
 ### `sip_transfer`
 
@@ -332,12 +335,13 @@ npm ci
 
 ## 电话确认与审批电话
 
-- **开关独立**：三个开关默认全部关闭。关闭时对应工具仍会注册给模型，但在执行前直接拒绝且不拨号；关闭审批电话时，`approval/request` handler 立即委托给下一个应答者。
-- **普通提问的电话兜底**：`decisionEnabled` 开启后，`ask_user_question` 的每题单选带选项请求（一题或多题）挂在 `user-questions/request` waterfall 最前面。插件先调用 `next()` 让原生提问卡显示，并启动 `decisionPhoneDelayMs` 宽限期；桌面先答则取消电话并采用桌面答案，到期无人回答才调用 `DialogueService.askDecision()`（单题）或 `DialogueService.askDecisions()`（多题）。电话取得全部题目的明确选项后，把各自的原始选项 label 作为 DSH 答案返回并中止下游派生 signal 撤回提问卡；任一题不明确或失败则以错误结束该问题，绝不伪造答案或返回部分答案。线路忙时让位桌面，不并发、不排队；多选、自由文本和特殊 `intent` 不接管。
+- **开关独立**：三个电话开关与 `decisionRingOnly`、`completionRingOnly`、`approvalRingOnly` 默认全部关闭。关闭时对应工具仍会注册给模型，但在执行前直接拒绝且不拨号；关闭审批电话时，`approval/request` handler 立即委托给下一个应答者。
+- **普通提问的电话兜底**：`decisionEnabled` 开启后，`ask_user_question` 的每题单选带选项请求（一题或多题）挂在 `user-questions/request` waterfall 最前面。插件先调用 `next()` 让原生提问卡显示，并启动 `decisionPhoneDelayMs` 宽限期；桌面先答则取消电话并采用桌面答案，到期无人回答才调用 `DialogueService.askDecision()`（单题）或 `DialogueService.askDecisions()`（多题）。电话取得全部题目的明确选项后，把各自的原始选项 label 作为 DSH 答案返回并中止下游派生 signal 撤回提问卡；任一题不明确或失败则以错误结束该问题，绝不伪造答案或返回部分答案。开启 `decisionRingOnly` 时只响铃提醒，不收集选择也不撤回桌面提问卡，继续等待桌面作答；线路忙时让位桌面，不并发、不排队；多选、自由文本和特殊 `intent` 不接管。
 - **同一通电话最多两轮（每题独立计数）**：第一轮不明确、静音、识别失败或未取得选项时，在同一通电话内继续播放当前题的澄清问句；当前题两轮后仍不明确就返回 `unclear`，不跳过该题进入下一题。多题按顺序在同一通电话里逐题询问，整通电话最多 `decisionMaxTurns × 题数` 轮。模型调用失败、SIP 通话失败等属于技术错误，不按 `unclear` 继续追问。
 - **判定模型**：分类器只接收问题/场景、选项（含说明）和按时间顺序的转写，不接收电话号码、SIP 密码或 TLS 密钥；输出被限制为 `{ "decisionId": "<选项 id 或 unclear>", "confidence": 0..1 }`。非法 JSON、未知选项、越界置信度会按技术错误处理；低于阈值的明确选项降级为 `unclear`。
 - **审批电话是审批应答器，不是审查器**：它挂在 DSH 的 `approval/request` waterfall 最前面，先调用 `next()` 让桌面/其它应答者处理，同时开始宽限期计时。宽限期内桌面给出明确结果就以桌面为准，不拨电话；无人回答才在宽限期结束后尝试电话。
 - **审批电话结果映射**：明确说“同意”返回一次性 `allowed-once`；明确说“不同意”返回 `rejected`；请求中止返回 `cancelled`；不明确、未接通、识别/模型失败、配置错误或电话忙返回 `unavailable`。`unavailable` 不是放行，电话桥会继续等桌面结果，或（桌面此前已返回 `unavailable` 时）返回 `unavailable`。
+- **仅响铃模式**：`decisionRingOnly` 开启后电话确认只响铃提醒回桌面处理，不播报问题、不收音、不判定，也不把结果当作确认；`completionRingOnly` 开启后完成通知只响铃提醒、不播报内容，接通即静默挂断；`approvalRingOnly` 开启后审批电话也只响铃提醒，始终返回 `unavailable`（fail-closed），不会放行或拒绝，桌面审批提示保持等待。三种仅响铃模式都不调用 TTS、STT 或 LLM。
 - **裁决后自动撤下桌面提示**：电话给出终态后，插件会中止交给下游审批转发链路的派生 signal，让桌面上仍在等待的审批提示自动关闭，无需再手动点一下；原始工具执行 signal 不会被中止。电话返回 `unavailable` 时不会撤下桌面提示。
 - **不覆盖审查器结论**：Auto review 的显式 deny、审查失败或会话 `never` 策略不会进入本插件的审批电话入口；插件只回答 DSH 已经发起的“本次是否允许”请求，不产生“始终允许”、持久化授权或审批策略修改。
 - **并发**：所有电话共用一个并发闸门。已有电话进行中时，普通/确认/完成工具直接报忙；审批请求与普通提问的电话兜底在宽限期结束时若发现线路忙，会放弃这次电话并交给桌面应答者，不会并发拨打或排队重试。

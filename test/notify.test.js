@@ -1907,6 +1907,62 @@ test('unanswered call is cancelled after the ring timeout', async () => {
   }
 });
 
+// 仅响铃：接通后不发送任何 RTP，直接静默挂断；日志带 ringOnly/answered，忙线标志复位。
+test('ring-only call sends no audio and hangs up silently after answer', async () => {
+  process.env[TEST_PASSWORD_REF] = TEST_PASSWORD;
+  const server = await startMockSipServer({ answerDelayMs: 10 });
+  const notifier = new SipNotifier({
+    config: testConfig(server, {
+      register: false,
+      rtpPortMin: 44600,
+      rtpPortMax: 44620,
+    }),
+    log: () => {},
+  });
+  try {
+    const result = await notifier.ring({ alias: '测试员', number: '1001' }, undefined, { kind: 'completion' });
+    assert.equal(result.ringOnly, true);
+    assert.equal(result.answered, true);
+    assert.equal(result.audioMs, 0);
+    assert.equal(result.rtpPacketsSent, 0);
+    assert.equal(server.stats.rtpPackets, 0);
+    assert.equal(server.stats.byes, 1);
+    assert.equal(notifier.busy, false);
+  } finally {
+    await notifier.dispose();
+    await server.close();
+    delete process.env[TEST_PASSWORD_REF];
+  }
+});
+
+// 仅响铃遇到振铃超时：取消待决 INVITE，但不当作技术失败，返回 answered:false 表示已响铃提醒。
+test('ring-only call treats ring timeout as a delivered alert', async () => {
+  process.env[TEST_PASSWORD_REF] = TEST_PASSWORD;
+  const server = await startMockSipServer({ answer: false });
+  const notifier = new SipNotifier({
+    config: testConfig(server, {
+      register: false,
+      ringTimeoutMs: 2000,
+      rtpPortMin: 44700,
+      rtpPortMax: 44720,
+    }),
+    log: () => {},
+  });
+  try {
+    const result = await notifier.ring({ alias: '测试员', number: '1001' }, undefined, { kind: 'approval' });
+    assert.equal(result.ringOnly, true);
+    assert.equal(result.answered, false);
+    assert.equal(result.audioMs, 0);
+    assert.ok(server.stats.cancels >= 1, 'a CANCEL should be sent');
+    assert.equal(server.stats.rtpPackets, 0);
+    assert.equal(notifier.busy, false);
+  } finally {
+    await notifier.dispose();
+    await server.close();
+    delete process.env[TEST_PASSWORD_REF];
+  }
+});
+
 // TLS 信令 + SDES-SRTP 媒体：用只读测试自签证书启动 TLS mock 服务器并开启 SRTP，
 // 客户端配置 tlsCaFile、tlsVerify=true 与 srtp=true；断言信令确实走 TLS、媒体经
 // AES_CM_128_HMAC_SHA1_80 加密后仍完整送达 300 ms 音频（15 帧、4800 字节解码 PCM），

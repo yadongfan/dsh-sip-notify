@@ -29,6 +29,9 @@
         scrollbar-width: thin;
         scrollbar-color: color-mix(in srgb, var(--dsw-alias-label-secondary) 48%, transparent) transparent;
         padding-right: 4px;
+        /* 设置页经常嵌在窄面板里，按容器宽度而不是浏览器窗口宽度做响应式排版。 */
+        container-type: inline-size;
+        container-name: sip-settings;
       }
       .sip-notify-config.sip-settings-form::-webkit-scrollbar {
         width: 10px;
@@ -112,7 +115,7 @@
       .sip-notify-config .sip-settings-main {
         display: flex;
         flex-direction: column;
-        gap: 14px;
+        gap: 16px;
         min-width: 0;
       }
       .sip-notify-config .sip-settings-intro {
@@ -124,58 +127,76 @@
       .sip-notify-config .sip-settings-pane {
         display: flex;
         flex-direction: column;
-        gap: 14px;
+        gap: 16px;
         min-width: 0;
       }
       .sip-notify-config .sip-card {
+        min-width: 0;
         border: 1px solid var(--sip-cfg-line);
         border-radius: 14px;
-        padding: 16px 18px;
+        padding: 18px 20px;
         background: var(--dsw-alias-bg-layer-1);
       }
       .sip-notify-config h4 {
-        margin: 0 0 12px;
+        margin: 0 0 14px;
         font-size: 14px;
         font-weight: 650;
         letter-spacing: -0.005em;
         color: var(--dsw-alias-label-primary);
       }
       .sip-notify-config .sip-subsection {
-        margin-top: 14px;
-        padding-top: 14px;
-        border-top: 1px dashed var(--sip-cfg-line);
+        margin-top: 16px;
+        padding-top: 16px;
+        border-top: 1px solid var(--sip-cfg-line);
       }
       .sip-notify-config .sip-subhead {
-        margin: 0 0 10px;
+        margin: 0 0 12px;
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 650;
         color: var(--dsw-alias-label-secondary);
       }
       .sip-notify-config .sip-section-desc {
-        margin: 0 0 12px;
+        margin: 0 0 14px;
         color: var(--dsw-alias-label-secondary);
         font-size: 12px;
         line-height: 1.6;
+        overflow-wrap: anywhere;
       }
       .sip-notify-config .sip-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-        gap: 12px;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+        gap: 14px 16px;
         align-items: start;
+        min-width: 0;
       }
       .sip-notify-config .sip-grid-single {
         grid-template-columns: minmax(0, 1fr);
       }
+      /* 复选框本身是一整张卡片，放进栅格时独占一行，避免和输入框错位。 */
+      .sip-notify-config .sip-grid > .sip-check {
+        grid-column: 1 / -1;
+      }
+      .sip-notify-config .sip-field-span {
+        grid-column: 1 / -1;
+        min-width: 0;
+      }
+      .sip-notify-config .sip-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-width: 0;
+      }
       .sip-notify-config .sip-field {
         display: flex;
         flex-direction: column;
-        gap: 5px;
+        gap: 6px;
         min-width: 0;
       }
       .sip-notify-config label {
         color: var(--dsw-alias-label-primary);
         font-weight: 550;
         font-size: 12px;
+        line-height: 1.45;
       }
       .sip-notify-config input[type="text"],
       .sip-notify-config input[type="password"],
@@ -184,6 +205,7 @@
         box-sizing: border-box;
         width: 100%;
         min-width: 0;
+        min-height: 36px;
         border: 1px solid var(--dsw-alias-border-l2);
         border-radius: 8px;
         padding: 8px 10px;
@@ -191,9 +213,14 @@
         color: var(--dsw-alias-label-primary);
         font: inherit;
         font-size: 13px;
+        line-height: 1.4;
         outline: none;
         resize: vertical;
         transition: border-color 0.15s ease, box-shadow 0.15s ease;
+      }
+      .sip-notify-config textarea {
+        min-height: 72px;
+        line-height: 1.55;
       }
       .sip-notify-config input:hover:not(:disabled),
       .sip-notify-config select:hover:not(:disabled),
@@ -229,13 +256,15 @@
         margin: 0;
         color: var(--dsw-alias-label-secondary);
         font-size: 11.5px;
-        line-height: 1.5;
+        line-height: 1.55;
+        overflow-wrap: anywhere;
       }
       .sip-notify-config .sip-check {
         display: flex;
         align-items: flex-start;
-        gap: 9px;
-        padding: 10px 12px;
+        gap: 10px;
+        min-width: 0;
+        padding: 11px 12px;
         border: 1px solid var(--sip-cfg-line);
         border-radius: 10px;
         background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, transparent);
@@ -245,9 +274,16 @@
       .sip-notify-config .sip-check:hover {
         border-color: var(--sip-cfg-line-strong);
       }
+      .sip-notify-config .sip-check:has(input:focus-visible) {
+        outline: 2px solid var(--sip-cfg-brand);
+        outline-offset: 2px;
+      }
       .sip-notify-config .sip-check:has(input:checked) {
         border-color: color-mix(in srgb, var(--sip-cfg-brand) 45%, var(--sip-cfg-line));
         background: color-mix(in srgb, var(--sip-cfg-brand) 6%, transparent);
+      }
+      .sip-notify-config .sip-check > span {
+        min-width: 0;
       }
       .sip-notify-config .sip-check input {
         flex: 0 0 auto;
@@ -260,11 +296,115 @@
         display: block;
         font-weight: 600;
         font-size: 12.5px;
+        line-height: 1.45;
         color: var(--dsw-alias-label-primary);
       }
       .sip-notify-config .sip-check .sip-hint {
         display: block;
         margin-top: 3px;
+      }
+      .sip-notify-config .sip-subtabs {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 4px;
+        width: 100%;
+        max-width: 360px;
+        padding: 4px;
+        border: 1px solid var(--sip-cfg-line);
+        border-radius: 12px;
+        background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, transparent);
+      }
+      .sip-notify-config .sip-subtab {
+        appearance: none;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        min-height: 34px;
+        padding: 6px 12px;
+        background: transparent;
+        color: var(--dsw-alias-label-secondary);
+        font: inherit;
+        font-size: 12.5px;
+        font-weight: 600;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+      }
+      .sip-notify-config .sip-subtab:hover {
+        color: var(--dsw-alias-label-primary);
+      }
+      .sip-notify-config .sip-subtab.active {
+        background: var(--dsw-alias-bg-base);
+        border-color: var(--sip-cfg-line);
+        color: var(--dsw-alias-label-primary);
+        box-shadow: 0 1px 2px color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+      }
+      .sip-notify-config .sip-subtab:focus-visible {
+        outline: 2px solid var(--sip-cfg-brand);
+        outline-offset: 2px;
+      }
+      .sip-notify-config .sip-advanced-hint {
+        margin: 0;
+        padding: 10px 14px;
+        border-left: 3px solid color-mix(in srgb, var(--sip-cfg-brand) 60%, transparent);
+        border-radius: 8px;
+        background: color-mix(in srgb, var(--sip-cfg-brand) 5%, transparent);
+      }
+      .sip-notify-config .sip-feature-list {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .sip-notify-config .sip-feature {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        border: 1px solid var(--sip-cfg-line);
+        border-radius: 12px;
+        background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, transparent);
+        overflow: hidden;
+        transition: border-color 0.15s ease, background 0.15s ease;
+      }
+      .sip-notify-config .sip-feature:has(> .sip-check input:checked) {
+        border-color: color-mix(in srgb, var(--sip-cfg-brand) 38%, var(--sip-cfg-line));
+        background: color-mix(in srgb, var(--sip-cfg-brand) 4%, transparent);
+      }
+      .sip-notify-config .sip-feature:has(> .sip-check input:disabled) {
+        opacity: 0.72;
+      }
+      .sip-notify-config .sip-feature > .sip-check {
+        padding: 12px 14px;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+      }
+      .sip-notify-config .sip-feature > .sip-check:hover,
+      .sip-notify-config .sip-feature > .sip-check:has(input:checked) {
+        border-color: transparent;
+        background: transparent;
+      }
+      .sip-notify-config .sip-feature > .sip-check:has(input:focus-visible) {
+        outline-offset: -3px;
+      }
+      /* 子选项与复选框文字左对齐：14px 内边距 + 15px 复选框 + 10px 间距。 */
+      .sip-notify-config .sip-feature-options {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 0 14px 14px calc(14px + 15px + 10px);
+        min-width: 0;
+      }
+      .sip-notify-config .sip-feature:has(> .sip-check input:not(:checked)) .sip-feature-options {
+        opacity: 0.68;
+      }
+      .sip-notify-config .sip-feature-fields {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+        gap: 12px 16px;
+        min-width: 0;
+      }
+      .sip-notify-config .sip-feature-options > .sip-field,
+      .sip-notify-config .sip-feature-fields > .sip-field {
+        max-width: 420px;
       }
       .sip-notify-config .sip-recipient-list {
         display: flex;
@@ -416,18 +556,31 @@
       }
       @media (max-width: 760px) {
         .sip-notify-config .sip-settings-shell {
-          grid-template-columns: minmax(0, 1fr);
-          gap: 12px;
+          grid-template-columns: 52px minmax(0, 1fr);
+          gap: 10px;
         }
         .sip-notify-config .sip-settings-nav {
-          position: static;
-          flex-direction: row;
-          overflow-x: auto;
+          position: sticky;
+          top: 8px;
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+          overflow: visible;
           padding: 5px;
+          border-radius: 12px;
         }
         .sip-notify-config .sip-settings-nav-item {
-          width: auto;
-          padding: 8px 10px;
+          width: 100%;
+          justify-content: center;
+          gap: 0;
+          padding: 10px 0;
+        }
+        .sip-notify-config .sip-settings-nav-label {
+          display: none;
+        }
+        .sip-notify-config .sip-settings-nav-icon {
+          width: 17px;
+          height: 17px;
         }
       }
       @media (max-width: 560px) {
@@ -445,6 +598,106 @@
         }
         .sip-notify-config .sip-settings-footer-actions .sip-btn {
           flex: 1 1 0;
+        }
+      }
+      /* 设置页会嵌在软电话等窄面板里，容器查询比视口媒体查询更贴近真实可用宽度。 */
+      @container sip-settings (max-width: 760px) {
+        .sip-notify-config .sip-settings-shell {
+          grid-template-columns: 52px minmax(0, 1fr);
+          gap: 10px;
+        }
+        .sip-notify-config .sip-settings-nav {
+          position: sticky;
+          top: 8px;
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+          overflow: visible;
+          padding: 5px;
+          border-radius: 12px;
+        }
+        .sip-notify-config .sip-settings-nav-item {
+          width: 100%;
+          justify-content: center;
+          gap: 0;
+          padding: 10px 0;
+        }
+        .sip-notify-config .sip-settings-nav-label {
+          display: none;
+        }
+        .sip-notify-config .sip-settings-nav-icon {
+          width: 17px;
+          height: 17px;
+        }
+      }
+      @container sip-settings (max-width: 560px) {
+        .sip-notify-config .sip-settings-shell {
+          grid-template-columns: 46px minmax(0, 1fr);
+          gap: 8px;
+        }
+        .sip-notify-config .sip-settings-nav {
+          padding: 4px;
+          border-radius: 11px;
+        }
+        .sip-notify-config .sip-settings-nav-item {
+          padding: 9px 0;
+        }
+        .sip-notify-config .sip-settings-main,
+        .sip-notify-config .sip-settings-pane {
+          gap: 12px;
+        }
+        .sip-notify-config .sip-card {
+          padding: 14px;
+          border-radius: 12px;
+        }
+        .sip-notify-config .sip-settings-footer {
+          padding: 10px 12px;
+          border-radius: 12px;
+          align-items: stretch;
+        }
+        .sip-notify-config .sip-settings-footer-actions {
+          width: 100%;
+          margin-left: 0;
+        }
+        .sip-notify-config .sip-settings-footer-actions .sip-btn {
+          flex: 1 1 0;
+        }
+        .sip-notify-config .sip-grid,
+        .sip-notify-config .sip-feature-fields,
+        .sip-notify-config .sip-recipient-row {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .sip-notify-config .sip-remove {
+          justify-self: start;
+        }
+        .sip-notify-config .sip-subtabs {
+          max-width: none;
+        }
+        .sip-notify-config .sip-feature-options > .sip-field,
+        .sip-notify-config .sip-feature-fields > .sip-field {
+          max-width: none;
+        }
+      }
+      @container sip-settings (max-width: 360px) {
+        .sip-notify-config .sip-settings-shell {
+          grid-template-columns: 42px minmax(0, 1fr);
+          gap: 6px;
+        }
+        .sip-notify-config .sip-card {
+          padding: 12px;
+        }
+        .sip-notify-config .sip-feature > .sip-check {
+          padding: 11px 12px;
+        }
+        .sip-notify-config .sip-feature-options {
+          padding: 0 12px 12px calc(12px + 15px + 10px);
+        }
+        .sip-notify-config .sip-settings-nav-item {
+          padding: 8px 0;
+        }
+        .sip-notify-config .sip-settings-nav-icon {
+          width: 16px;
+          height: 16px;
         }
       }
       .sip-call-log {

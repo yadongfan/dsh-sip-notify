@@ -174,8 +174,11 @@ function sampleValue(overrides = {}) {
     rtpPortMin: 16000,
     rtpPortMax: 16100,
     decisionEnabled: true,
+    decisionRingOnly: true,
     completionNotifyEnabled: false,
+    completionRingOnly: false,
     approvalPhoneEnabled: true,
+    approvalRingOnly: false,
     decisionMaxTurns: 2,
     decisionPhoneDelayMs: 12000,
     decisionModelProvider: '',
@@ -305,6 +308,7 @@ function renderConfigHtml(component, t, value = sampleValue(), extra = {}) {
     view: 'page',
     t,
     initialTab: extra.initialTab,
+    initialDialogueSection: extra.initialDialogueSection,
     form: {
       state: {
         status: 'ready',
@@ -548,31 +552,129 @@ test('selecting Xiaomi TTS requires an API key and saves the Xiaomi settings', a
   });
 });
 
-// 覆盖三个互相独立的电话功能开关与短语音配置区：
-// 断言开关、模型、置信度、收件人与四个模板字段的控件 id，模板须渲染为 textarea，
-// 审批收件人下拉的当前值应选中快照中的「值班」。
-test('configuration page exposes the three independent switches and short-speech settings', () => {
+// 「AI 电话」页签内分基本/高级：基本放开关、仅响铃模式、收件人与 AI 接听常用项；
+// 高级收拢判定模型、口播模板、对话节奏与机主任务参数，并断言两边互不混排。
+test('configuration page splits AI call settings into basic and advanced sub-tabs', () => {
   const { registered, dictionaries } = makePlugin();
   // 同上：用中文词典翻译，缺失 key 时回退到 key。
   const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
-  const html = renderConfigHtml(registered[0].component, t, sampleValue(), { initialTab: 'dialogue', revision: 6 });
-  assert.match(html, /电话确认、任务完成通知与自动审查/);
-  assert.match(html, /id="sip-notify-decisionEnabled"/);
-  assert.match(html, /id="sip-notify-completionNotifyEnabled"/);
-  assert.match(html, /id="sip-notify-approvalPhoneEnabled"/);
-  assert.match(html, /id="sip-notify-decisionModelProvider"/);
-  assert.match(html, /id="sip-notify-decisionModel"/);
-  assert.match(html, /id="sip-notify-decisionMinConfidence"/);
-  assert.match(html, /id="sip-notify-approvalRecipient"/);
-  assert.match(html, /id="sip-notify-decisionPromptTemplate"/);
-  assert.match(html, /自然对话节奏/);
+  const basic = renderConfigHtml(registered[0].component, t, sampleValue(), { initialTab: 'dialogue', revision: 6 });
+  assert.match(basic, /class="sip-subtabs"/);
+  assert.match(basic, /id="sip-dialogue-tab-basic"/);
+  assert.match(basic, /id="sip-dialogue-tab-advanced"/);
+  assert.match(basic, /id="sip-dialogue-tab-basic"[^>]*aria-selected="true"/);
+  // 开关子选项统一放进 feature-options，保证与复选框标题左对齐；
+  // 设置页同时按容器宽度做响应式排版，嵌入窄面板时不依赖浏览器视口宽度。
+  assert.equal((basic.match(/class="sip-feature-options"/g) || []).length, 4);
+  assert.match(basic, /\.sip-notify-config\.sip-settings-form\s*\{[^}]*container-type:\s*inline-size/);
+  assert.match(basic, /@container sip-settings \(max-width: 760px\)/);
+  assert.match(basic, /@container sip-settings \(max-width: 560px\)/);
+  // 窄面板保留左侧导航并收成图标轨，不把分类挪到内容上方。
+  assert.match(basic, /@media \(max-width: 760px\)[\s\S]*?grid-template-columns: 52px minmax\(0, 1fr\)/);
+  assert.match(basic, /@container sip-settings \(max-width: 760px\)[\s\S]*?grid-template-columns: 52px minmax\(0, 1fr\)/);
+  assert.match(basic, /@container sip-settings \(max-width: 560px\)[\s\S]*?grid-template-columns: 46px minmax\(0, 1fr\)/);
+  assert.match(basic, /\.sip-settings-nav-label\s*\{\s*display:\s*none;/);
+  assert.match(basic, /title="连接与账号"[^>]*aria-label="连接与账号"/);
+  assert.match(basic, /电话功能/);
+  for (const id of [
+    'decisionEnabled',
+    'decisionRingOnly',
+    'completionNotifyEnabled',
+    'completionRingOnly',
+    'approvalPhoneEnabled',
+    'approvalRingOnly',
+    'approvalRecipient',
+    'aiModeEnabled',
+    'aiAnswerScope',
+    'aiAnswerAllowlist',
+    'aiOwnerPeers',
+    'aiReceptionPrompt',
+    'aiTransferEnabled',
+  ]) {
+    assert.match(basic, new RegExp(`id="sip-notify-${id}"`), id);
+  }
+  // 基本设置不出现高级参数，避免一打开就是一堆模型/模板/毫秒数值。
+  for (const id of [
+    'decisionModelProvider',
+    'decisionModel',
+    'decisionMinConfidence',
+    'decisionPromptTemplate',
+    'aiGreetingDelayMs',
+    'aiSoftSilenceMs',
+    'aiOwnerSessionMode',
+    'aiWorkspaceDir',
+  ]) {
+    assert.doesNotMatch(basic, new RegExp(`id="sip-notify-${id}"`), id);
+  }
+  // 受控 select 的选中项应来自表单快照的 approvalRecipient。
+  assert.match(basic, /<option value="值班" selected="">值班<\/option>/);
+  // 完成通知开关未开启时，其方式下拉禁用；审批电话已开启，方式下拉可编辑。
+  assert.match(basic, /<option value="ring" selected="">仅响铃提醒（不语音确认）<\/option>/);
+  assert.doesNotMatch(basic, /id="sip-notify-decisionRingOnly"[^>]*disabled=""/);
+  assert.match(basic, /id="sip-notify-completionRingOnly"[^>]*disabled=""/);
+  assert.doesNotMatch(basic, /id="sip-notify-approvalRingOnly"[^>]*disabled=""/);
+
+  const advanced = renderConfigHtml(registered[0].component, t, sampleValue(), {
+    initialTab: 'dialogue',
+    initialDialogueSection: 'advanced',
+    revision: 6,
+  });
+  assert.match(advanced, /id="sip-dialogue-tab-advanced"[^>]*aria-selected="true"/);
+  assert.match(advanced, /判定模型与阈值/);
+  assert.match(advanced, /自然对话节奏/);
+  assert.match(advanced, /class="sip-field-span"/);
   for (const id of ['aiGreetingDelayMs', 'aiSoftSilenceMs', 'aiHardSilenceMs', 'aiMinSpeechMs', 'aiPreRollMs', 'aiShortUtteranceWaitMs']) {
-    assert.match(html, new RegExp(`id="sip-notify-${id}"`), id);
+    assert.match(advanced, new RegExp(`id="sip-notify-${id}"`), id);
+  }
+  for (const id of [
+    'decisionModelProvider',
+    'decisionModel',
+    'decisionMinConfidence',
+    'decisionMaxTurns',
+    'shortSpeechMaxChars',
+    'decisionPhoneDelayMs',
+    'approvalPhoneDelayMs',
+    'decisionPromptTemplate',
+    'decisionRetryPrompt',
+    'completionMessageTemplate',
+    'approvalPromptTemplate',
+    'aiReplyMaxChars',
+    'aiSmsReplyMaxChars',
+    'aiMaxTurns',
+    'aiMaxDurationMs',
+    'aiSessionRetentionDays',
+    'aiSessionMaxRecords',
+    'aiTakeoverAnnouncement',
+    'aiWorkspaceDir',
+    'aiOwnerSessionMode',
+    'aiOwnerPreset',
+    'aiOwnerCwd',
+    'aiOwnerMaxTurns',
+    'aiOwnerMaxDurationMs',
+    'aiOwnerPasscode',
+  ]) {
+    assert.match(advanced, new RegExp(`id="sip-notify-${id}"`), id);
   }
   // 模板是多行文本，必须用 textarea 渲染而不是单行 input。
-  assert.match(html, /<textarea[^>]*id="sip-notify-decisionPromptTemplate"/);
-  // 受控 select 的选中项应来自表单快照的 approvalRecipient。
-  assert.match(html, /<option value="值班" selected="">值班<\/option>/);
+  assert.match(advanced, /<textarea[^>]*id="sip-notify-decisionPromptTemplate"/);
+  // 高级设置不重复渲染基本设置的开关与常用对象。
+  for (const id of [
+    'decisionEnabled',
+    'decisionRingOnly',
+    'completionNotifyEnabled',
+    'completionRingOnly',
+    'approvalPhoneEnabled',
+    'approvalRingOnly',
+    'approvalRecipient',
+    'aiModeEnabled',
+    'aiAnswerScope',
+    'aiAnswerAllowlist',
+    'aiOwnerPeers',
+    'aiReceptionPrompt',
+    'aiTransferEnabled',
+  ]) {
+    assert.doesNotMatch(advanced, new RegExp(`id="sip-notify-${id}"`), id);
+  }
 });
 
 // 防止客户端副本与 Host 漂移：把快照里的对话默认字段全部置为 undefined，
@@ -584,7 +686,11 @@ test('client fallback defaults stay in sync with the Host dialogue defaults', ()
   const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
   // 用 undefined 覆盖所有对话默认字段，触发客户端 makeDraft 中的 ?? 回退。
   const blankDialogue = Object.fromEntries(Object.keys(DIALOGUE_DEFAULTS).map((key) => [key, undefined]));
-  const html = renderConfigHtml(registered[0].component, t, sampleValue(blankDialogue), { initialTab: 'dialogue', revision: 2 });
+  const html = renderConfigHtml(registered[0].component, t, sampleValue(blankDialogue), {
+    initialTab: 'dialogue',
+    initialDialogueSection: 'advanced',
+    revision: 2,
+  });
   // 从静态 HTML 中按 id 提取受控 input 的 value 属性，作为渲染结果断言。
   const inputValue = (key) => (
     new RegExp(`id="sip-notify-${key}"[^>]*value="([^"]*)"`).exec(html)?.[1]
@@ -762,8 +868,11 @@ test('saving the visual form submits the SIP, password, TLS/SRTP and recipient f
   assert.equal(byPath.get('xiaomiTtsVoiceDesign'), '');
   assert.equal(byPath.get('xiaomiTtsVoiceSampleFile'), '');
   assert.equal(byPath.get('decisionEnabled'), true);
+  assert.equal(byPath.get('decisionRingOnly'), true);
   assert.equal(byPath.get('completionNotifyEnabled'), false);
+  assert.equal(byPath.get('completionRingOnly'), false);
   assert.equal(byPath.get('approvalPhoneEnabled'), true);
+  assert.equal(byPath.get('approvalRingOnly'), false);
   // 对话默认数值、审批收件人与模板也要提交，确保没有遗漏字段。
   assert.equal(byPath.get('decisionMaxTurns'), 2);
   assert.equal(byPath.get('decisionMinConfidence'), 0.75);
@@ -2855,6 +2964,25 @@ test('the dial panel opens the SIP settings view directly and saves through conf
     assert.ok(renderer.root.findAllByType('p').some((node) => (
       node.children.join('').includes('有未保存的更改')
     )));
+    // 切到高级设置后出现模型/模板参数，切回基本后草稿仍保留。
+    const advancedTab = renderer.root.find((node) => (
+      node.type === 'button' && node.props.id === 'sip-dialogue-tab-advanced'
+    ));
+    await TestRenderer.act(async () => {
+      advancedTab.props.onClick();
+    });
+    assert.equal(renderer.root.findAll((node) => (
+      node.type === 'input' && node.props.id === 'sip-notify-decisionModelProvider'
+    )).length, 1);
+    assert.equal(renderer.root.findAll((node) => (
+      node.type === 'input' && node.props.id === 'sip-notify-decisionEnabled'
+    )).length, 0);
+    const basicTab = renderer.root.find((node) => (
+      node.type === 'button' && node.props.id === 'sip-dialogue-tab-basic'
+    ));
+    await TestRenderer.act(async () => {
+      basicTab.props.onClick();
+    });
 
     // 在面板内保存：走共享 configForms 控制器，成功提示出现且字段值随之提交。
     const saveButton = buttonByText(renderer.root, '保存配置');

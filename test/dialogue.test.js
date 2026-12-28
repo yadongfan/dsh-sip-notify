@@ -20,6 +20,7 @@ import {
 } from '../lib/conversation/dialogue/classifier.js';
 import { normalizeDecisionOptions } from '../lib/conversation/dialogue/inputs.js';
 import { DialogueService } from '../lib/conversation/dialogue/service.js';
+import { createDecisionTool } from '../lib/conversation/dialogue/tools.js';
 import { registerQuestionBridge } from '../lib/app/host/runtime.js';
 import {
   approvalReasonText,
@@ -139,8 +140,10 @@ class FakeNotifier {
     this.assertCalls = [];
     this.converseCalls = [];
     this.notifyCalls = [];
+    this.ringCalls = [];
     this.roundReplies = roundReplies;
     this.failConverse = null;
+    this.ringResult = { answered: true };
   }
 
   // 记录拨号前预检的收件人别名，测试通过 assertCalls 确认预检发生过。
@@ -207,6 +210,26 @@ class FakeNotifier {
       audioCodecId: 'pcmu',
       audioMs: 100,
       rtpPacketsSent: 5,
+      replyPcm8k: null,
+      replyAudioMs: 0,
+      speechDetected: false,
+      listenEndedReason: null,
+      rounds: [],
+    };
+  }
+
+  // 记录仅响铃调用参数并返回固定的提醒结果；ringResult 用于模拟接听或超时。
+  async ring(target, signal, options) {
+    this.ringCalls.push({ target, signal, options });
+    return {
+      callId: 'fake-ring',
+      answeredAt: this.ringResult.answered ? '2026-12-19T00:00:00.000Z' : null,
+      answered: this.ringResult.answered,
+      ringOnly: true,
+      audioCodec: null,
+      audioCodecId: null,
+      audioMs: 0,
+      rtpPacketsSent: 0,
       replyPcm8k: null,
       replyAudioMs: 0,
       speechDetected: false,
@@ -296,6 +319,13 @@ test('config defaults and validation cover the three switches and short-speech l
   assert.equal(config.decisionEnabled, false);
   assert.equal(config.completionNotifyEnabled, false);
   assert.equal(config.approvalPhoneEnabled, false);
+  assert.equal(config.decisionRingOnly, false);
+  assert.equal(config.completionRingOnly, false);
+  assert.equal(config.approvalRingOnly, false);
+  const ringOnly = minimalConfig({ decisionRingOnly: true, completionRingOnly: true, approvalRingOnly: true });
+  assert.equal(ringOnly.decisionRingOnly, true);
+  assert.equal(ringOnly.completionRingOnly, true);
+  assert.equal(ringOnly.approvalRingOnly, true);
   assert.equal(config.decisionMaxTurns, 2);
   assert.equal(config.decisionMinConfidence, 0.6);
   assert.equal(config.shortSpeechMaxChars, 120);
@@ -738,6 +768,123 @@ test('DialogueService completion notice is one-way and uses the short result', a
   assert.equal(harness.notifier.notifyCalls[0].options.capture, false);
   assert.equal(harness.notifier.notifyCalls[0].options.kind, 'completion');
   assert.match(harness.tts.texts[0], /任务已完成/);
+});
+
+// 仅响铃：不概述、不合成、不校验口播长度；接听或响铃超时都算提醒已送达。
+test('completionRingOnly rings without synthesis, LLM or speech validation', async () => {
+  const harness = makeHarness({
+    configOverrides: { completionRingOnly: true, shortSpeechMaxChars: 40 },
+  });
+  const longResult = 'Completed all four tasks successfully and verified every result.';
+  const answered = await harness.service.notifyCompletion({
+    recipient: '客户',
+    result: longResult,
+  });
+  assert.equal(answered.ok, true);
+  assert.equal(answered.status, 'rung');
+  assert.equal(answered.ringOnly, true);
+  assert.equal(answered.answered, true);
+  assert.equal(answered.message, '');
+  assert.equal(answered.result, longResult);
+  // 仅响铃没有音频编解码器，输出里不能出现 null（工具 schema 只接受 string 或缺省）。
+  assert.equal('audioCodec' in answered, false);
+  assert.equal('audioCodecId' in answered, false);
+  assert.equal(answered.audioMs, 0);
+  assert.equal(harness.tts.texts.length, 0);
+  assert.equal(harness.llm.calls.length, 0);
+  assert.equal(harness.notifier.notifyCalls.length, 0);
+  assert.equal(harness.notifier.converseCalls.length, 0);
+  assert.equal(harness.notifier.ringCalls.length, 1);
+  assert.equal(harness.notifier.ringCalls[0].options.kind, 'completion');
+
+  // 振铃到超时未接听：仍返回 ok/status:'rung'，但 answered:false。
+  harness.notifier.ringResult = { answered: false };
+  const timedOut = await harness.service.notifyCompletion({
+    recipient: '客户',
+    result: '已完成。',
+  });
+  assert.equal(timedOut.ok, true);
+  assert.equal(timedOut.status, 'rung');
+  assert.equal(timedOut.answered, false);
+  assert.equal(harness.tts.texts.length, 0);
+});
+
+// 电话确认仅响铃：只提醒回桌面处理，不概述/合成/收音/判定，结果不得当作确认。
+test('decisionRingOnly rings without synthesis, LLM, speech validation or a decision', async () => {
+  const harness = makeHarness({
+    configOverrides: { decisionRingOnly: true, shortSpeechMaxChars: 40 },
+    sttTexts: ['同意'],
+    llmResponses: [{ decisionId: 'approve', confidence: 0.99 }],
+  });
+  const longQuestion = 'This is a deliberately long English confirmation question that exceeds the speech limit.';
+  const single = await harness.service.askDecision({
+    recipient: '客户',
+    question: longQuestion,
+    agent: AGENT,
+  });
+  assert.equal(single.ok, true);
+  assert.equal(single.status, 'rung');
+  assert.equal(single.ringOnly, true);
+  assert.equal(single.answered, true);
+  assert.equal(single.decision, null);
+  assert.equal(single.transcript, '');
+  assert.equal('audioCodec' in single, false);
+  assert.equal(single.question, longQuestion);
+  assert.equal(harness.tts.texts.length, 0);
+  assert.equal(harness.stt.calls.length, 0);
+  assert.equal(harness.llm.calls.length, 0);
+  assert.equal(harness.notifier.converseCalls.length, 0);
+  assert.equal(harness.notifier.ringCalls.length, 1);
+  assert.equal(harness.notifier.ringCalls[0].options.kind, 'decision');
+  const tool = createDecisionTool({ getConfig: () => harness.config, dialogue: harness.service });
+  assert.match(tool.description, /decisionRingOnly/);
+  assert.match(tool.output.render([], single)[0].text, /仅通过响铃提醒/);
+  assert.match(tool.output.render([], single)[0].text, /不能当作同意/);
+
+  // 多题同样只拨一次电话，不生成选择结果；振铃超时仍返回 rung 且 answered:false。
+  harness.notifier.ringResult = { answered: false };
+  const multiple = await harness.service.askDecisions({
+    recipient: '客户',
+    questions: [
+      { question: '第一题？', options: [{ label: '同意' }, { label: '不同意' }] },
+      { question: '第二题？', options: [{ label: '方案 A' }, { label: '方案 B' }] },
+    ],
+    agent: AGENT,
+  });
+  assert.equal(multiple.ok, true);
+  assert.equal(multiple.status, 'rung');
+  assert.equal(multiple.ringOnly, true);
+  assert.equal(multiple.answered, false);
+  assert.equal(multiple.transcript, '');
+  assert.equal(multiple.questions.every((item) => item.transcript === ''), true);
+  assert.deepEqual(multiple.decisions, [null, null]);
+  assert.equal(multiple.questions.every((item) => item.status === 'not-asked' && item.decision === null), true);
+  assert.equal(harness.notifier.ringCalls.length, 2);
+  assert.equal(harness.tts.texts.length, 0);
+  assert.equal(harness.stt.calls.length, 0);
+  assert.equal(harness.llm.calls.length, 0);
+  assert.equal(harness.notifier.converseCalls.length, 0);
+});
+
+// 审批电话仅响铃：只提醒回电脑处理，不收音、不判定，始终 fail-closed 为 unavailable。
+test('approvalRingOnly only rings and never grants or denies', async () => {
+  const harness = makeHarness({
+    configOverrides: { approvalRingOnly: true },
+    sttTexts: ['同意'],
+    llmResponses: [{ decisionId: 'allow', confidence: 0.99 }],
+  });
+  const outcome = await harness.service.askApproval({
+    agent: AGENT,
+    toolName: 'bash',
+    reason: '删除临时文件',
+  });
+  assert.equal(outcome, 'unavailable');
+  assert.equal(harness.notifier.ringCalls.length, 1);
+  assert.equal(harness.notifier.ringCalls[0].options.kind, 'approval');
+  assert.equal(harness.notifier.converseCalls.length, 0);
+  assert.equal(harness.tts.texts.length, 0);
+  assert.equal(harness.stt.calls.length, 0);
+  assert.equal(harness.llm.calls.length, 0);
 });
 
 // 确认问题与完成结果同样在过长或英文为主时先调模型概述/翻译；返回对象保留原始参数，
@@ -1268,6 +1415,59 @@ test('question phone bridge calls after grace and feeds the chosen option back t
   assert.equal(request.signal, external.signal, 'request signal is restored after settlement');
   assert.equal(withdrawn, true);
   assert.equal(external.signal.aborted, false);
+});
+
+// 提问电话桥：仅响铃只负责提醒，不能代替桌面作答，也不能撤回仍在等待的桌面提问卡；
+// 桌面之后作答仍正常返回，桌面无应答者时则按桌面错误收尾，不能永久悬挂。
+test('question phone bridge ring-only keeps the desktop question pending', async () => {
+  const external = new AbortController();
+  const request = { ...makeQuestionRequest(), signal: external.signal };
+  let ringCalls = 0;
+  let forwarded;
+  let releaseDesktop;
+  const desktopPromise = new Promise((resolve) => {
+    releaseDesktop = resolve;
+  });
+  const handler = createQuestionPhoneHandler({
+    getConfig: () => ({ decisionEnabled: true, decisionPhoneDelayMs: 1 }),
+    askDecision: async () => {
+      ringCalls += 1;
+      return { ok: true, status: 'rung', ringOnly: true, answered: true, decision: null };
+    },
+    isBusy: () => false,
+  });
+  const pending = handler(request, () => {
+    forwarded = request.signal;
+    return desktopPromise;
+  });
+  await wait(30);
+  assert.equal(ringCalls, 1);
+  assert.equal(forwarded.aborted, false, 'ring-only must not withdraw the desktop prompt');
+  assert.notEqual(request.signal, external.signal, 'request keeps the bridge signal while pending');
+  releaseDesktop({ answers: [{ id: 'q1', selected: ['A'] }] });
+  const answer = await pending;
+  assert.deepEqual(answer, { answers: [{ id: 'q1', selected: ['A'] }] });
+  assert.equal(forwarded.aborted, true);
+  assert.equal(request.signal, external.signal, 'request signal is restored after desktop answers');
+  assert.equal(external.signal.aborted, false);
+
+  // 桌面此前已报错（无可用应答者）：响铃后按桌面错误收尾，不悬挂也不伪造答案。
+  let ringCalls2 = 0;
+  const handler2 = createQuestionPhoneHandler({
+    getConfig: () => ({ decisionEnabled: true, decisionPhoneDelayMs: 1 }),
+    askDecision: async () => {
+      ringCalls2 += 1;
+      return { ok: true, status: 'rung', ringOnly: true, answered: false, decision: null };
+    },
+    isBusy: () => false,
+  });
+  await assert.rejects(
+    handler2(makeQuestionRequest(), async () => {
+      throw new Error('no user-questions answerer');
+    }),
+    /no user-questions answerer/,
+  );
+  assert.equal(ringCalls2, 1);
 });
 
 // 提问电话桥：一次请求包含多道单选时只调用一次 askDecisions()，在同一通电话里逐题

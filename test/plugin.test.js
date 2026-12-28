@@ -85,6 +85,7 @@ test('the Host schema exposes the new switches and defaults them off', () => {
   const defaults = Config({}).get();
   // 默认全部关闭，确保未显式开启时工具拒绝、审批桥委托、不会拨号。
   assert.equal(defaults.decisionEnabled, false);
+  assert.equal(defaults.decisionRingOnly, false);
   assert.equal(defaults.completionNotifyEnabled, false);
   assert.equal(defaults.approvalPhoneEnabled, false);
   // 缺省数值与空模型字段也应与 Host 侧 DIALOGUE_DEFAULTS 一致。
@@ -99,6 +100,7 @@ test('the Host schema exposes the new switches and defaults them off', () => {
   // 显式开启与覆盖值应原样读出，避免 schema 把开关锁死或钳制到错误范围。
   const configured = Config({
     decisionEnabled: true,
+    decisionRingOnly: true,
     completionNotifyEnabled: true,
     approvalPhoneEnabled: true,
     decisionMaxTurns: 1,
@@ -106,6 +108,7 @@ test('the Host schema exposes the new switches and defaults them off', () => {
     shortSpeechMaxChars: 80,
   }).get();
   assert.equal(configured.decisionEnabled, true);
+  assert.equal(configured.decisionRingOnly, true);
   assert.equal(configured.completionNotifyEnabled, true);
   assert.equal(configured.approvalPhoneEnabled, true);
   assert.equal(configured.decisionMaxTurns, 1);

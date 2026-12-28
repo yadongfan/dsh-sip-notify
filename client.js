@@ -209,6 +209,10 @@ window.__ModuleLoader__.load({
       settingsTabStt: '语音识别',
       settingsTabDialogue: 'AI 电话',
       settingsTabAdvanced: '高级',
+      settingsDialogueSubtabs: 'AI 电话设置分类',
+      settingsDialogueBasic: '基本设置',
+      settingsDialogueAdvanced: '高级设置',
+      dialogueAdvancedHint: '判定模型、口播模板、AI 对话节奏与机主任务等进阶参数，日常使用保持默认即可。',
       settingsBackToPhone: '返回软电话',
       settingsOpenPluginPage: '在插件页面打开',
       settingsUnsaved: '有未保存的更改',
@@ -221,6 +225,10 @@ window.__ModuleLoader__.load({
       settingsGroupIncoming: 'SIP 来电',
       settingsGroupSms: 'SIP 短信（MESSAGE）',
       settingsGroupSpeech: '语音识别回复',
+      settingsGroupPhoneFeatures: '电话功能',
+      settingsGroupPhoneTuning: '判定与电话节奏',
+      settingsGroupAiAdvanced: 'AI 对话高级',
+      settingsGroupOwnerTask: '机主电话任务',
       settingsGroupModel: '判定模型与阈值',
       settingsGroupTemplates: '口播模板',
       settingsGroupCredentials: '密码来源',
@@ -275,6 +283,8 @@ window.__ModuleLoader__.load({
       phoneAiScopeContacts: '仅联系人',
       phoneAiScopeAllowlist: '仅白名单',
       settingsGroupAi: 'AI 接听',
+      aiModeEnabled: '启用 AI 模式（来电自动接听）',
+      aiModeEnabledHint: '开启后命中接听范围的来电立即由 AI 自动接听；关闭时为实时通话模式。拨号页的模式切换也会写回这里。',
       aiAnswerScope: '接听范围',
       aiAnswerScopeHint: 'AI 模式下哪些来电自动接听；默认全部来电，范围外仍正常振铃。机主号码始终由 AI 接听，不受此范围限制。',
       aiAnswerScopeAll: '全部来电',
@@ -568,11 +578,26 @@ window.__ModuleLoader__.load({
       dialogueSection: '电话确认、任务完成通知与自动审查',
       dialogueHint: '三个功能互相独立。关闭时不会拨号；开启后才允许对应工具或审批电话工作。',
       decisionEnabled: '启用电话确认（带选项的人工判断）',
-      decisionEnabledHint: '开启后，带选项的 ask_user_question 在桌面宽限期内无人回答时会自动拨打电话确认；也允许 Agent 显式调用 sip_ask_decision。',
+      decisionEnabledHint: '开启后，带选项的 ask_user_question 在桌面宽限期内无人回答时会自动拨打电话确认；也允许 Agent 显式调用 sip_ask_decision。确认方式可选语音确认或仅响铃提醒。',
+      decisionModeLabel: '电话确认方式',
+      decisionModeVoice: '语音确认（电话选择选项）',
+      decisionModeRing: '仅响铃提醒（不语音确认）',
+      decisionVoiceHint: '播报问题与选项并听取选择；只有明确选中才算确认。',
+      decisionRingOnlyHint: '只响铃提醒您回电脑处理，不播报问题、不收音、不判定，也不会把电话结果当作确认。',
       completionNotifyEnabled: '启用任务完成通知',
-      completionNotifyEnabledHint: '整个任务真正完成后，允许 Agent 调用 sip_notify_completion 简短告知客户关键结果。',
+      completionNotifyEnabledHint: '整个任务真正完成后，允许 Agent 调用 sip_notify_completion 告知客户；通知方式可选语音播报或仅响铃。',
       approvalPhoneEnabled: '启用权限审查电话确认',
-      approvalPhoneEnabledHint: '权限审批（包括 Auto review 的待用户授权请求）在桌面宽限期内无人处理时，拨打电话让客户确认；不会覆盖审查器的拒绝。',
+      approvalPhoneEnabledHint: '权限审批（包括 Auto review 的待用户授权请求）在桌面宽限期内无人处理时，拨打电话提醒或确认；不会覆盖审查器的拒绝。',
+      completionModeLabel: '完成通知方式',
+      approvalModeLabel: '审批电话方式',
+      notifyModeVoice: '语音播报',
+      notifyModeRing: '仅响铃（不播报）',
+      approvalModeVoice: '语音确认（同意 / 不同意）',
+      approvalModeRing: '仅响铃提醒（不语音确认）',
+      completionVoiceHint: '接通后播报完成结果摘要。',
+      completionRingOnlyHint: '只拨号响铃，不合成也不播放语音；接听后静默挂断，未接听则响铃到超时。',
+      approvalVoiceHint: '播报审批事项并听取同意/不同意；只有明确同意才放行一次。',
+      approvalRingOnlyHint: '只响铃提醒您回电脑处理，不会通过电话放行或拒绝审批。',
       decisionMaxTurns: '确认电话最多轮数',
       decisionMaxTurnsHint: '每道题最多两轮；第二轮只在当前题回答不明确时追问。多题会在同一通电话里逐题询问。',
       decisionPhoneDelayMs: '提问电话等待宽限期（毫秒）',
@@ -730,6 +755,10 @@ window.__ModuleLoader__.load({
       settingsTabStt: 'Speech recognition',
       settingsTabDialogue: 'AI calls',
       settingsTabAdvanced: 'Advanced',
+      settingsDialogueSubtabs: 'AI call settings sections',
+      settingsDialogueBasic: 'Basic',
+      settingsDialogueAdvanced: 'Advanced',
+      dialogueAdvancedHint: 'Advanced tuning for the decision model, voice templates, AI conversation pacing, and owner tasks. Defaults work for most setups.',
       settingsBackToPhone: 'Back to phone',
       settingsOpenPluginPage: 'Open in the Plugins page',
       settingsUnsaved: 'Unsaved changes',
@@ -742,6 +771,10 @@ window.__ModuleLoader__.load({
       settingsGroupIncoming: 'Incoming calls',
       settingsGroupSms: 'SIP messages (MESSAGE)',
       settingsGroupSpeech: 'Speech reply recognition',
+      settingsGroupPhoneFeatures: 'Phone features',
+      settingsGroupPhoneTuning: 'Decision and call pacing',
+      settingsGroupAiAdvanced: 'Advanced AI conversation',
+      settingsGroupOwnerTask: 'Owner phone tasks',
       settingsGroupModel: 'Decision model and threshold',
       settingsGroupTemplates: 'Voice prompt templates',
       settingsGroupCredentials: 'Password source',
@@ -796,6 +829,8 @@ window.__ModuleLoader__.load({
       phoneAiScopeContacts: 'Contacts only',
       phoneAiScopeAllowlist: 'Allowlist only',
       settingsGroupAi: 'AI answering',
+      aiModeEnabled: 'Enable AI mode (auto-answer calls)',
+      aiModeEnabledHint: 'When on, incoming calls within the answer scope are auto-answered by AI immediately; when off, calls use live mode. The mode switch on the dial page writes back here too.',
       aiAnswerScope: 'Answer scope',
       aiAnswerScopeHint: 'Which incoming calls are auto-answered in AI mode. Default: all calls; others ring normally. Owner numbers are always answered by AI regardless of scope.',
       aiAnswerScopeAll: 'All calls',
@@ -1089,11 +1124,26 @@ window.__ModuleLoader__.load({
       dialogueSection: 'Phone confirmation, completion notices, and approval calls',
       dialogueHint: 'The three features are independent. When a switch is off, no call is placed; turn it on to use the corresponding tool or approval phone fallback.',
       decisionEnabled: 'Enable phone confirmation (human judgment with options)',
-      decisionEnabledHint: 'Calls the customer automatically when an option-based ask_user_question goes unanswered on the desktop past the grace period; also lets the agent call sip_ask_decision directly.',
+      decisionEnabledHint: 'Calls the customer automatically when an option-based ask_user_question goes unanswered on the desktop past the grace period; also lets the agent call sip_ask_decision directly. Choose voice confirmation or ring-only alerts.',
+      decisionModeLabel: 'Phone confirmation mode',
+      decisionModeVoice: 'Voice decision (choose by phone)',
+      decisionModeRing: 'Ring-only alert (no voice decision)',
+      decisionVoiceHint: 'Reads the question and options and listens for a choice; only a clear selection counts as confirmed.',
+      decisionRingOnlyHint: 'Only rings to alert you to handle it on the desktop; never speaks, listens, classifies, or treats the call as confirmation.',
       completionNotifyEnabled: 'Enable task-completion notices',
-      completionNotifyEnabledHint: 'Lets the agent call sip_notify_completion after the whole task is genuinely done, with a short result summary.',
+      completionNotifyEnabledHint: 'Lets the agent call sip_notify_completion after the whole task is genuinely done; choose voice playback or ring-only alerts.',
       approvalPhoneEnabled: 'Enable approval-review phone confirmation',
-      approvalPhoneEnabledHint: 'Calls the customer when an approval request (including an Auto review pending-authorization request) goes unanswered on the desktop; never overrides a reviewer denial.',
+      approvalPhoneEnabledHint: 'Calls the customer to alert or confirm when an approval request (including an Auto review pending-authorization request) goes unanswered on the desktop; never overrides a reviewer denial.',
+      completionModeLabel: 'Completion notice mode',
+      approvalModeLabel: 'Approval call mode',
+      notifyModeVoice: 'Speak the message',
+      notifyModeRing: 'Ring only (no speech)',
+      approvalModeVoice: 'Voice decision (allow / deny)',
+      approvalModeRing: 'Ring-only alert (no voice decision)',
+      completionVoiceHint: 'Plays the short completion result after the call is answered.',
+      completionRingOnlyHint: 'Only dials and rings without synthesizing or playing speech; hangs up silently when answered, or rings until timeout.',
+      approvalVoiceHint: 'Reads the approval request and listens for allow/deny; only a clear allow grants one-time permission.',
+      approvalRingOnlyHint: 'Only rings to alert you to handle it on the desktop; never allows or rejects an approval by phone.',
       decisionMaxTurns: 'Maximum confirmation-call rounds',
       decisionMaxTurnsHint: 'At most two rounds per question; the second only follows an unclear answer. Multiple questions are asked in sequence in one call.',
       decisionPhoneDelayMs: 'Question phone grace period (ms)',
@@ -1367,8 +1417,11 @@ window.__ModuleLoader__.load({
         rtpPortMax: text(config.rtpPortMax ?? 16100),
         // 三个电话功能默认关闭，只有明确为 true 才开启；对话字段缺失时回退共享默认值。
         decisionEnabled: config.decisionEnabled === true,
+        decisionRingOnly: config.decisionRingOnly === true,
         completionNotifyEnabled: config.completionNotifyEnabled === true,
+        completionRingOnly: config.completionRingOnly === true,
         approvalPhoneEnabled: config.approvalPhoneEnabled === true,
+        approvalRingOnly: config.approvalRingOnly === true,
         decisionMaxTurns: text(config.decisionMaxTurns ?? DIALOGUE_DEFAULTS.decisionMaxTurns),
         decisionModelProvider: text(config.decisionModelProvider ?? DIALOGUE_DEFAULTS.decisionModelProvider),
         decisionModel: text(config.decisionModel ?? DIALOGUE_DEFAULTS.decisionModel),
@@ -1642,8 +1695,11 @@ window.__ModuleLoader__.load({
       set('register', draft.register !== false);
       set('recognizeSpeech', draft.recognizeSpeech !== false);
       set('decisionEnabled', draft.decisionEnabled === true);
+      set('decisionRingOnly', draft.decisionRingOnly === true);
       set('completionNotifyEnabled', draft.completionNotifyEnabled === true);
+      set('completionRingOnly', draft.completionRingOnly === true);
       set('approvalPhoneEnabled', draft.approvalPhoneEnabled === true);
+      set('approvalRingOnly', draft.approvalRingOnly === true);
       set('tlsVerify', draft.tlsVerify !== false);
       set('tlsCaFile', text(draft.tlsCaFile).trim());
       set('tlsServerName', text(draft.tlsServerName).trim());
@@ -1842,6 +1898,10 @@ window.__ModuleLoader__.load({
       // 当前设置分类；插件页、设置弹层与软电话面板共用这一个表单组件。
       const [activeTab, setActiveTab] = useState(() => (
         CONFIG_TABS.some((tab) => tab.id === props.initialTab) ? props.initialTab : 'connection'
+      ));
+      // 「AI 电话」内部再分基本/高级：基本只放开关、模式与常用对象，高级收拢模型、模板与节奏参数。
+      const [dialogueSection, setDialogueSection] = useState(() => (
+        props.initialDialogueSection === 'advanced' ? 'advanced' : 'basic'
       ));
       // 密码框默认隐藏，允许用户临时查看；不改变草稿与提交内容。
       const [showPassword, setShowPassword] = useState(false);
@@ -2378,141 +2438,259 @@ window.__ModuleLoader__.load({
             numberField('listenTimeoutMs', 'listenTimeoutMs'),
             numberField('silenceTimeoutMs', 'silenceTimeoutMs'))));
 
-      // ── AI 电话：三个独立开关、判定模型、收件人与口播模板 ─────────
-      const renderDialogueTab = () => h('div', paneAttrs('dialogue'),
-        h(Section, { title: t('dialogueSection'), description: t('dialogueHint') },
-          h('div', { className: 'sip-grid sip-check-grid' },
-            h(Check, {
-              id: 'sip-notify-decisionEnabled',
-              label: t('decisionEnabled'),
-              hint: t('decisionEnabledHint'),
-              checked: draft.decisionEnabled,
-              disabled,
-              onChange: (value) => update('decisionEnabled', value),
-            }),
-            h(Check, {
-              id: 'sip-notify-completionNotifyEnabled',
-              label: t('completionNotifyEnabled'),
-              hint: t('completionNotifyEnabledHint'),
-              checked: draft.completionNotifyEnabled,
-              disabled,
-              onChange: (value) => update('completionNotifyEnabled', value),
-            }),
-            h(Check, {
-              id: 'sip-notify-approvalPhoneEnabled',
-              label: t('approvalPhoneEnabled'),
-              hint: t('approvalPhoneEnabledHint'),
-              checked: draft.approvalPhoneEnabled,
-              disabled,
-              onChange: (value) => update('approvalPhoneEnabled', value),
-            }))),
-        h(Section, { title: t('settingsGroupModel') },
-          h('div', { className: 'sip-grid' },
-            numberField('decisionMaxTurns', 'decisionMaxTurns', 'decisionMaxTurnsHint'),
-            numberField('decisionPhoneDelayMs', 'decisionPhoneDelayMs', 'decisionPhoneDelayMsHint', { placeholder: '15000' }),
-            numberField('decisionMinConfidence', 'decisionMinConfidence', 'decisionMinConfidenceHint', { placeholder: '0.6' }),
-            numberField('shortSpeechMaxChars', 'shortSpeechMaxChars', 'shortSpeechMaxCharsHint'),
-            numberField('approvalPhoneDelayMs', 'approvalPhoneDelayMs', 'approvalPhoneDelayMsHint', { placeholder: '15000' }),
-            h(Field, {
-              id: 'sip-notify-decisionModelProvider',
-              label: t('decisionModelProvider'),
-              hint: t('decisionModelHint'),
-            }, h(TextInput, {
-              id: 'sip-notify-decisionModelProvider',
-              value: draft.decisionModelProvider,
-              disabled,
-              placeholder: 'deepseek',
-              onChange: (value) => update('decisionModelProvider', value),
-            })),
-            h(Field, { id: 'sip-notify-decisionModel', label: t('decisionModel') },
-              h(TextInput, {
-                id: 'sip-notify-decisionModel',
-                value: draft.decisionModel,
+      // ── AI 电话：基本（开关/模式/常用对象）与高级（模型/模板/节奏） ──
+      const renderDialogueTab = () => {
+        const basic = dialogueSection !== 'advanced';
+        // 左右方向键在子页签间切换，保持与主设置导航一致的键盘可达性。
+        const handleDialogueTabKeyDown = (event) => {
+          if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+            return;
+          }
+          event.preventDefault();
+          const next = basic ? 'advanced' : 'basic';
+          setDialogueSection(next);
+          if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+            const node = document.getElementById(`sip-dialogue-tab-${next}`);
+            if (node && typeof node.focus === 'function') {
+              node.focus();
+            }
+          }
+        };
+        const decisionMode = draft.decisionRingOnly ? 'ring' : 'voice';
+        const completionMode = draft.completionRingOnly ? 'ring' : 'voice';
+        const approvalMode = draft.approvalRingOnly ? 'ring' : 'voice';
+        // 每个功能是一张独立的开关卡片：选项区与复选框标题左对齐，窄面板下也能自然换行。
+        const featureCard = (checkProps, extra) => h('div', { className: 'sip-feature' },
+          h(Check, checkProps),
+          extra ? h('div', { className: 'sip-feature-options' }, extra) : null);
+
+        const basicPane = h('div', {
+          className: 'sip-settings-pane',
+          id: 'sip-dialogue-panel-basic',
+          role: 'tabpanel',
+          'aria-labelledby': 'sip-dialogue-tab-basic',
+        },
+          h(Section, { title: t('settingsGroupPhoneFeatures'), description: t('dialogueHint') },
+            h('div', { className: 'sip-feature-list' },
+              featureCard({
+                id: 'sip-notify-decisionEnabled',
+                label: t('decisionEnabled'),
+                hint: t('decisionEnabledHint'),
+                checked: draft.decisionEnabled,
                 disabled,
-                placeholder: 'deepseek-chat',
-                onChange: (value) => update('decisionModel', value),
-              })),
-            h(Field, {
-              id: 'sip-notify-approvalRecipient',
-              label: t('approvalRecipient'),
-              hint: t('approvalRecipientHint'),
-            }, h('select', {
-              id: 'sip-notify-approvalRecipient',
-              value: draft.approvalRecipient,
-              disabled,
-              onChange: (event) => update('approvalRecipient', event.target.value),
-            },
-              h('option', { value: '' }, t('approvalRecipientDefault')),
-              defaultOptions.map((alias) => h('option', { key: alias, value: alias }, alias)))))),
-        h(Section, { title: t('settingsGroupTemplates') },
-          h('div', { className: 'sip-grid sip-grid-single' },
-            templateField('decisionPromptTemplate', 'decisionPromptTemplateHint'),
-            templateField('decisionRetryPrompt', 'decisionRetryPromptHint'),
-            templateField('completionMessageTemplate', 'completionMessageTemplateHint'),
-            templateField('approvalPromptTemplate', 'approvalPromptTemplateHint'))),
-        h(Section, { title: t('settingsGroupAi') },
-          h('div', { className: 'sip-grid' },
-            h(Field, {
-              id: 'sip-notify-aiAnswerScope',
-              label: t('aiAnswerScope'),
-              hint: t('aiAnswerScopeHint'),
-            }, h('select', {
-              id: 'sip-notify-aiAnswerScope',
-              value: draft.aiAnswerScope,
-              disabled,
-              onChange: (event) => update('aiAnswerScope', event.target.value),
-            },
-              h('option', { value: 'all' }, t('aiAnswerScopeAll')),
-              h('option', { value: 'contacts' }, t('aiAnswerScopeContacts')),
-              h('option', { value: 'allowlist' }, t('aiAnswerScopeAllowlist')))),
-            h(Field, { id: 'sip-notify-aiAnswerAllowlist', label: t('aiAnswerAllowlist'), hint: t('aiAnswerAllowlistHint') },
-              h(TextInput, {
-                id: 'sip-notify-aiAnswerAllowlist',
-                value: draft.aiAnswerAllowlist,
-                // 白名单是号码级的明确允许：任何接听范围下都生效，所以始终可编辑。
+                onChange: (value) => update('decisionEnabled', value),
+              }, h(Field, {
+                id: 'sip-notify-decisionRingOnly',
+                label: t('decisionModeLabel'),
+                hint: draft.decisionRingOnly ? t('decisionRingOnlyHint') : t('decisionVoiceHint'),
+              }, h('select', {
+                id: 'sip-notify-decisionRingOnly',
+                value: decisionMode,
+                disabled: disabled || !draft.decisionEnabled,
+                onChange: (event) => update('decisionRingOnly', event.target.value === 'ring'),
+              },
+                h('option', { value: 'voice' }, t('decisionModeVoice')),
+                h('option', { value: 'ring' }, t('decisionModeRing'))))),
+              featureCard({
+                id: 'sip-notify-completionNotifyEnabled',
+                label: t('completionNotifyEnabled'),
+                hint: t('completionNotifyEnabledHint'),
+                checked: draft.completionNotifyEnabled,
                 disabled,
-                onChange: (value) => update('aiAnswerAllowlist', value),
-              }))),
-          h('div', { className: 'sip-grid sip-grid-single' },
-            h(Field, { id: 'sip-notify-aiReceptionPrompt', label: t('aiReceptionPrompt'), hint: t('aiReceptionPromptHint') },
-              h(TextArea, {
-                id: 'sip-notify-aiReceptionPrompt',
-                value: draft.aiReceptionPrompt,
+                onChange: (value) => update('completionNotifyEnabled', value),
+              }, h(Field, {
+                id: 'sip-notify-completionRingOnly',
+                label: t('completionModeLabel'),
+                hint: draft.completionRingOnly ? t('completionRingOnlyHint') : t('completionVoiceHint'),
+              }, h('select', {
+                id: 'sip-notify-completionRingOnly',
+                value: completionMode,
+                disabled: disabled || !draft.completionNotifyEnabled,
+                onChange: (event) => update('completionRingOnly', event.target.value === 'ring'),
+              },
+                h('option', { value: 'voice' }, t('notifyModeVoice')),
+                h('option', { value: 'ring' }, t('notifyModeRing'))))),
+              featureCard({
+                id: 'sip-notify-approvalPhoneEnabled',
+                label: t('approvalPhoneEnabled'),
+                hint: t('approvalPhoneEnabledHint'),
+                checked: draft.approvalPhoneEnabled,
                 disabled,
-                rows: 14,
-                onChange: (value) => update('aiReceptionPrompt', value),
-              })),
-            h(Field, { id: 'sip-notify-aiTakeoverAnnouncement', label: t('aiTakeoverAnnouncement'), hint: t('aiTakeoverAnnouncementHint') },
-              h(TextInput, {
-                id: 'sip-notify-aiTakeoverAnnouncement',
-                value: draft.aiTakeoverAnnouncement,
+                onChange: (value) => update('approvalPhoneEnabled', value),
+              }, h('div', { className: 'sip-feature-fields' },
+                h(Field, {
+                  id: 'sip-notify-approvalRingOnly',
+                  label: t('approvalModeLabel'),
+                  hint: draft.approvalRingOnly ? t('approvalRingOnlyHint') : t('approvalVoiceHint'),
+                }, h('select', {
+                  id: 'sip-notify-approvalRingOnly',
+                  value: approvalMode,
+                  disabled: disabled || !draft.approvalPhoneEnabled,
+                  onChange: (event) => update('approvalRingOnly', event.target.value === 'ring'),
+                },
+                  h('option', { value: 'voice' }, t('approvalModeVoice')),
+                  h('option', { value: 'ring' }, t('approvalModeRing')))),
+                h(Field, {
+                  id: 'sip-notify-approvalRecipient',
+                  label: t('approvalRecipient'),
+                  hint: t('approvalRecipientHint'),
+                }, h('select', {
+                  id: 'sip-notify-approvalRecipient',
+                  value: draft.approvalRecipient,
+                  disabled,
+                  onChange: (event) => update('approvalRecipient', event.target.value),
+                },
+                  h('option', { value: '' }, t('approvalRecipientDefault')),
+                  defaultOptions.map((alias) => h('option', { key: alias, value: alias }, alias)))))))),
+          h(Section, { title: t('settingsGroupAi') },
+            h('div', { className: 'sip-stack' },
+              h(Check, {
+                id: 'sip-notify-aiModeEnabled',
+                label: t('aiModeEnabled'),
+                hint: t('aiModeEnabledHint'),
+                checked: draft.aiModeEnabled === true,
                 disabled,
-                onChange: (value) => update('aiTakeoverAnnouncement', value),
-              }))),
-          h('div', { className: 'sip-grid' },
-            numberField('aiReplyMaxChars', 'aiReplyMaxChars', 'aiReplyMaxCharsHint'),
-            numberField('aiSmsReplyMaxChars', 'aiSmsReplyMaxChars', 'aiSmsReplyMaxCharsHint'),
-            numberField('aiMaxTurns', 'aiMaxTurns', 'aiMaxTurnsHint'),
-            numberField('aiMaxDurationMs', 'aiMaxDurationMs', 'aiMaxDurationMsHint'),
-            numberField('aiSessionRetentionDays', 'aiSessionRetentionDays', 'aiSessionRetentionDaysHint'),
-            numberField('aiSessionMaxRecords', 'aiSessionMaxRecords', 'aiSessionMaxRecordsHint')),
-          h(SubSection, { title: t('aiTransferSection'), description: t('aiTransferSectionHint') },
-            h(Check, {
-              id: 'sip-notify-aiTransferEnabled',
-              label: t('aiTransferEnabled'),
-              hint: t('aiTransferEnabledHint'),
-              checked: draft.aiTransferEnabled === true,
-              disabled,
-              onChange: (value) => update('aiTransferEnabled', value),
-            }),
-            h(Field, { id: 'sip-notify-aiTransferTargets', label: t('aiTransferTargets'), hint: t('aiTransferTargetsHint') },
-              h(TextInput, {
+                onChange: (value) => update('aiModeEnabled', value),
+              }),
+              h('div', { className: 'sip-grid' },
+                h(Field, {
+                  id: 'sip-notify-aiAnswerScope',
+                  label: t('aiAnswerScope'),
+                  hint: t('aiAnswerScopeHint'),
+                }, h('select', {
+                  id: 'sip-notify-aiAnswerScope',
+                  value: draft.aiAnswerScope,
+                  disabled,
+                  onChange: (event) => update('aiAnswerScope', event.target.value),
+                },
+                  h('option', { value: 'all' }, t('aiAnswerScopeAll')),
+                  h('option', { value: 'contacts' }, t('aiAnswerScopeContacts')),
+                  h('option', { value: 'allowlist' }, t('aiAnswerScopeAllowlist')))),
+                h(Field, {
+                  id: 'sip-notify-aiAnswerAllowlist',
+                  label: t('aiAnswerAllowlist'),
+                  hint: t('aiAnswerAllowlistHint'),
+                }, h(TextInput, {
+                  id: 'sip-notify-aiAnswerAllowlist',
+                  value: draft.aiAnswerAllowlist,
+                  // 白名单是号码级的明确允许：任何接听范围下都生效，所以始终可编辑。
+                  disabled,
+                  onChange: (value) => update('aiAnswerAllowlist', value),
+                }))),
+              h('div', { className: 'sip-grid sip-grid-single' },
+                h(Field, {
+                  id: 'sip-notify-aiOwnerPeers',
+                  label: t('aiOwnerPeers'),
+                  hint: t('aiOwnerPeersHint'),
+                }, h(TextInput, {
+                  id: 'sip-notify-aiOwnerPeers',
+                  value: draft.aiOwnerPeers,
+                  disabled,
+                  onChange: (value) => update('aiOwnerPeers', value),
+                })),
+                h(Field, {
+                  id: 'sip-notify-aiReceptionPrompt',
+                  label: t('aiReceptionPrompt'),
+                  hint: t('aiReceptionPromptHint'),
+                }, h(TextArea, {
+                  id: 'sip-notify-aiReceptionPrompt',
+                  value: draft.aiReceptionPrompt,
+                  disabled,
+                  rows: 8,
+                  onChange: (value) => update('aiReceptionPrompt', value),
+                }))))),
+          h(Section, { title: t('aiTransferSection'), description: t('aiTransferSectionHint') },
+            h('div', { className: 'sip-feature-list' },
+              featureCard({
+                id: 'sip-notify-aiTransferEnabled',
+                label: t('aiTransferEnabled'),
+                hint: t('aiTransferEnabledHint'),
+                checked: draft.aiTransferEnabled === true,
+                disabled,
+                onChange: (value) => update('aiTransferEnabled', value),
+              }, h(Field, {
+                id: 'sip-notify-aiTransferTargets',
+                label: t('aiTransferTargets'),
+                hint: t('aiTransferTargetsHint'),
+              }, h(TextInput, {
                 id: 'sip-notify-aiTransferTargets',
                 value: draft.aiTransferTargets,
                 disabled: disabled || draft.aiTransferEnabled !== true,
                 onChange: (value) => update('aiTransferTargets', value),
-              }))),
-          h(SubSection, { title: t('aiEndpointingSection'), description: t('aiEndpointingHint') },
+              }))))));
+
+        const advancedPane = h('div', {
+          className: 'sip-settings-pane',
+          id: 'sip-dialogue-panel-advanced',
+          role: 'tabpanel',
+          'aria-labelledby': 'sip-dialogue-tab-advanced',
+        },
+          h('p', { className: 'sip-hint sip-advanced-hint' }, t('dialogueAdvancedHint')),
+          h(Section, { title: t('settingsGroupModel') },
+            h('div', { className: 'sip-grid' },
+              h(Field, {
+                id: 'sip-notify-decisionModelProvider',
+                label: t('decisionModelProvider'),
+                hint: t('decisionModelHint'),
+              }, h(TextInput, {
+                id: 'sip-notify-decisionModelProvider',
+                value: draft.decisionModelProvider,
+                disabled,
+                placeholder: 'deepseek',
+                onChange: (value) => update('decisionModelProvider', value),
+              })),
+              h(Field, { id: 'sip-notify-decisionModel', label: t('decisionModel') },
+                h(TextInput, {
+                  id: 'sip-notify-decisionModel',
+                  value: draft.decisionModel,
+                  disabled,
+                  placeholder: 'deepseek-chat',
+                  onChange: (value) => update('decisionModel', value),
+                })),
+              numberField('decisionMinConfidence', 'decisionMinConfidence', 'decisionMinConfidenceHint', { placeholder: '0.6' }),
+              numberField('decisionMaxTurns', 'decisionMaxTurns', 'decisionMaxTurnsHint'),
+              numberField('shortSpeechMaxChars', 'shortSpeechMaxChars', 'shortSpeechMaxCharsHint'))),
+          h(Section, { title: t('settingsGroupPhoneTuning') },
+            h('div', { className: 'sip-grid' },
+              numberField('decisionPhoneDelayMs', 'decisionPhoneDelayMs', 'decisionPhoneDelayMsHint', { placeholder: '15000' }),
+              numberField('approvalPhoneDelayMs', 'approvalPhoneDelayMs', 'approvalPhoneDelayMsHint', { placeholder: '15000' }))),
+          h(Section, { title: t('settingsGroupTemplates') },
+            h('div', { className: 'sip-grid sip-grid-single' },
+              templateField('decisionPromptTemplate', 'decisionPromptTemplateHint'),
+              templateField('decisionRetryPrompt', 'decisionRetryPromptHint'),
+              templateField('completionMessageTemplate', 'completionMessageTemplateHint'),
+              templateField('approvalPromptTemplate', 'approvalPromptTemplateHint'))),
+          h(Section, { title: t('settingsGroupAiAdvanced') },
+            h('div', { className: 'sip-stack' },
+              h('div', { className: 'sip-grid' },
+                numberField('aiReplyMaxChars', 'aiReplyMaxChars', 'aiReplyMaxCharsHint'),
+                numberField('aiSmsReplyMaxChars', 'aiSmsReplyMaxChars', 'aiSmsReplyMaxCharsHint'),
+                numberField('aiMaxTurns', 'aiMaxTurns', 'aiMaxTurnsHint'),
+                numberField('aiMaxDurationMs', 'aiMaxDurationMs', 'aiMaxDurationMsHint'),
+                numberField('aiSessionRetentionDays', 'aiSessionRetentionDays', 'aiSessionRetentionDaysHint'),
+                numberField('aiSessionMaxRecords', 'aiSessionMaxRecords', 'aiSessionMaxRecordsHint')),
+              h('div', { className: 'sip-grid sip-grid-single' },
+                h(Field, {
+                  id: 'sip-notify-aiTakeoverAnnouncement',
+                  label: t('aiTakeoverAnnouncement'),
+                  hint: t('aiTakeoverAnnouncementHint'),
+                }, h(TextInput, {
+                  id: 'sip-notify-aiTakeoverAnnouncement',
+                  value: draft.aiTakeoverAnnouncement,
+                  disabled,
+                  onChange: (value) => update('aiTakeoverAnnouncement', value),
+                })),
+                h(Field, {
+                  id: 'sip-notify-aiWorkspaceDir',
+                  label: t('aiWorkspaceDir'),
+                  hint: t('aiWorkspaceDirHint'),
+                }, h(TextInput, {
+                  id: 'sip-notify-aiWorkspaceDir',
+                  value: draft.aiWorkspaceDir,
+                  disabled,
+                  onChange: (value) => update('aiWorkspaceDir', value),
+                }))))),
+          h(Section, { title: t('aiEndpointingSection'), description: t('aiEndpointingHint') },
             h('div', { className: 'sip-grid' },
               numberField('aiGreetingDelayMs', 'aiGreetingDelayMs', 'aiGreetingDelayMsHint'),
               numberField('aiSoftSilenceMs', 'aiSoftSilenceMs', 'aiSoftSilenceMsHint'),
@@ -2520,27 +2698,13 @@ window.__ModuleLoader__.load({
               numberField('aiMinSpeechMs', 'aiMinSpeechMs', 'aiMinSpeechMsHint'),
               numberField('aiPreRollMs', 'aiPreRollMs', 'aiPreRollMsHint'),
               numberField('aiShortUtteranceWaitMs', 'aiShortUtteranceWaitMs', 'aiShortUtteranceWaitMsHint'))),
-          h('div', { className: 'sip-grid sip-grid-single' },
-            h(Field, { id: 'sip-notify-aiWorkspaceDir', label: t('aiWorkspaceDir'), hint: t('aiWorkspaceDirHint') },
-              h(TextInput, {
-                id: 'sip-notify-aiWorkspaceDir',
-                value: draft.aiWorkspaceDir,
-                disabled,
-                onChange: (value) => update('aiWorkspaceDir', value),
-              })))),
-        h(Section, { title: t('aiOwnerPeers') },
-          h('div', { className: 'sip-grid' },
-            h(Field, { id: 'sip-notify-aiOwnerPeers', label: t('aiOwnerPeers'), hint: t('aiOwnerPeersHint') },
-              h(TextInput, {
-                id: 'sip-notify-aiOwnerPeers',
-                value: draft.aiOwnerPeers,
-                disabled,
-                onChange: (value) => update('aiOwnerPeers', value),
-              })),
-            numberField('aiOwnerMaxTurns', 'aiOwnerMaxTurns', 'aiOwnerMaxTurnsHint'),
-            numberField('aiOwnerMaxDurationMs', 'aiOwnerMaxDurationMs', 'aiOwnerMaxDurationMsHint'),
-            h(Field, { id: 'sip-notify-aiOwnerSessionMode', label: t('aiOwnerSessionMode'), hint: t('aiOwnerSessionModeHint') },
-              h('select', {
+          h(Section, { title: t('settingsGroupOwnerTask') },
+            h('div', { className: 'sip-grid' },
+              h(Field, {
+                id: 'sip-notify-aiOwnerSessionMode',
+                label: t('aiOwnerSessionMode'),
+                hint: t('aiOwnerSessionModeHint'),
+              }, h('select', {
                 id: 'sip-notify-aiOwnerSessionMode',
                 value: draft.aiOwnerSessionMode,
                 disabled,
@@ -2548,28 +2712,62 @@ window.__ModuleLoader__.load({
               },
                 h('option', { value: 'new' }, t('aiOwnerSessionNew')),
                 h('option', { value: 'single' }, t('aiOwnerSessionSingle')))),
-            h(Field, { id: 'sip-notify-aiOwnerPreset', label: t('aiOwnerPreset'), hint: t('aiOwnerPresetHint') },
-              h(TextInput, {
-                id: 'sip-notify-aiOwnerPreset',
-                value: draft.aiOwnerPreset,
-                disabled,
-                onChange: (value) => update('aiOwnerPreset', value),
-              })),
-            h(Field, { id: 'sip-notify-aiOwnerCwd', label: t('aiOwnerCwd'), hint: t('aiOwnerCwdHint') },
-              h(TextInput, {
-                id: 'sip-notify-aiOwnerCwd',
-                value: draft.aiOwnerCwd,
-                disabled,
-                onChange: (value) => update('aiOwnerCwd', value),
-              })),
-            h(Field, { id: 'sip-notify-aiOwnerPasscode', label: t('aiOwnerPasscode'), hint: t('aiOwnerPasscodeHint') },
-              h(TextInput, {
-                id: 'sip-notify-aiOwnerPasscode',
-                type: 'password',
-                value: draft.aiOwnerPasscode,
-                disabled,
-                onChange: (value) => update('aiOwnerPasscode', value),
-              })))));
+              h(Field, { id: 'sip-notify-aiOwnerPreset', label: t('aiOwnerPreset'), hint: t('aiOwnerPresetHint') },
+                h(TextInput, {
+                  id: 'sip-notify-aiOwnerPreset',
+                  value: draft.aiOwnerPreset,
+                  disabled,
+                  onChange: (value) => update('aiOwnerPreset', value),
+                })),
+              h('div', { className: 'sip-field-span' },
+                h(Field, { id: 'sip-notify-aiOwnerCwd', label: t('aiOwnerCwd'), hint: t('aiOwnerCwdHint') },
+                  h(TextInput, {
+                    id: 'sip-notify-aiOwnerCwd',
+                    value: draft.aiOwnerCwd,
+                    disabled,
+                    onChange: (value) => update('aiOwnerCwd', value),
+                  }))),
+              numberField('aiOwnerMaxTurns', 'aiOwnerMaxTurns', 'aiOwnerMaxTurnsHint'),
+              numberField('aiOwnerMaxDurationMs', 'aiOwnerMaxDurationMs', 'aiOwnerMaxDurationMsHint'),
+              h(Field, { id: 'sip-notify-aiOwnerPasscode', label: t('aiOwnerPasscode'), hint: t('aiOwnerPasscodeHint') },
+                h(TextInput, {
+                  id: 'sip-notify-aiOwnerPasscode',
+                  type: 'password',
+                  value: draft.aiOwnerPasscode,
+                  disabled,
+                  onChange: (value) => update('aiOwnerPasscode', value),
+                })))));
+
+        return h('div', paneAttrs('dialogue'),
+          h('div', {
+            className: 'sip-subtabs',
+            role: 'tablist',
+            'aria-label': t('settingsDialogueSubtabs'),
+          },
+            h('button', {
+              id: 'sip-dialogue-tab-basic',
+              type: 'button',
+              role: 'tab',
+              'aria-selected': basic,
+              'aria-controls': 'sip-dialogue-panel-basic',
+              tabIndex: basic ? 0 : -1,
+              className: `sip-subtab${basic ? ' active' : ''}`,
+              onClick: () => setDialogueSection('basic'),
+              onKeyDown: handleDialogueTabKeyDown,
+            }, t('settingsDialogueBasic')),
+            h('button', {
+              id: 'sip-dialogue-tab-advanced',
+              type: 'button',
+              role: 'tab',
+              'aria-selected': !basic,
+              'aria-controls': 'sip-dialogue-panel-advanced',
+              tabIndex: basic ? -1 : 0,
+              className: `sip-subtab${!basic ? ' active' : ''}`,
+              onClick: () => setDialogueSection('advanced'),
+              onKeyDown: handleDialogueTabKeyDown,
+            }, t('settingsDialogueAdvanced'))),
+          basic ? basicPane : advancedPane);
+      };
 
       // ── 高级：密码来源、呼叫日志、网络端口、超时与节奏 ───────────
       const renderAdvancedTab = () => h('div', paneAttrs('advanced'),
@@ -2664,10 +2862,13 @@ window.__ModuleLoader__.load({
             'aria-selected': activeTab === tab.id,
             'aria-controls': `sip-settings-panel-${tab.id}`,
             tabIndex: activeTab === tab.id ? 0 : -1,
+            // 窄面板下导航只显示图标，用 title/aria-label 保留名称提示与无障碍名称。
+            title: t(tab.labelKey),
+            'aria-label': t(tab.labelKey),
             className: `sip-settings-nav-item${activeTab === tab.id ? ' active' : ''}`,
             onClick: () => setActiveTab(tab.id),
             onKeyDown: handleTabKeyDown,
-          }, h(SettingsTabIcon, { name: tab.icon }), h('span', null, t(tab.labelKey))))),
+          }, h(SettingsTabIcon, { name: tab.icon }), h('span', { className: 'sip-settings-nav-label' }, t(tab.labelKey))))),
           h('div', { className: 'sip-settings-main' },
             h('p', { className: 'sip-settings-intro' }, t('description')),
             activePane,
@@ -2786,6 +2987,9 @@ window.__ModuleLoader__.load({
         scrollbar-width: thin;
         scrollbar-color: color-mix(in srgb, var(--dsw-alias-label-secondary) 48%, transparent) transparent;
         padding-right: 4px;
+        /* 设置页经常嵌在窄面板里，按容器宽度而不是浏览器窗口宽度做响应式排版。 */
+        container-type: inline-size;
+        container-name: sip-settings;
       }
       .sip-notify-config.sip-settings-form::-webkit-scrollbar {
         width: 10px;
@@ -2869,7 +3073,7 @@ window.__ModuleLoader__.load({
       .sip-notify-config .sip-settings-main {
         display: flex;
         flex-direction: column;
-        gap: 14px;
+        gap: 16px;
         min-width: 0;
       }
       .sip-notify-config .sip-settings-intro {
@@ -2881,58 +3085,76 @@ window.__ModuleLoader__.load({
       .sip-notify-config .sip-settings-pane {
         display: flex;
         flex-direction: column;
-        gap: 14px;
+        gap: 16px;
         min-width: 0;
       }
       .sip-notify-config .sip-card {
+        min-width: 0;
         border: 1px solid var(--sip-cfg-line);
         border-radius: 14px;
-        padding: 16px 18px;
+        padding: 18px 20px;
         background: var(--dsw-alias-bg-layer-1);
       }
       .sip-notify-config h4 {
-        margin: 0 0 12px;
+        margin: 0 0 14px;
         font-size: 14px;
         font-weight: 650;
         letter-spacing: -0.005em;
         color: var(--dsw-alias-label-primary);
       }
       .sip-notify-config .sip-subsection {
-        margin-top: 14px;
-        padding-top: 14px;
-        border-top: 1px dashed var(--sip-cfg-line);
+        margin-top: 16px;
+        padding-top: 16px;
+        border-top: 1px solid var(--sip-cfg-line);
       }
       .sip-notify-config .sip-subhead {
-        margin: 0 0 10px;
+        margin: 0 0 12px;
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 650;
         color: var(--dsw-alias-label-secondary);
       }
       .sip-notify-config .sip-section-desc {
-        margin: 0 0 12px;
+        margin: 0 0 14px;
         color: var(--dsw-alias-label-secondary);
         font-size: 12px;
         line-height: 1.6;
+        overflow-wrap: anywhere;
       }
       .sip-notify-config .sip-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-        gap: 12px;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+        gap: 14px 16px;
         align-items: start;
+        min-width: 0;
       }
       .sip-notify-config .sip-grid-single {
         grid-template-columns: minmax(0, 1fr);
       }
+      /* 复选框本身是一整张卡片，放进栅格时独占一行，避免和输入框错位。 */
+      .sip-notify-config .sip-grid > .sip-check {
+        grid-column: 1 / -1;
+      }
+      .sip-notify-config .sip-field-span {
+        grid-column: 1 / -1;
+        min-width: 0;
+      }
+      .sip-notify-config .sip-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-width: 0;
+      }
       .sip-notify-config .sip-field {
         display: flex;
         flex-direction: column;
-        gap: 5px;
+        gap: 6px;
         min-width: 0;
       }
       .sip-notify-config label {
         color: var(--dsw-alias-label-primary);
         font-weight: 550;
         font-size: 12px;
+        line-height: 1.45;
       }
       .sip-notify-config input[type="text"],
       .sip-notify-config input[type="password"],
@@ -2941,6 +3163,7 @@ window.__ModuleLoader__.load({
         box-sizing: border-box;
         width: 100%;
         min-width: 0;
+        min-height: 36px;
         border: 1px solid var(--dsw-alias-border-l2);
         border-radius: 8px;
         padding: 8px 10px;
@@ -2948,9 +3171,14 @@ window.__ModuleLoader__.load({
         color: var(--dsw-alias-label-primary);
         font: inherit;
         font-size: 13px;
+        line-height: 1.4;
         outline: none;
         resize: vertical;
         transition: border-color 0.15s ease, box-shadow 0.15s ease;
+      }
+      .sip-notify-config textarea {
+        min-height: 72px;
+        line-height: 1.55;
       }
       .sip-notify-config input:hover:not(:disabled),
       .sip-notify-config select:hover:not(:disabled),
@@ -2986,13 +3214,15 @@ window.__ModuleLoader__.load({
         margin: 0;
         color: var(--dsw-alias-label-secondary);
         font-size: 11.5px;
-        line-height: 1.5;
+        line-height: 1.55;
+        overflow-wrap: anywhere;
       }
       .sip-notify-config .sip-check {
         display: flex;
         align-items: flex-start;
-        gap: 9px;
-        padding: 10px 12px;
+        gap: 10px;
+        min-width: 0;
+        padding: 11px 12px;
         border: 1px solid var(--sip-cfg-line);
         border-radius: 10px;
         background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, transparent);
@@ -3002,9 +3232,16 @@ window.__ModuleLoader__.load({
       .sip-notify-config .sip-check:hover {
         border-color: var(--sip-cfg-line-strong);
       }
+      .sip-notify-config .sip-check:has(input:focus-visible) {
+        outline: 2px solid var(--sip-cfg-brand);
+        outline-offset: 2px;
+      }
       .sip-notify-config .sip-check:has(input:checked) {
         border-color: color-mix(in srgb, var(--sip-cfg-brand) 45%, var(--sip-cfg-line));
         background: color-mix(in srgb, var(--sip-cfg-brand) 6%, transparent);
+      }
+      .sip-notify-config .sip-check > span {
+        min-width: 0;
       }
       .sip-notify-config .sip-check input {
         flex: 0 0 auto;
@@ -3017,11 +3254,115 @@ window.__ModuleLoader__.load({
         display: block;
         font-weight: 600;
         font-size: 12.5px;
+        line-height: 1.45;
         color: var(--dsw-alias-label-primary);
       }
       .sip-notify-config .sip-check .sip-hint {
         display: block;
         margin-top: 3px;
+      }
+      .sip-notify-config .sip-subtabs {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 4px;
+        width: 100%;
+        max-width: 360px;
+        padding: 4px;
+        border: 1px solid var(--sip-cfg-line);
+        border-radius: 12px;
+        background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, transparent);
+      }
+      .sip-notify-config .sip-subtab {
+        appearance: none;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        min-height: 34px;
+        padding: 6px 12px;
+        background: transparent;
+        color: var(--dsw-alias-label-secondary);
+        font: inherit;
+        font-size: 12.5px;
+        font-weight: 600;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+      }
+      .sip-notify-config .sip-subtab:hover {
+        color: var(--dsw-alias-label-primary);
+      }
+      .sip-notify-config .sip-subtab.active {
+        background: var(--dsw-alias-bg-base);
+        border-color: var(--sip-cfg-line);
+        color: var(--dsw-alias-label-primary);
+        box-shadow: 0 1px 2px color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+      }
+      .sip-notify-config .sip-subtab:focus-visible {
+        outline: 2px solid var(--sip-cfg-brand);
+        outline-offset: 2px;
+      }
+      .sip-notify-config .sip-advanced-hint {
+        margin: 0;
+        padding: 10px 14px;
+        border-left: 3px solid color-mix(in srgb, var(--sip-cfg-brand) 60%, transparent);
+        border-radius: 8px;
+        background: color-mix(in srgb, var(--sip-cfg-brand) 5%, transparent);
+      }
+      .sip-notify-config .sip-feature-list {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .sip-notify-config .sip-feature {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        border: 1px solid var(--sip-cfg-line);
+        border-radius: 12px;
+        background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, transparent);
+        overflow: hidden;
+        transition: border-color 0.15s ease, background 0.15s ease;
+      }
+      .sip-notify-config .sip-feature:has(> .sip-check input:checked) {
+        border-color: color-mix(in srgb, var(--sip-cfg-brand) 38%, var(--sip-cfg-line));
+        background: color-mix(in srgb, var(--sip-cfg-brand) 4%, transparent);
+      }
+      .sip-notify-config .sip-feature:has(> .sip-check input:disabled) {
+        opacity: 0.72;
+      }
+      .sip-notify-config .sip-feature > .sip-check {
+        padding: 12px 14px;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+      }
+      .sip-notify-config .sip-feature > .sip-check:hover,
+      .sip-notify-config .sip-feature > .sip-check:has(input:checked) {
+        border-color: transparent;
+        background: transparent;
+      }
+      .sip-notify-config .sip-feature > .sip-check:has(input:focus-visible) {
+        outline-offset: -3px;
+      }
+      /* 子选项与复选框文字左对齐：14px 内边距 + 15px 复选框 + 10px 间距。 */
+      .sip-notify-config .sip-feature-options {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 0 14px 14px calc(14px + 15px + 10px);
+        min-width: 0;
+      }
+      .sip-notify-config .sip-feature:has(> .sip-check input:not(:checked)) .sip-feature-options {
+        opacity: 0.68;
+      }
+      .sip-notify-config .sip-feature-fields {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+        gap: 12px 16px;
+        min-width: 0;
+      }
+      .sip-notify-config .sip-feature-options > .sip-field,
+      .sip-notify-config .sip-feature-fields > .sip-field {
+        max-width: 420px;
       }
       .sip-notify-config .sip-recipient-list {
         display: flex;
@@ -3173,18 +3514,31 @@ window.__ModuleLoader__.load({
       }
       @media (max-width: 760px) {
         .sip-notify-config .sip-settings-shell {
-          grid-template-columns: minmax(0, 1fr);
-          gap: 12px;
+          grid-template-columns: 52px minmax(0, 1fr);
+          gap: 10px;
         }
         .sip-notify-config .sip-settings-nav {
-          position: static;
-          flex-direction: row;
-          overflow-x: auto;
+          position: sticky;
+          top: 8px;
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+          overflow: visible;
           padding: 5px;
+          border-radius: 12px;
         }
         .sip-notify-config .sip-settings-nav-item {
-          width: auto;
-          padding: 8px 10px;
+          width: 100%;
+          justify-content: center;
+          gap: 0;
+          padding: 10px 0;
+        }
+        .sip-notify-config .sip-settings-nav-label {
+          display: none;
+        }
+        .sip-notify-config .sip-settings-nav-icon {
+          width: 17px;
+          height: 17px;
         }
       }
       @media (max-width: 560px) {
@@ -3202,6 +3556,106 @@ window.__ModuleLoader__.load({
         }
         .sip-notify-config .sip-settings-footer-actions .sip-btn {
           flex: 1 1 0;
+        }
+      }
+      /* 设置页会嵌在软电话等窄面板里，容器查询比视口媒体查询更贴近真实可用宽度。 */
+      @container sip-settings (max-width: 760px) {
+        .sip-notify-config .sip-settings-shell {
+          grid-template-columns: 52px minmax(0, 1fr);
+          gap: 10px;
+        }
+        .sip-notify-config .sip-settings-nav {
+          position: sticky;
+          top: 8px;
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+          overflow: visible;
+          padding: 5px;
+          border-radius: 12px;
+        }
+        .sip-notify-config .sip-settings-nav-item {
+          width: 100%;
+          justify-content: center;
+          gap: 0;
+          padding: 10px 0;
+        }
+        .sip-notify-config .sip-settings-nav-label {
+          display: none;
+        }
+        .sip-notify-config .sip-settings-nav-icon {
+          width: 17px;
+          height: 17px;
+        }
+      }
+      @container sip-settings (max-width: 560px) {
+        .sip-notify-config .sip-settings-shell {
+          grid-template-columns: 46px minmax(0, 1fr);
+          gap: 8px;
+        }
+        .sip-notify-config .sip-settings-nav {
+          padding: 4px;
+          border-radius: 11px;
+        }
+        .sip-notify-config .sip-settings-nav-item {
+          padding: 9px 0;
+        }
+        .sip-notify-config .sip-settings-main,
+        .sip-notify-config .sip-settings-pane {
+          gap: 12px;
+        }
+        .sip-notify-config .sip-card {
+          padding: 14px;
+          border-radius: 12px;
+        }
+        .sip-notify-config .sip-settings-footer {
+          padding: 10px 12px;
+          border-radius: 12px;
+          align-items: stretch;
+        }
+        .sip-notify-config .sip-settings-footer-actions {
+          width: 100%;
+          margin-left: 0;
+        }
+        .sip-notify-config .sip-settings-footer-actions .sip-btn {
+          flex: 1 1 0;
+        }
+        .sip-notify-config .sip-grid,
+        .sip-notify-config .sip-feature-fields,
+        .sip-notify-config .sip-recipient-row {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .sip-notify-config .sip-remove {
+          justify-self: start;
+        }
+        .sip-notify-config .sip-subtabs {
+          max-width: none;
+        }
+        .sip-notify-config .sip-feature-options > .sip-field,
+        .sip-notify-config .sip-feature-fields > .sip-field {
+          max-width: none;
+        }
+      }
+      @container sip-settings (max-width: 360px) {
+        .sip-notify-config .sip-settings-shell {
+          grid-template-columns: 42px minmax(0, 1fr);
+          gap: 6px;
+        }
+        .sip-notify-config .sip-card {
+          padding: 12px;
+        }
+        .sip-notify-config .sip-feature > .sip-check {
+          padding: 11px 12px;
+        }
+        .sip-notify-config .sip-feature-options {
+          padding: 0 12px 12px calc(12px + 15px + 10px);
+        }
+        .sip-notify-config .sip-settings-nav-item {
+          padding: 8px 0;
+        }
+        .sip-notify-config .sip-settings-nav-icon {
+          width: 16px;
+          height: 16px;
         }
       }
       .sip-call-log {
