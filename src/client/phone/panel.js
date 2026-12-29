@@ -20,6 +20,15 @@
       return revisions[key] === undefined || revisions[key] === null ? null : String(revisions[key]);
     }
 
+    // 出站短信状态 → 文案 key；直发短信为 sent，经手机网关的短信随回执更新。
+    const SMS_OUT_STATUS_KEYS = {
+      accepted: 'smsStatusAccepted',
+      submitted: 'smsStatusSubmitted',
+      sent: 'smsStatusSent',
+      delivered: 'smsStatusDelivered',
+      failed: 'smsStatusFailed',
+    };
+
     /**
      * 左侧入口打开的 SIP 软电话面板：拨号盘、来电接听、实时/AI 通话、
      * 通话记录与 SIP MESSAGE 短信。状态每秒从 Host 轮询，实时音频走 HTTP 上行/长轮询。
@@ -2346,6 +2355,12 @@
             ? h('div', { className: 'sip-phone-bubbles', ref: bubblesRef },
               activeThread.items.map((message) => {
                 const unread = smsReadStore.isUnread(message);
+                const statusKey = message.direction === 'out' && message.status
+                  ? SMS_OUT_STATUS_KEYS[String(message.status).toLowerCase()]
+                  : '';
+                const failedReason = statusKey === 'smsStatusFailed' && message.reason
+                  ? String(message.reason)
+                  : '';
                 return h('div', {
                   key: message.id || `${message.timestamp}-${message.direction}`,
                   className: `sip-phone-bubble ${message.direction === 'out' ? 'out' : 'in'}${unread ? ' unread' : ''}`,
@@ -2354,7 +2369,16 @@
                     ? h('span', { className: 'sip-phone-bubble-unread' }, t('phoneSmsUnreadTag'))
                     : null,
                   message.text,
-                  h('span', { className: 'sip-phone-bubble-time' }, formatCallTime(message.timestamp)));
+                  h('span', { className: 'sip-phone-bubble-time' },
+                    formatCallTime(message.timestamp),
+                    statusKey
+                      ? h('span', {
+                        className: `sip-phone-bubble-status${statusKey === 'smsStatusFailed' ? ' failed' : ''}`,
+                      }, t(statusKey))
+                      : null),
+                  failedReason
+                    ? h('span', { className: 'sip-phone-bubble-reason' }, failedReason)
+                    : null);
               }))
             : h('p', { className: 'sip-hint' }, smsTo.trim() ? t('phoneSmsThreadEmpty') : t('phoneSmsSelect')),
           h('div', { className: 'sip-phone-composer' },

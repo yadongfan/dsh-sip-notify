@@ -17,6 +17,7 @@ import TestRenderer from 'react-test-renderer';
 
 import { DIALOGUE_DEFAULTS } from '../lib/conversation/dialogue/templates.js';
 import { DEFAULT_AI_RECEPTION_PROMPT } from '../lib/ai/reception/defaults.js';
+import { Config } from '../index.js';
 import {
   XIAOMI_TTS_MODELS,
   XIAOMI_TTS_VOICES,
@@ -142,6 +143,8 @@ function sampleValue(overrides = {}) {
     smsEnabled: true,
     smsMaxChars: 1000,
     smsTimeoutMs: 10000,
+    smsGatewayUser: '1602',
+    smsSipExtensions: '1001,1002',
     recipients: { 店长: '1001', 值班: '1002' },
     defaultRecipient: '店长',
     register: true,
@@ -379,6 +382,8 @@ test('configuration page renders seven tabs with independent speech, call and ad
   assert.match(calls, /id="sip-notify-smsEnabled"/);
   assert.match(calls, /id="sip-notify-smsMaxChars"/);
   assert.match(calls, /id="sip-notify-smsTimeoutMs"/);
+  assert.match(calls, /id="sip-notify-smsGatewayUser"/);
+  assert.match(calls, /id="sip-notify-smsSipExtensions"/);
   assert.doesNotMatch(calls, /id="sip-notify-ttsProvider"/);
   assert.doesNotMatch(calls, /id="sip-notify-ttsTimeoutMs"/);
   assert.doesNotMatch(calls, /id="sip-notify-recognizeSpeech"/);
@@ -722,6 +727,41 @@ test('client fallback AI reception prompt stays in sync with the Host default', 
   assert.ok(html.includes(`>${DEFAULT_AI_RECEPTION_PROMPT}</textarea>`));
 });
 
+// 手机网关与 SIP 直发字段：客户端缺省回退必须与 Host schema 默认值一致，
+// 表单存在两个新输入控件，中英文词典都提供字段名、提示与出站状态文案。
+test('client SMS gateway fields match Host defaults and expose zh/en copy', () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const hostDefaults = Config({}).get();
+  const html = renderConfigHtml(registered[0].component, t, sampleValue({
+    smsGatewayUser: undefined,
+    smsSipExtensions: undefined,
+  }), { initialTab: 'calls', revision: 2 });
+  const inputValue = (key) => (
+    new RegExp(`id="sip-notify-${key}"[^>]*value="([^"]*)"`).exec(html)?.[1]
+  );
+  assert.equal(inputValue('smsGatewayUser'), String(hostDefaults.smsGatewayUser));
+  assert.equal(inputValue('smsSipExtensions'), String(hostDefaults.smsSipExtensions));
+  assert.match(html, /id="sip-notify-smsGatewayUser"/);
+  assert.match(html, /id="sip-notify-smsSipExtensions"/);
+  for (const key of [
+    'smsGatewayUser',
+    'smsGatewayUserHint',
+    'smsSipExtensions',
+    'smsSipExtensionsHint',
+    'smsStatusAccepted',
+    'smsStatusSubmitted',
+    'smsStatusSent',
+    'smsStatusDelivered',
+    'smsStatusFailed',
+    'invalidSmsGatewayUser',
+    'invalidSmsSipExtensions',
+  ]) {
+    assert.equal(typeof dictionaries.sipNotifyConfig.zh[key], 'string', `zh ${key}`);
+    assert.equal(typeof dictionaries.sipNotifyConfig.en[key], 'string', `en ${key}`);
+  }
+});
+
 // 覆盖传输方式条件渲染与英文界面：UDP 快照下不应出现仅 TLS 使用的字段，
 // 英文词典应输出对应分区与保存按钮；summary 视图返回英文简介。
 test('configuration page hides TLS-only fields for UDP and renders an English summary', () => {
@@ -853,6 +893,8 @@ test('saving the visual form submits the SIP, password, TLS/SRTP and recipient f
   assert.equal(byPath.get('smsEnabled'), true);
   assert.equal(byPath.get('smsMaxChars'), 1000);
   assert.equal(byPath.get('smsTimeoutMs'), 10000);
+  assert.equal(byPath.get('smsGatewayUser'), '1602');
+  assert.equal(byPath.get('smsSipExtensions'), '1001,1002');
   assert.deepEqual(byPath.get('recipients'), { 店长: '1001', 值班: '1002' });
   assert.equal(byPath.get('defaultRecipient'), '店长');
   assert.equal(byPath.get('tlsVerify'), true);

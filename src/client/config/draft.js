@@ -82,6 +82,8 @@
         smsEnabled: config.smsEnabled !== false,
         smsMaxChars: text(config.smsMaxChars ?? 1000),
         smsTimeoutMs: text(config.smsTimeoutMs ?? 10000),
+        smsGatewayUser: text(config.smsGatewayUser),
+        smsSipExtensions: text(config.smsSipExtensions),
         recognizeSpeech: config.recognizeSpeech !== false,
         listenTimeoutMs: text(config.listenTimeoutMs ?? 10000),
         silenceTimeoutMs: text(config.silenceTimeoutMs ?? 1500),
@@ -218,6 +220,18 @@
       const callLogFile = text(draft.callLogFile).trim();
       if (callLogFile && !/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(callLogFile)) {
         return t('invalidCallLogFile');
+      }
+      // 网关分机与 SIP 直发白名单的早期校验；最终规则由 Host normalizeConfig() 兜底。
+      const smsGatewayUser = text(draft.smsGatewayUser).trim();
+      if (smsGatewayUser && !/^[0-9A-Za-z._+-]{1,64}$/.test(smsGatewayUser)) {
+        return t('invalidSmsGatewayUser');
+      }
+      const smsSipExtensions = text(draft.smsSipExtensions).trim();
+      if (smsSipExtensions) {
+        const tokens = smsSipExtensions.split(/[,，]/).map((item) => item.trim()).filter(Boolean);
+        if (tokens.some((token) => !/^\d+$/.test(token))) {
+          return t('invalidSmsSipExtensions');
+        }
       }
       // 语音合成引擎的早期校验；关键规则与 Host normalizeConfig 保持一致。
       if (!['dsh', 'xiaomi'].includes(draft.ttsProvider)) {
@@ -393,6 +407,8 @@
       set('inboundEnabled', draft.inboundEnabled !== false);
       set('inboundGreeting', text(draft.inboundGreeting).trim());
       set('smsEnabled', draft.smsEnabled !== false);
+      set('smsGatewayUser', text(draft.smsGatewayUser).trim());
+      set('smsSipExtensions', text(draft.smsSipExtensions).trim());
       // 所有数值字段统一转成 number 提交；空值/非法值在本地校验阶段已被拦截。
       for (const key of Object.keys(NUMERIC_LIMITS)) {
         set(key, parsedNumber(draft[key], false));

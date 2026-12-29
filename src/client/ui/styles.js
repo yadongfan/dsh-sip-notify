@@ -3012,10 +3012,32 @@
         color: var(--sip-text);
       }
       .sip-phone .sip-phone-bubble-time {
-        display: block;
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
         margin-top: 3px;
         color: var(--sip-muted);
         font-size: 10px;
+      }
+      .sip-phone .sip-phone-bubble-status {
+        padding: 0 5px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--sip-muted) 14%, transparent);
+        color: var(--sip-muted);
+        font-size: 9px;
+        line-height: 1.6;
+      }
+      .sip-phone .sip-phone-bubble-status.failed {
+        background: color-mix(in srgb, var(--sip-red) 16%, transparent);
+        color: var(--sip-red);
+      }
+      .sip-phone .sip-phone-bubble-reason {
+        display: block;
+        margin-top: 2px;
+        color: var(--sip-red);
+        font-size: 10px;
+        overflow-wrap: anywhere;
       }
       .sip-phone .sip-phone-composer {
         display: flex;

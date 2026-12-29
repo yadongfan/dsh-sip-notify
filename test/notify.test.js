@@ -45,7 +45,7 @@ import { fileURLToPath } from 'node:url';
 import { SrtpSession } from 'rtp-packet';
 
 import { apply, Config } from '../index.js';
-import { CallLogger, createCallLogHandler } from '../lib/core/logging/call-log.js';
+import { CallLogger, createCallLogHandler, mergeSmsRecords } from '../lib/core/logging/call-log.js';
 import {
   conditionTelephonyAudio,
   pcm16To8k,
@@ -62,6 +62,7 @@ import {
 import { isG722Available } from '../lib/telephony/media/ffmpeg.js';
 import { sendPacedAudio } from '../lib/telephony/media/rtp-pacer.js';
 import { SipNotifier, resolveInboundPeer } from '../lib/telephony/sip/client.js';
+import { messageTransaction } from '../lib/telephony/sip/transactions.js';
 import { synthesizeAudioSource } from '../lib/speech/providers/dsh-speech.js';
 import {
   parseWavPcm16,
@@ -2629,6 +2630,582 @@ test('SIP MESSAGE uses P-Asserted-Identity as the peer when present', async () =
   } finally {
     socket.close();
     await notifier.dispose();
+  }
+});
+
+// 发送一条原始 SIP MESSAGE 并等待响应文本，供网关短信与回执用例复用。
+async function sendRawSipMessage(socket, localPort, {
+  from,
+  to = 'notify',
+  headers = {},
+  contentType = 'text/plain; charset=utf-8',
+  body = '',
+}) {
+  const responsePromise = new Promise((resolve) => socket.once('message', (data) => resolve(data.toString())));
+  const raw = [
+    `MESSAGE sip:${to}@127.0.0.1:${localPort} SIP/2.0`,
+    `Via: SIP/2.0/UDP 127.0.0.1:${socket.address().port};branch=z9hG4bK${crypto.randomBytes(4).toString('hex')}`,
+    `From: <${from}>;tag=${crypto.randomBytes(4).toString('hex')}`,
+    'To: <sip:notify@127.0.0.1>',
+    `Call-ID: sms-${crypto.randomUUID()}@127.0.0.1`,
+    'CSeq: 1 MESSAGE',
+    'Max-Forwards: 70',
+    `Content-Type: ${contentType}`,
+    ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
+    `Content-Length: ${Buffer.byteLength(body)}`,
+    '',
+    body,
+  ].join('\r\n');
+  socket.send(raw, localPort, '127.0.0.1');
+  return await responsePromise;
+}
+
+// messageTransaction：自定义 To 用户（网关分机）与 X-VSA-* 头；Request-URI 仍为服务器地址，
+// 核心头不允许被自定义头覆盖。
+test('messageTransaction supports a custom To user and merges custom headers safely', async () => {
+  const requests = [];
+  const instance = {
+    send(request, onResponse) {
+      requests.push(request);
+      onResponse({ status: 200, reason: 'OK' });
+    },
+  };
+  const cfg = normalizeConfig({
+    server: '127.0.0.1',
+    port: 5060,
+    username: 'notify',
+    password: TEST_PASSWORD,
+    smsTimeoutMs: 1000,
+  });
+  await messageTransaction({
+    instance,
+    cfg,
+    localAddress: '127.0.0.1',
+    password: TEST_PASSWORD,
+    number: '13800138000',
+    toUser: '1602',
+    text: '网关短信',
+    headers: {
+      'x-vsa-dial': '13800138000',
+      'x-vsa-sms-id': 'sms-id-1',
+      'call-id': 'forged-call-id',
+      to: 'sip:forged@host',
+      'content-type': 'application/json',
+    },
+  });
+  assert.equal(requests.length, 1);
+  const request = requests[0];
+  assert.equal(request.method, 'MESSAGE');
+  assert.equal(request.uri, 'sip:127.0.0.1:5060;transport=udp');
+  assert.equal(request.headers.to.uri, 'sip:1602@127.0.0.1');
+  assert.equal(request.headers['x-vsa-dial'], '13800138000');
+  assert.equal(request.headers['x-vsa-sms-id'], 'sms-id-1');
+  // 自定义头不能覆盖核心事务头。
+  assert.notEqual(request.headers['call-id'], 'forged-call-id');
+  assert.equal(request.headers['content-type'], 'text/plain; charset=utf-8');
+  assert.equal(Buffer.from(request.content, 'binary').toString('utf8'), '网关短信');
+});
+
+// sendSms 网关路由：To 指向网关分机、携带 X-VSA-Dial/X-VSA-SMS-Id，PBX 200 后记 accepted/route gateway；
+// 白名单分机与网关分机自身仍走 SIP 直发（status sent，无 X-VSA 头）。
+test('sendSms routes external numbers through the mobile gateway and keeps direct-dial extensions', async () => {
+  const server = await startMockSipServer();
+  const notifier = new SipNotifier({
+    config: normalizeConfig({
+      server: '127.0.0.1',
+      port: server.sipPort,
+      localPort: 59100 + Math.floor(Math.random() * 300),
+      username: 'notify',
+      password: TEST_PASSWORD,
+      register: false,
+      recipients: { 测试员: '1001', 外部: '13800138000', 网关: '1602' },
+      smsTimeoutMs: 3000,
+      smsGatewayUser: '1602',
+      smsSipExtensions: '1001',
+    }),
+    log: () => {},
+  });
+  try {
+    const gateway = await notifier.sendSms({
+      target: { number: '13800138000', alias: '外部' },
+      text: '网关短信',
+    });
+    assert.equal(gateway.status, 'accepted');
+    assert.equal(gateway.route, 'gateway');
+    assert.equal(gateway.peer, '13800138000');
+    for (let index = 0; index < 50 && server.stats.messages.length === 0; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(server.stats.messages.length, 1);
+    const sent = server.stats.messages[0];
+    assert.equal(sent.content, '网关短信');
+    assert.equal(sent.headers.to.uri, 'sip:1602@127.0.0.1');
+    assert.equal(sent.headers['x-vsa-dial'], '13800138000');
+    assert.equal(sent.headers['x-vsa-sms-id'], gateway.id);
+    assert.equal(sent.headers['content-type'], 'text/plain; charset=utf-8');
+
+    const direct = await notifier.sendSms({
+      target: { number: '1001', alias: '测试员' },
+      text: '内部短信',
+    });
+    assert.equal(direct.status, 'sent');
+    assert.equal(direct.route, undefined);
+    const toGateway = await notifier.sendSms({
+      target: { number: '1602', alias: '网关' },
+      text: '发给网关',
+    });
+    assert.equal(toGateway.status, 'sent');
+    assert.equal(toGateway.route, undefined);
+    for (let index = 0; index < 50 && server.stats.messages.length < 3; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(server.stats.messages.length, 3);
+    assert.equal(server.stats.messages[1].headers.to.uri, 'sip:1001@127.0.0.1');
+    assert.equal(server.stats.messages[1].headers['x-vsa-dial'], undefined);
+    assert.equal(server.stats.messages[1].headers['x-vsa-sms-id'], undefined);
+    assert.equal(server.stats.messages[2].headers.to.uri, 'sip:1602@127.0.0.1');
+    assert.equal(server.stats.messages[2].headers['x-vsa-dial'], undefined);
+  } finally {
+    await notifier.dispose();
+    await server.close();
+  }
+});
+
+// 经手机网关发送的正文按 UTF-8 字节限制 ≤ 3500；超限在起栈前直接拒绝。
+test('sendSms rejects gateway payloads larger than 3500 UTF-8 bytes', async () => {
+  const notifier = new SipNotifier({
+    config: normalizeConfig({
+      server: '127.0.0.1',
+      username: 'notify',
+      password: TEST_PASSWORD,
+      register: false,
+      smsMaxChars: 2000,
+      smsGatewayUser: '1602',
+    }),
+    log: () => {},
+  });
+  try {
+    // 1167 个中文字符 = 3501 字节，刚好超过上限。
+    await assert.rejects(
+      () => notifier.sendSms({ target: { number: '13800138000' }, text: '字'.repeat(1167) }),
+      /3500 字节/,
+    );
+    assert.equal(notifier.busy, false);
+  } finally {
+    await notifier.dispose();
+  }
+});
+
+// 入站回执：仅信任来自 smsGatewayUser 的 X-VSA-SMS-Status / JSON 回执，发出 sms-status 与同 id
+// 更新日志记录，不 emit sms、不触发 AI；伪造来源直接 403。
+test('SIP MESSAGE recognizes trusted gateway delivery receipts without emitting sms', async () => {
+  const localPort = 59500 + Math.floor(Math.random() * 200);
+  const notifier = new SipNotifier({
+    config: normalizeConfig({
+      server: '127.0.0.1',
+      port: 5099,
+      localPort,
+      username: 'notify',
+      password: TEST_PASSWORD,
+      register: false,
+      recipients: { 测试员: '1001' },
+      smsEnabled: true,
+      smsGatewayUser: '1602',
+    }),
+    log: () => {},
+  });
+  const recorded = [];
+  notifier._recordSms = (message) => recorded.push(message);
+  const smsEvents = [];
+  notifier.on('sms', (message) => smsEvents.push(message));
+  const socket = dgram.createSocket('udp4');
+  await new Promise((resolve, reject) => {
+    socket.once('error', reject);
+    socket.bind(0, '127.0.0.1', resolve);
+  });
+  try {
+    await notifier._ensureReady();
+    const statusEvent = new Promise((resolve) => notifier.once('sms-status', resolve));
+    const body = JSON.stringify({ id: 'sms-1', status: 'delivered', parts: 1, reason: 'ok' });
+    const response = await sendRawSipMessage(socket, localPort, {
+      from: 'sip:1602@127.0.0.1',
+      contentType: 'application/json',
+      headers: {
+        'X-VSA-SMS-Id': 'sms-1',
+        'X-VSA-SMS-Status': 'delivered',
+        'X-VSA-SMS-Reason': 'ok',
+        'X-VSA-SMS-From': '13800138000',
+      },
+      body,
+    });
+    const status = await statusEvent;
+    assert.match(response, /^SIP\/2\.0 200/);
+    assert.equal(status.id, 'sms-1');
+    assert.equal(status.status, 'delivered');
+    assert.equal(status.reason, 'ok');
+    assert.equal(status.peer, '13800138000');
+    assert.ok(status.timestamp);
+    assert.equal(smsEvents.length, 0);
+    assert.equal(recorded.length, 1);
+    assert.equal(recorded[0].event, 'sms');
+    assert.equal(recorded[0].id, 'sms-1');
+    assert.equal(recorded[0].direction, 'out');
+    assert.equal(recorded[0].peer, '13800138000');
+    assert.equal(recorded[0].status, 'delivered');
+    assert.equal(recorded[0].reason, 'ok');
+    assert.equal(recorded[0].route, 'gateway');
+    assert.equal(recorded[0].text, '');
+
+    // 非网关分机伪造回执：拒绝且不更新状态、不显示为普通短信。
+    const forged = await sendRawSipMessage(socket, localPort, {
+      from: 'sip:1001@127.0.0.1',
+      contentType: 'application/json',
+      headers: { 'X-VSA-SMS-Id': 'sms-1', 'X-VSA-SMS-Status': 'failed' },
+      body: JSON.stringify({ id: 'sms-1', status: 'failed' }),
+    });
+    assert.match(forged, /^SIP\/2\.0 403/);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(smsEvents.length, 0);
+    assert.equal(recorded.length, 1);
+  } finally {
+    socket.close();
+    await notifier.dispose();
+  }
+});
+
+// 端到端模拟：插件发出外网短信 → 模拟网关（mock SIP server）收到 MESSAGE →
+// 网关回执 submitted/delivered → 插件状态更新；网关转发入站运营商短信 → 插件入库 → 回复仍走网关。
+test('gateway SMS uplink and downlink loop is simulated end to end', async () => {
+  const server = await startMockSipServer();
+  const localPort = 59600 + Math.floor(Math.random() * 200);
+  const notifier = new SipNotifier({
+    config: normalizeConfig({
+      server: '127.0.0.1',
+      port: server.sipPort,
+      localPort,
+      username: 'notify',
+      password: TEST_PASSWORD,
+      register: false,
+      recipients: { 外部: '13800138000' },
+      smsTimeoutMs: 3000,
+      smsGatewayUser: '1602',
+    }),
+    log: () => {},
+  });
+  const recorded = [];
+  notifier._recordSms = (message) => recorded.push(message);
+  const smsEvents = [];
+  notifier.on('sms', (message) => smsEvents.push(message));
+  const socket = dgram.createSocket('udp4');
+  await new Promise((resolve, reject) => {
+    socket.once('error', reject);
+    socket.bind(0, '127.0.0.1', resolve);
+  });
+  try {
+    // 1) 插件 → 网关：外网短信应发给网关分机并携带目标号码与 id。
+    const outbound = await notifier.sendSms({ target: { number: '13800138000' }, text: '插件下行' });
+    assert.equal(outbound.status, 'accepted');
+    assert.equal(outbound.route, 'gateway');
+    for (let index = 0; index < 50 && server.stats.messages.length === 0; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(server.stats.messages.length, 1);
+    const sent = server.stats.messages[0];
+    assert.equal(sent.headers.to.uri, 'sip:1602@127.0.0.1');
+    assert.equal(sent.headers['x-vsa-dial'], '13800138000');
+    assert.equal(sent.headers['x-vsa-sms-id'], outbound.id);
+    assert.equal(sent.content, '插件下行');
+
+    // 2) 模拟网关回执：submitted → delivered，插件发出 sms-status 并合并日志。
+    for (const status of ['submitted', 'delivered']) {
+      const statusEvent = new Promise((resolve) => notifier.once('sms-status', resolve));
+      const response = await sendRawSipMessage(socket, localPort, {
+        from: 'sip:1602@127.0.0.1',
+        contentType: 'application/json',
+        headers: {
+          'X-VSA-SMS-Id': outbound.id,
+          'X-VSA-SMS-Status': status,
+          'X-VSA-SMS-From': '13800138000',
+        },
+        body: JSON.stringify({ id: outbound.id, status, parts: 1, reason: '' }),
+      });
+      assert.match(response, /^SIP\/2\.0 200/);
+      const event = await statusEvent;
+      assert.equal(event.id, outbound.id);
+      assert.equal(event.status, status);
+      assert.equal(event.peer, '13800138000');
+    }
+    // mergeSmsRecords 与 readMessages 一样按“最新在前”输入（日志尾部反向读取），这里反转录制顺序。
+    const merged = mergeSmsRecords(recorded.filter((record) => record.id === outbound.id).reverse());
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].status, 'delivered');
+    assert.equal(merged[0].text, '插件下行');
+    assert.equal(merged[0].peer, '13800138000');
+    assert.equal(smsEvents.filter((event) => event.direction === 'out').length, 1);
+
+    // 3) 模拟网关转发入站运营商短信：插件按原始发件人入库。
+    const inboundEvent = new Promise((resolve) => notifier.once('sms', resolve));
+    const inboundResponse = await sendRawSipMessage(socket, localPort, {
+      from: 'sip:1602@127.0.0.1',
+      headers: { 'X-VSA-SMS-From': '13900139000', 'X-VSA-SIMSLOT': '0' },
+      body: '运营商上行短信',
+    });
+    assert.match(inboundResponse, /^SIP\/2\.0 200/);
+    const inbound = await inboundEvent;
+    assert.equal(inbound.direction, 'in');
+    assert.equal(inbound.peer, '13900139000');
+    assert.equal(inbound.text, '运营商上行短信');
+
+    // 4) 插件回复该入站短信：仍走网关（To=1602, X-VSA-Dial=13900139000）。
+    const reply = await notifier.sendSms({ target: { number: '13900139000' }, text: '插件回复' });
+    assert.equal(reply.status, 'accepted');
+    assert.equal(reply.route, 'gateway');
+    for (let index = 0; index < 50 && server.stats.messages.length < 2; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(server.stats.messages.length, 2);
+    assert.equal(server.stats.messages[1].headers.to.uri, 'sip:1602@127.0.0.1');
+    assert.equal(server.stats.messages[1].headers['x-vsa-dial'], '13900139000');
+    assert.equal(server.stats.messages[1].content, '插件回复');
+  } finally {
+    socket.close();
+    await notifier.dispose();
+    await server.close();
+  }
+});
+
+// 未配置 smsGatewayUser 时：插件从手机网关转发的首条运营商短信（带 X-VSA-SMS-From）
+// 自动识别网关分机；普通分机不带该头的短信不会触发学习；学习后外网短信自动走网关。
+test('unconfigured gateway extension is learned from the first forwarded carrier SMS', async () => {
+  const server = await startMockSipServer();
+  const localPort = 59800 + Math.floor(Math.random() * 150);
+  const notifier = new SipNotifier({
+    config: normalizeConfig({
+      server: '127.0.0.1',
+      port: server.sipPort,
+      localPort,
+      username: 'notify',
+      password: TEST_PASSWORD,
+      register: false,
+      recipients: { 外部: '13800138000' },
+      smsTimeoutMs: 3000,
+    }),
+    log: () => {},
+  });
+  const learned = [];
+  notifier.on('sms-gateway-learned', (user) => learned.push(user));
+  const smsEvents = [];
+  notifier.on('sms', (message) => smsEvents.push(message));
+  const socket = dgram.createSocket('udp4');
+  await new Promise((resolve, reject) => {
+    socket.once('error', reject);
+    socket.bind(0, '127.0.0.1', resolve);
+  });
+  try {
+    await notifier._ensureReady();
+    // 普通分机（无 X-VSA-SMS-From）不触发自动识别。
+    const plain = await sendRawSipMessage(socket, localPort, {
+      from: 'sip:1999@127.0.0.1',
+      body: '普通短信',
+    });
+    assert.match(plain, /^SIP\/2\.0 200/);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(learned, []);
+
+    // 手机网关转发运营商短信：带 X-VSA-SMS-From，自动学习 1602 且 peer 为原始发件人。
+    const forwarded = await sendRawSipMessage(socket, localPort, {
+      from: 'sip:1602@127.0.0.1',
+      headers: { 'X-VSA-SMS-From': '13900139000', 'X-VSA-SIMSLOT': '0' },
+      body: '自动识别测试',
+    });
+    assert.match(forwarded, /^SIP\/2\.0 200/);
+    for (let index = 0; index < 50 && smsEvents.length < 2; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.deepEqual(learned, ['1602']);
+    const inbound = smsEvents.find((event) => event.direction === 'in' && event.text === '自动识别测试');
+    assert.ok(inbound);
+    assert.equal(inbound.peer, '13900139000');
+
+    // 学习后外网短信自动走网关，不再 404。
+    const outbound = await notifier.sendSms({ target: { number: '13800138000' }, text: '学习后发送' });
+    assert.equal(outbound.status, 'accepted');
+    assert.equal(outbound.route, 'gateway');
+    for (let index = 0; index < 50 && server.stats.messages.length === 0; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(server.stats.messages.length, 1);
+    assert.equal(server.stats.messages[0].headers.to.uri, 'sip:1602@127.0.0.1');
+    assert.equal(server.stats.messages[0].headers['x-vsa-dial'], '13800138000');
+    assert.equal(server.stats.messages[0].headers['x-vsa-sms-id'], outbound.id);
+  } finally {
+    socket.close();
+    await notifier.dispose();
+    await server.close();
+  }
+});
+
+// 未配置网关分机时，手机网关回执同样能触发自动识别（用于“先发后收”的场景）。
+test('unconfigured gateway extension is learned from a trusted receipt', async () => {
+  const localPort = 59950 + Math.floor(Math.random() * 40);
+  const notifier = new SipNotifier({
+    config: normalizeConfig({
+      server: '127.0.0.1',
+      port: 5099,
+      localPort,
+      username: 'notify',
+      password: TEST_PASSWORD,
+      register: false,
+    }),
+    log: () => {},
+  });
+  const learned = [];
+  notifier.on('sms-gateway-learned', (user) => learned.push(user));
+  const socket = dgram.createSocket('udp4');
+  await new Promise((resolve, reject) => {
+    socket.once('error', reject);
+    socket.bind(0, '127.0.0.1', resolve);
+  });
+  try {
+    await notifier._ensureReady();
+    const statusEvent = new Promise((resolve) => notifier.once('sms-status', resolve));
+    const response = await sendRawSipMessage(socket, localPort, {
+      from: 'sip:1602@127.0.0.1',
+      contentType: 'application/json',
+      headers: {
+        'X-VSA-SMS-Id': 'sms-r1',
+        'X-VSA-SMS-Status': 'delivered',
+        'X-VSA-SMS-From': '13800138000',
+      },
+      body: JSON.stringify({ id: 'sms-r1', status: 'delivered', parts: 1, reason: '' }),
+    });
+    assert.match(response, /^SIP\/2\.0 200/);
+    const status = await statusEvent;
+    assert.equal(status.id, 'sms-r1');
+    assert.equal(status.status, 'delivered');
+    assert.deepEqual(learned, ['1602']);
+  } finally {
+    socket.close();
+    await notifier.dispose();
+  }
+});
+
+// 普通入站：可信网关的 X-VSA-SMS-From 作为原始发件人；不可信来源忽略该头并回退现有解析。
+test('SIP MESSAGE trusts X-VSA-SMS-From only from the configured gateway', async () => {
+  const localPort = 59700 + Math.floor(Math.random() * 200);
+  const notifier = new SipNotifier({
+    config: normalizeConfig({
+      server: '127.0.0.1',
+      port: 5099,
+      localPort,
+      username: 'notify',
+      password: TEST_PASSWORD,
+      register: false,
+      recipients: { 测试员: '1001' },
+      smsEnabled: true,
+      smsGatewayUser: '1602',
+    }),
+    log: () => {},
+  });
+  const socket = dgram.createSocket('udp4');
+  await new Promise((resolve, reject) => {
+    socket.once('error', reject);
+    socket.bind(0, '127.0.0.1', resolve);
+  });
+  try {
+    await notifier._ensureReady();
+    const received = new Promise((resolve) => notifier.once('sms', resolve));
+    const response = await sendRawSipMessage(socket, localPort, {
+      from: 'sip:1602@127.0.0.1',
+      headers: { 'X-VSA-SMS-From': '13800138000', 'X-VSA-SIMSLOT': '1' },
+      body: '手机转发的短信',
+    });
+    const message = await received;
+    assert.match(response, /^SIP\/2\.0 200/);
+    assert.equal(message.direction, 'in');
+    assert.equal(message.peer, '13800138000');
+    assert.equal(message.text, '手机转发的短信');
+
+    const untrusted = new Promise((resolve) => notifier.once('sms', resolve));
+    const untrustedResponse = await sendRawSipMessage(socket, localPort, {
+      from: 'sip:1001@127.0.0.1',
+      headers: { 'X-VSA-SMS-From': '13900139000' },
+      body: '冒充转发',
+    });
+    const fallback = await untrusted;
+    assert.match(untrustedResponse, /^SIP\/2\.0 200/);
+    assert.equal(fallback.peer, '1001');
+    assert.equal(fallback.text, '冒充转发');
+  } finally {
+    socket.close();
+    await notifier.dispose();
+  }
+});
+
+// mergeSmsRecords：最新状态/原因优先，旧记录补全正文/对端/原始时间，结果按原时间倒序。
+test('mergeSmsRecords keeps newest status and fills missing fields from older records', () => {
+  const merged = mergeSmsRecords([
+    {
+      event: 'sms', id: 'm1', direction: 'out', peer: '', text: '',
+      timestamp: '2026-12-23T00:00:09.000Z', status: 'failed', reason: '手机无信号', route: 'gateway',
+    },
+    {
+      event: 'sms', id: 'm1', direction: 'out', peer: '13800138000', text: '',
+      timestamp: '2026-12-23T00:00:05.000Z', status: 'delivered', reason: '', route: 'gateway',
+    },
+    {
+      event: 'sms', id: 'm1', direction: 'out', peer: '13800138000', text: '网关短信',
+      timestamp: '2026-12-23T00:00:00.000Z', status: 'accepted', route: 'gateway',
+    },
+    {
+      event: 'sms', id: 'm2', direction: 'in', peer: '1001', text: '另一条',
+      timestamp: '2026-12-23T00:00:02.000Z', status: 'received',
+    },
+  ]);
+  assert.deepEqual(merged.map((record) => record.id), ['m2', 'm1']);
+  const record = merged.find((item) => item.id === 'm1');
+  assert.equal(record.status, 'failed');
+  assert.equal(record.reason, '手机无信号');
+  assert.equal(record.text, '网关短信');
+  assert.equal(record.peer, '13800138000');
+  assert.equal(record.timestamp, '2026-12-23T00:00:00.000Z');
+  assert.equal(record.route, 'gateway');
+});
+
+// readMessages 读取日志时合并同 id 的发送记录与回执更新记录。
+test('readMessages merges status updates into the original SMS record', async () => {
+  const dir = await fs.mkdtemp(path.join(TEST_DIR, '.tmp-sms-merge-'));
+  const file = path.join(dir, 'calls.jsonl');
+  const logger = new CallLogger({
+    getConfig: () => ({ callLogEnabled: true, callLogFile: file }),
+    log: () => {},
+  });
+  try {
+    await logger.record({
+      event: 'sms', id: 'm1', direction: 'out', peer: '13800138000',
+      text: '网关短信', timestamp: '2026-12-23T00:00:00.000Z', status: 'accepted', route: 'gateway',
+    });
+    await logger.record({
+      event: 'sms', id: 'm1', direction: 'out', peer: '',
+      text: '', timestamp: '2026-12-23T00:00:05.000Z', status: 'failed', reason: '手机无信号', route: 'gateway',
+    });
+    await logger.record({
+      event: 'sms', id: 'm2', direction: 'in', peer: '1001',
+      text: '另一条', timestamp: '2026-12-23T00:00:02.000Z', status: 'received',
+    });
+    const result = await logger.readMessages();
+    assert.equal(result.records.length, 2);
+    assert.deepEqual(result.records.map((record) => record.id), ['m2', 'm1']);
+    const merged = result.records.find((record) => record.id === 'm1');
+    assert.equal(merged.status, 'failed');
+    assert.equal(merged.reason, '手机无信号');
+    assert.equal(merged.text, '网关短信');
+    assert.equal(merged.peer, '13800138000');
+    assert.equal(merged.timestamp, '2026-12-23T00:00:00.000Z');
+    assert.equal(merged.route, 'gateway');
+  } finally {
+    await logger.dispose();
+    await fs.rm(dir, { recursive: true, force: true });
   }
 });
 

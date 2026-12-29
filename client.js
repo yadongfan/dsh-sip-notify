@@ -549,7 +549,18 @@ window.__ModuleLoader__.load({
       smsEnabledHint: '默认开启；通过 SIP MESSAGE 收发短信，需要 SIP 服务器支持。',
       smsMaxChars: '短信最大字数',
       smsTimeoutMs: '短信发送超时（毫秒）',
+      smsGatewayUser: '手机网关分机',
+      smsGatewayUserHint: '手机网关在 PBX 的分机号；留空保持现状；配置后除白名单外短信经手机蜂窝发送。',
+      smsSipExtensions: '仍走 SIP 直发的分机',
+      smsSipExtensionsHint: '逗号分隔的内部号码，这些仍走 SIP 直发。',
+      smsStatusAccepted: '已受理',
+      smsStatusSubmitted: '已提交',
+      smsStatusSent: '已发送',
+      smsStatusDelivered: '已送达',
+      smsStatusFailed: '失败',
       invalidInboundGreeting: 'AI 接听问候语最长 300 字。',
+      invalidSmsGatewayUser: '手机网关分机必须是有效的 SIP 用户名（仅字母、数字及 . _ - +，最长 64 个字符）。',
+      invalidSmsSipExtensions: '仍走 SIP 直发的分机只能填写数字分机号，多个用逗号分隔。',
       callLogFile: '呼叫记录日志文件',
       callLogFileHint: '可选，绝对路径；留空使用默认路径（DSH 数据目录下 logs/sip-notify-calls.jsonl，通常为 ~/.dsh/logs/sip-notify-calls.jsonl）。追加 JSONL 呼叫记录（实时通话含挂断诊断）、短信记录（含正文）与 AI 通话的播报原文/转写；普通通知/确认/审批不写入口播正文或转写，不记录原始音频。',
       speechSection: '语音识别回复',
@@ -1095,7 +1106,18 @@ window.__ModuleLoader__.load({
       smsEnabledHint: 'On by default; send and receive SMS over SIP MESSAGE when your SIP server supports it.',
       smsMaxChars: 'Maximum SMS characters',
       smsTimeoutMs: 'SMS send timeout (ms)',
+      smsGatewayUser: 'Mobile gateway extension',
+      smsGatewayUserHint: 'Extension of the mobile gateway on the PBX. Leave empty to keep the current behavior; when set, SMS to numbers outside the allowlist are sent over mobile cellular.',
+      smsSipExtensions: 'SIP direct extensions',
+      smsSipExtensionsHint: 'Comma-separated internal numbers that still send directly over SIP.',
+      smsStatusAccepted: 'Accepted',
+      smsStatusSubmitted: 'Submitted',
+      smsStatusSent: 'Sent',
+      smsStatusDelivered: 'Delivered',
+      smsStatusFailed: 'Failed',
       invalidInboundGreeting: 'The AI answer greeting can be at most 300 characters.',
+      invalidSmsGatewayUser: 'The mobile gateway extension must be a valid SIP username (letters, digits, and . _ - +, up to 64 characters).',
+      invalidSmsSipExtensions: 'SIP direct extensions must be numeric extensions separated by commas.',
       callLogFile: 'Call record log file',
       callLogFileHint: 'Optional absolute path. Leave empty for the default (logs/sip-notify-calls.jsonl under the DSH data directory, usually ~/.dsh/logs/sip-notify-calls.jsonl). Appends JSONL call records (including hangup diagnostics for live calls), SMS records (including message text), and AI call broadcast text/transcripts. Regular notifications, confirmations, and approval calls do not log spoken text or transcripts, and raw audio is never recorded.',
       speechSection: 'Speech recognition reply',
@@ -1267,6 +1289,7 @@ window.__ModuleLoader__.load({
     const STRING_FIELDS = [
       'server', 'username', 'tlsCaFile', 'tlsServerName', 'tlsCertFile', 'tlsKeyFile',
       'passwordRef', 'passwordFile', 'publicAddress', 'callLogFile', 'inboundGreeting',
+      'smsGatewayUser', 'smsSipExtensions',
       'xiaomiTtsApiKey', 'xiaomiTtsModel', 'xiaomiTtsVoice', 'xiaomiTtsInstruction',
       'xiaomiTtsVoiceDesign', 'xiaomiTtsVoiceSampleFile',
     ];
@@ -1410,6 +1433,8 @@ window.__ModuleLoader__.load({
         smsEnabled: config.smsEnabled !== false,
         smsMaxChars: text(config.smsMaxChars ?? 1000),
         smsTimeoutMs: text(config.smsTimeoutMs ?? 10000),
+        smsGatewayUser: text(config.smsGatewayUser),
+        smsSipExtensions: text(config.smsSipExtensions),
         recognizeSpeech: config.recognizeSpeech !== false,
         listenTimeoutMs: text(config.listenTimeoutMs ?? 10000),
         silenceTimeoutMs: text(config.silenceTimeoutMs ?? 1500),
@@ -1546,6 +1571,18 @@ window.__ModuleLoader__.load({
       const callLogFile = text(draft.callLogFile).trim();
       if (callLogFile && !/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(callLogFile)) {
         return t('invalidCallLogFile');
+      }
+      // 网关分机与 SIP 直发白名单的早期校验；最终规则由 Host normalizeConfig() 兜底。
+      const smsGatewayUser = text(draft.smsGatewayUser).trim();
+      if (smsGatewayUser && !/^[0-9A-Za-z._+-]{1,64}$/.test(smsGatewayUser)) {
+        return t('invalidSmsGatewayUser');
+      }
+      const smsSipExtensions = text(draft.smsSipExtensions).trim();
+      if (smsSipExtensions) {
+        const tokens = smsSipExtensions.split(/[,，]/).map((item) => item.trim()).filter(Boolean);
+        if (tokens.some((token) => !/^\d+$/.test(token))) {
+          return t('invalidSmsSipExtensions');
+        }
       }
       // 语音合成引擎的早期校验；关键规则与 Host normalizeConfig 保持一致。
       if (!['dsh', 'xiaomi'].includes(draft.ttsProvider)) {
@@ -1721,6 +1758,8 @@ window.__ModuleLoader__.load({
       set('inboundEnabled', draft.inboundEnabled !== false);
       set('inboundGreeting', text(draft.inboundGreeting).trim());
       set('smsEnabled', draft.smsEnabled !== false);
+      set('smsGatewayUser', text(draft.smsGatewayUser).trim());
+      set('smsSipExtensions', text(draft.smsSipExtensions).trim());
       // 所有数值字段统一转成 number 提交；空值/非法值在本地校验阶段已被拦截。
       for (const key of Object.keys(NUMERIC_LIMITS)) {
         set(key, parsedNumber(draft[key], false));
@@ -2315,6 +2354,27 @@ window.__ModuleLoader__.load({
             disabled,
             onChange: (value) => update('smsEnabled', value),
           }),
+          h('div', { className: 'sip-grid', style: { marginTop: 12 } },
+            h(Field, {
+              id: 'sip-notify-smsGatewayUser',
+              label: t('smsGatewayUser'),
+              hint: t('smsGatewayUserHint'),
+            }, h(TextInput, {
+              id: 'sip-notify-smsGatewayUser',
+              value: draft.smsGatewayUser,
+              disabled,
+              onChange: (value) => update('smsGatewayUser', value),
+            })),
+            h(Field, {
+              id: 'sip-notify-smsSipExtensions',
+              label: t('smsSipExtensions'),
+              hint: t('smsSipExtensionsHint'),
+            }, h(TextInput, {
+              id: 'sip-notify-smsSipExtensions',
+              value: draft.smsSipExtensions,
+              disabled,
+              onChange: (value) => update('smsSipExtensions', value),
+            }))),
           h('div', { className: 'sip-grid', style: { marginTop: 12 } },
             numberField('smsMaxChars', 'smsMaxChars'),
             numberField('smsTimeoutMs', 'smsTimeoutMs'))));
@@ -5970,10 +6030,32 @@ window.__ModuleLoader__.load({
         color: var(--sip-text);
       }
       .sip-phone .sip-phone-bubble-time {
-        display: block;
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
         margin-top: 3px;
         color: var(--sip-muted);
         font-size: 10px;
+      }
+      .sip-phone .sip-phone-bubble-status {
+        padding: 0 5px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--sip-muted) 14%, transparent);
+        color: var(--sip-muted);
+        font-size: 9px;
+        line-height: 1.6;
+      }
+      .sip-phone .sip-phone-bubble-status.failed {
+        background: color-mix(in srgb, var(--sip-red) 16%, transparent);
+        color: var(--sip-red);
+      }
+      .sip-phone .sip-phone-bubble-reason {
+        display: block;
+        margin-top: 2px;
+        color: var(--sip-red);
+        font-size: 10px;
+        overflow-wrap: anywhere;
       }
       .sip-phone .sip-phone-composer {
         display: flex;
@@ -7914,6 +7996,15 @@ window.__ModuleLoader__.load({
       }
       return revisions[key] === undefined || revisions[key] === null ? null : String(revisions[key]);
     }
+
+    // 出站短信状态 → 文案 key；直发短信为 sent，经手机网关的短信随回执更新。
+    const SMS_OUT_STATUS_KEYS = {
+      accepted: 'smsStatusAccepted',
+      submitted: 'smsStatusSubmitted',
+      sent: 'smsStatusSent',
+      delivered: 'smsStatusDelivered',
+      failed: 'smsStatusFailed',
+    };
 
     /**
      * 左侧入口打开的 SIP 软电话面板：拨号盘、来电接听、实时/AI 通话、
@@ -10241,6 +10332,12 @@ window.__ModuleLoader__.load({
             ? h('div', { className: 'sip-phone-bubbles', ref: bubblesRef },
               activeThread.items.map((message) => {
                 const unread = smsReadStore.isUnread(message);
+                const statusKey = message.direction === 'out' && message.status
+                  ? SMS_OUT_STATUS_KEYS[String(message.status).toLowerCase()]
+                  : '';
+                const failedReason = statusKey === 'smsStatusFailed' && message.reason
+                  ? String(message.reason)
+                  : '';
                 return h('div', {
                   key: message.id || `${message.timestamp}-${message.direction}`,
                   className: `sip-phone-bubble ${message.direction === 'out' ? 'out' : 'in'}${unread ? ' unread' : ''}`,
@@ -10249,7 +10346,16 @@ window.__ModuleLoader__.load({
                     ? h('span', { className: 'sip-phone-bubble-unread' }, t('phoneSmsUnreadTag'))
                     : null,
                   message.text,
-                  h('span', { className: 'sip-phone-bubble-time' }, formatCallTime(message.timestamp)));
+                  h('span', { className: 'sip-phone-bubble-time' },
+                    formatCallTime(message.timestamp),
+                    statusKey
+                      ? h('span', {
+                        className: `sip-phone-bubble-status${statusKey === 'smsStatusFailed' ? ' failed' : ''}`,
+                      }, t(statusKey))
+                      : null),
+                  failedReason
+                    ? h('span', { className: 'sip-phone-bubble-reason' }, failedReason)
+                    : null);
               }))
             : h('p', { className: 'sip-hint' }, smsTo.trim() ? t('phoneSmsThreadEmpty') : t('phoneSmsSelect')),
           h('div', { className: 'sip-phone-composer' },

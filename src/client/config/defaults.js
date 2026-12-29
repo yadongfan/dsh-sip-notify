@@ -87,6 +87,7 @@
     const STRING_FIELDS = [
       'server', 'username', 'tlsCaFile', 'tlsServerName', 'tlsCertFile', 'tlsKeyFile',
       'passwordRef', 'passwordFile', 'publicAddress', 'callLogFile', 'inboundGreeting',
+      'smsGatewayUser', 'smsSipExtensions',
       'xiaomiTtsApiKey', 'xiaomiTtsModel', 'xiaomiTtsVoice', 'xiaomiTtsInstruction',
       'xiaomiTtsVoiceDesign', 'xiaomiTtsVoiceSampleFile',
     ];
