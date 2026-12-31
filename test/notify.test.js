@@ -2706,9 +2706,9 @@ test('messageTransaction supports a custom To user and merges custom headers saf
   assert.equal(Buffer.from(request.content, 'binary').toString('utf8'), '网关短信');
 });
 
-// sendSms 网关路由：To 指向网关分机、携带 X-VSA-Dial/X-VSA-SMS-Id，PBX 200 后记 accepted/route gateway；
-// 白名单分机与网关分机自身仍走 SIP 直发（status sent，无 X-VSA 头）。
-test('sendSms routes external numbers through the mobile gateway and keeps direct-dial extensions', async () => {
+// sendSms 不自己判断路由：To 始终是目标号码/分机，携带 X-VSA-SMS-Id 供网关回执关联，
+// 由 SIP 服务器决定直投分机还是中继到手机网关；PBX 2xx 后记 status sent。
+test('sendSms addresses the target directly and lets the SIP server route', async () => {
   const server = await startMockSipServer();
   const notifier = new SipNotifier({
     config: normalizeConfig({
@@ -2721,27 +2721,26 @@ test('sendSms routes external numbers through the mobile gateway and keeps direc
       recipients: { 测试员: '1001', 外部: '13800138000', 网关: '1602' },
       smsTimeoutMs: 3000,
       smsGatewayUser: '1602',
-      smsSipExtensions: '1001',
     }),
     log: () => {},
   });
   try {
-    const gateway = await notifier.sendSms({
+    const external = await notifier.sendSms({
       target: { number: '13800138000', alias: '外部' },
       text: '网关短信',
     });
-    assert.equal(gateway.status, 'accepted');
-    assert.equal(gateway.route, 'gateway');
-    assert.equal(gateway.peer, '13800138000');
+    assert.equal(external.status, 'sent');
+    assert.equal(external.route, undefined);
+    assert.equal(external.peer, '13800138000');
     for (let index = 0; index < 50 && server.stats.messages.length === 0; index += 1) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     assert.equal(server.stats.messages.length, 1);
     const sent = server.stats.messages[0];
     assert.equal(sent.content, '网关短信');
-    assert.equal(sent.headers.to.uri, 'sip:1602@127.0.0.1');
-    assert.equal(sent.headers['x-vsa-dial'], '13800138000');
-    assert.equal(sent.headers['x-vsa-sms-id'], gateway.id);
+    assert.equal(sent.headers.to.uri, 'sip:13800138000@127.0.0.1');
+    assert.equal(sent.headers['x-vsa-dial'], undefined);
+    assert.equal(sent.headers['x-vsa-sms-id'], external.id);
     assert.equal(sent.headers['content-type'], 'text/plain; charset=utf-8');
 
     const direct = await notifier.sendSms({
@@ -2762,9 +2761,10 @@ test('sendSms routes external numbers through the mobile gateway and keeps direc
     assert.equal(server.stats.messages.length, 3);
     assert.equal(server.stats.messages[1].headers.to.uri, 'sip:1001@127.0.0.1');
     assert.equal(server.stats.messages[1].headers['x-vsa-dial'], undefined);
-    assert.equal(server.stats.messages[1].headers['x-vsa-sms-id'], undefined);
+    assert.equal(server.stats.messages[1].headers['x-vsa-sms-id'], direct.id);
     assert.equal(server.stats.messages[2].headers.to.uri, 'sip:1602@127.0.0.1');
     assert.equal(server.stats.messages[2].headers['x-vsa-dial'], undefined);
+    assert.equal(server.stats.messages[2].headers['x-vsa-sms-id'], toGateway.id);
   } finally {
     await notifier.dispose();
     await server.close();
@@ -2873,8 +2873,8 @@ test('SIP MESSAGE recognizes trusted gateway delivery receipts without emitting 
   }
 });
 
-// 端到端模拟：插件发出外网短信 → 模拟网关（mock SIP server）收到 MESSAGE →
-// 网关回执 submitted/delivered → 插件状态更新；网关转发入站运营商短信 → 插件入库 → 回复仍走网关。
+// 端到端模拟：插件发出外网短信 → mock SIP 服务器收到 MESSAGE（由服务器负责中继到网关）→
+// 网关回执 submitted/delivered → 插件状态更新；网关转发入站运营商短信 → 插件入库 → 回复仍发往原号码。
 test('gateway SMS uplink and downlink loop is simulated end to end', async () => {
   const server = await startMockSipServer();
   const localPort = 59600 + Math.floor(Math.random() * 200);
@@ -2902,17 +2902,17 @@ test('gateway SMS uplink and downlink loop is simulated end to end', async () =>
     socket.bind(0, '127.0.0.1', resolve);
   });
   try {
-    // 1) 插件 → 网关：外网短信应发给网关分机并携带目标号码与 id。
+    // 1) 插件 → 目标号码：To 是原号码并携带 id，由 SIP 服务器决定是否中继到网关。
     const outbound = await notifier.sendSms({ target: { number: '13800138000' }, text: '插件下行' });
-    assert.equal(outbound.status, 'accepted');
-    assert.equal(outbound.route, 'gateway');
+    assert.equal(outbound.status, 'sent');
+    assert.equal(outbound.route, undefined);
     for (let index = 0; index < 50 && server.stats.messages.length === 0; index += 1) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     assert.equal(server.stats.messages.length, 1);
     const sent = server.stats.messages[0];
-    assert.equal(sent.headers.to.uri, 'sip:1602@127.0.0.1');
-    assert.equal(sent.headers['x-vsa-dial'], '13800138000');
+    assert.equal(sent.headers.to.uri, 'sip:13800138000@127.0.0.1');
+    assert.equal(sent.headers['x-vsa-dial'], undefined);
     assert.equal(sent.headers['x-vsa-sms-id'], outbound.id);
     assert.equal(sent.content, '插件下行');
 
@@ -2956,16 +2956,17 @@ test('gateway SMS uplink and downlink loop is simulated end to end', async () =>
     assert.equal(inbound.peer, '13900139000');
     assert.equal(inbound.text, '运营商上行短信');
 
-    // 4) 插件回复该入站短信：仍走网关（To=1602, X-VSA-Dial=13900139000）。
+    // 4) 插件回复该入站短信：仍发往原号码（To=13900139000），由 SIP 服务器路由。
     const reply = await notifier.sendSms({ target: { number: '13900139000' }, text: '插件回复' });
-    assert.equal(reply.status, 'accepted');
-    assert.equal(reply.route, 'gateway');
+    assert.equal(reply.status, 'sent');
+    assert.equal(reply.route, undefined);
     for (let index = 0; index < 50 && server.stats.messages.length < 2; index += 1) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     assert.equal(server.stats.messages.length, 2);
-    assert.equal(server.stats.messages[1].headers.to.uri, 'sip:1602@127.0.0.1');
-    assert.equal(server.stats.messages[1].headers['x-vsa-dial'], '13900139000');
+    assert.equal(server.stats.messages[1].headers.to.uri, 'sip:13900139000@127.0.0.1');
+    assert.equal(server.stats.messages[1].headers['x-vsa-dial'], undefined);
+    assert.equal(server.stats.messages[1].headers['x-vsa-sms-id'], reply.id);
     assert.equal(server.stats.messages[1].content, '插件回复');
   } finally {
     socket.close();
@@ -2975,7 +2976,7 @@ test('gateway SMS uplink and downlink loop is simulated end to end', async () =>
 });
 
 // 未配置 smsGatewayUser 时：插件从手机网关转发的首条运营商短信（带 X-VSA-SMS-From）
-// 自动识别网关分机；普通分机不带该头的短信不会触发学习；学习后外网短信自动走网关。
+// 自动识别网关分机；普通分机不带该头的短信不会触发学习；出站短信仍发往目标号码由服务器路由。
 test('unconfigured gateway extension is learned from the first forwarded carrier SMS', async () => {
   const server = await startMockSipServer();
   const localPort = 59800 + Math.floor(Math.random() * 150);
@@ -3027,16 +3028,16 @@ test('unconfigured gateway extension is learned from the first forwarded carrier
     assert.ok(inbound);
     assert.equal(inbound.peer, '13900139000');
 
-    // 学习后外网短信自动走网关，不再 404。
+    // 学习后外网短信仍发往目标号码，由 SIP 服务器决定中继路由。
     const outbound = await notifier.sendSms({ target: { number: '13800138000' }, text: '学习后发送' });
-    assert.equal(outbound.status, 'accepted');
-    assert.equal(outbound.route, 'gateway');
+    assert.equal(outbound.status, 'sent');
+    assert.equal(outbound.route, undefined);
     for (let index = 0; index < 50 && server.stats.messages.length === 0; index += 1) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     assert.equal(server.stats.messages.length, 1);
-    assert.equal(server.stats.messages[0].headers.to.uri, 'sip:1602@127.0.0.1');
-    assert.equal(server.stats.messages[0].headers['x-vsa-dial'], '13800138000');
+    assert.equal(server.stats.messages[0].headers.to.uri, 'sip:13800138000@127.0.0.1');
+    assert.equal(server.stats.messages[0].headers['x-vsa-dial'], undefined);
     assert.equal(server.stats.messages[0].headers['x-vsa-sms-id'], outbound.id);
   } finally {
     socket.close();

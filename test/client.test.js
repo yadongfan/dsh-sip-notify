@@ -17,7 +17,6 @@ import TestRenderer from 'react-test-renderer';
 
 import { DIALOGUE_DEFAULTS } from '../lib/conversation/dialogue/templates.js';
 import { DEFAULT_AI_RECEPTION_PROMPT } from '../lib/ai/reception/defaults.js';
-import { Config } from '../index.js';
 import {
   XIAOMI_TTS_MODELS,
   XIAOMI_TTS_VOICES,
@@ -143,8 +142,6 @@ function sampleValue(overrides = {}) {
     smsEnabled: true,
     smsMaxChars: 1000,
     smsTimeoutMs: 10000,
-    smsGatewayUser: '1602',
-    smsSipExtensions: '1001,1002',
     recipients: { 店长: '1001', 值班: '1002' },
     defaultRecipient: '店长',
     register: true,
@@ -382,8 +379,9 @@ test('configuration page renders seven tabs with independent speech, call and ad
   assert.match(calls, /id="sip-notify-smsEnabled"/);
   assert.match(calls, /id="sip-notify-smsMaxChars"/);
   assert.match(calls, /id="sip-notify-smsTimeoutMs"/);
-  assert.match(calls, /id="sip-notify-smsGatewayUser"/);
-  assert.match(calls, /id="sip-notify-smsSipExtensions"/);
+  // 手机网关分机已改为自动识别，设置页不再展示手动填写控件。
+  assert.doesNotMatch(calls, /id="sip-notify-smsGatewayUser"/);
+  assert.doesNotMatch(calls, /手机网关分机/);
   assert.doesNotMatch(calls, /id="sip-notify-ttsProvider"/);
   assert.doesNotMatch(calls, /id="sip-notify-ttsTimeoutMs"/);
   assert.doesNotMatch(calls, /id="sip-notify-recognizeSpeech"/);
@@ -727,38 +725,29 @@ test('client fallback AI reception prompt stays in sync with the Host default', 
   assert.ok(html.includes(`>${DEFAULT_AI_RECEPTION_PROMPT}</textarea>`));
 });
 
-// 手机网关与 SIP 直发字段：客户端缺省回退必须与 Host schema 默认值一致，
-// 表单存在两个新输入控件，中英文词典都提供字段名、提示与出站状态文案。
-test('client SMS gateway fields match Host defaults and expose zh/en copy', () => {
+// 手机网关分机由 Host 自动识别并写回配置，设置页不再提供手动字段；
+// 出站状态文案仍需在中英文词典中保持完整。
+test('client SMS gateway field is hidden while status copy stays in zh/en', () => {
   const { registered, dictionaries } = makePlugin();
   const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
-  const hostDefaults = Config({}).get();
   const html = renderConfigHtml(registered[0].component, t, sampleValue({
-    smsGatewayUser: undefined,
-    smsSipExtensions: undefined,
+    smsGatewayUser: '1602',
   }), { initialTab: 'calls', revision: 2 });
-  const inputValue = (key) => (
-    new RegExp(`id="sip-notify-${key}"[^>]*value="([^"]*)"`).exec(html)?.[1]
-  );
-  assert.equal(inputValue('smsGatewayUser'), String(hostDefaults.smsGatewayUser));
-  assert.equal(inputValue('smsSipExtensions'), String(hostDefaults.smsSipExtensions));
-  assert.match(html, /id="sip-notify-smsGatewayUser"/);
-  assert.match(html, /id="sip-notify-smsSipExtensions"/);
+  assert.doesNotMatch(html, /id="sip-notify-smsGatewayUser"/);
+  assert.doesNotMatch(html, /手机网关分机/);
   for (const key of [
-    'smsGatewayUser',
-    'smsGatewayUserHint',
-    'smsSipExtensions',
-    'smsSipExtensionsHint',
     'smsStatusAccepted',
     'smsStatusSubmitted',
     'smsStatusSent',
     'smsStatusDelivered',
     'smsStatusFailed',
-    'invalidSmsGatewayUser',
-    'invalidSmsSipExtensions',
   ]) {
     assert.equal(typeof dictionaries.sipNotifyConfig.zh[key], 'string', `zh ${key}`);
     assert.equal(typeof dictionaries.sipNotifyConfig.en[key], 'string', `en ${key}`);
+  }
+  for (const key of ['smsGatewayUser', 'smsGatewayUserHint', 'invalidSmsGatewayUser']) {
+    assert.equal(dictionaries.sipNotifyConfig.zh[key], undefined, `zh ${key}`);
+    assert.equal(dictionaries.sipNotifyConfig.en[key], undefined, `en ${key}`);
   }
 });
 
@@ -893,8 +882,8 @@ test('saving the visual form submits the SIP, password, TLS/SRTP and recipient f
   assert.equal(byPath.get('smsEnabled'), true);
   assert.equal(byPath.get('smsMaxChars'), 1000);
   assert.equal(byPath.get('smsTimeoutMs'), 10000);
-  assert.equal(byPath.get('smsGatewayUser'), '1602');
-  assert.equal(byPath.get('smsSipExtensions'), '1001,1002');
+  // 设置页不再提交网关分机，保存其他字段时不会覆盖 Host 自动识别并写回的值。
+  assert.equal(byPath.has('smsGatewayUser'), false);
   assert.deepEqual(byPath.get('recipients'), { 店长: '1001', 值班: '1002' });
   assert.equal(byPath.get('defaultRecipient'), '店长');
   assert.equal(byPath.get('tlsVerify'), true);
@@ -4451,6 +4440,90 @@ test('Enter sends the SMS composer text while Shift and IME Enter keep editing',
 });
 
 // AI 会话页：宿主裁掉主区域溢出时，面板自身收口、内容区独立滚动；
+// 短信页：短信很多时外层内容区不再滚动，只有气泡列表在列内滚动，
+// 发送输入区固定在底部，不会随消息增多被挤到页面下方。
+test('SMS threads keep the composer pinned while only the bubble list scrolls', async () => {
+  const { registered, dictionaries } = makePlugin();
+  const t = (key) => dictionaries.sipNotifyConfig.zh[key] || key;
+  const panel = registered.find((entry) => entry.slot === 'main');
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  globalThis.document = { baseURI: 'http://127.0.0.1:1679/' };
+  const messages = Array.from({ length: 40 }, (_, index) => ({
+    id: `m-${index}`,
+    direction: index % 2 === 0 ? 'in' : 'out',
+    peer: '1001',
+    text: `第 ${index + 1} 条短信`,
+    timestamp: new Date(Date.UTC(2026, 11, 23, 0, index)).toISOString(),
+  }));
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    ok: true,
+    live: [],
+    incoming: [],
+    contacts: [{ alias: '店长', number: '1001' }],
+    messages,
+    calls: [],
+    features: { inbound: true, sms: true },
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  let renderer;
+  const textOf = (node) => node.children.map((child) => (
+    typeof child === 'string' ? child : (child?.children ? textOf(child) : '')
+  )).join('');
+  const byClass = (className) => renderer.root.findAll((node) => (
+    String(node.props?.className || '').split(/\s+/).includes(className)
+  ));
+  try {
+    await TestRenderer.act(async () => {
+      renderer = TestRenderer.create(React.createElement(panel.component, { t }));
+    });
+    await TestRenderer.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const smsTab = renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-tab') && textOf(node).includes('短信')
+    ));
+    assert.ok(smsTab);
+    await TestRenderer.act(async () => {
+      smsTab.props.onClick();
+    });
+    const thread = renderer.root.findAllByType('button').find((node) => (
+      String(node.props.className || '').includes('sip-phone-thread')
+    ));
+    assert.ok(thread);
+    await TestRenderer.act(async () => {
+      thread.props.onClick();
+    });
+    const styleText = renderer.root.findAllByType('style').map((node) => node.children.join('')).join('\n');
+    // 外层内容区不滚动，避免与气泡列表形成双重滚动条。
+    assert.match(styleText, /\.sip-phone \.sip-phone-body-messages\s*\{[^}]*overflow:\s*hidden/);
+    assert.match(styleText, /\.sip-phone \.sip-phone-body-messages \.sip-phone-msg-layout\s*\{[^}]*min-height:\s*0/);
+    // 气泡列表吃掉剩余高度并在列内滚动，不再用固定 max-height。
+    assert.match(styleText, /\.sip-phone \.sip-phone-body-messages \.sip-phone-bubbles\s*\{[^}]*flex:\s*1 1 auto[^}]*min-height:\s*0[^}]*max-height:\s*none[^}]*overflow-y:\s*auto/);
+    // 输入区固定在会话列底部。
+    assert.match(styleText, /\.sip-phone \.sip-phone-body-messages \.sip-phone-composer\s*\{[^}]*flex:\s*0 0 auto/);
+    assert.ok(byClass('sip-phone-body-messages').length > 0);
+    assert.equal(byClass('sip-phone-bubble').length, 40);
+    assert.ok(byClass('sip-phone-bubbles').length > 0);
+    assert.ok(byClass('sip-phone-composer').length > 0);
+  } finally {
+    if (renderer) {
+      await TestRenderer.act(async () => {
+        renderer.unmount();
+      });
+    }
+    if (originalDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = originalDocument;
+    }
+    if (originalFetch === undefined) {
+      delete globalThis.fetch;
+    } else {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
 // 左列表与右详情各自滚动，超长概要/对话记录必须完整换行并可展开滚动；
 // 客户记忆收进独立弹窗，从详情头部打开，可新增/编辑/删除且不挤压对话区。
 test('AI chats use independently scrollable list and detail panes for long content', async () => {

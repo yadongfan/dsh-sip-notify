@@ -54,8 +54,7 @@
     # smsEnabled: true
     # smsMaxChars: 1000            # 1–2000
     # smsTimeoutMs: 10000          # 1000–60000
-    # smsGatewayUser: ""           # 手机网关在 PBX 的分机号（留空保持 SIP 直发）
-    # smsSipExtensions: ""         # 逗号分隔的数字分机白名单，这些仍走 SIP 直发
+    # smsGatewayUser: ""           # 手机网关在 PBX 的分机号（自动识别并写回，通常无需手动配置；显式填写时优先）
 
     # ── TLS / 证书校验 ────────────────────────────────────────────
     # tlsVerify: true

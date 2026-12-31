@@ -2517,7 +2517,7 @@
             bridge: props.configFormsBridge,
             onOpenPluginPage: props.openSettings,
           })
-          : h('div', { className: `sip-phone-body${tab === 'ai' ? ' sip-phone-body-ai' : ''}` },
+          : h('div', { className: `sip-phone-body${tab === 'ai' ? ' sip-phone-body-ai' : ''}${tab === 'messages' ? ' sip-phone-body-messages' : ''}` },
             tab === 'dial' ? renderDial()
               : tab === 'contacts' ? renderContacts()
                 : tab === 'calls' ? renderCalls()

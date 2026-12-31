@@ -116,31 +116,22 @@ test('the Host schema exposes the new switches and defaults them off', () => {
   assert.equal(configured.shortSpeechMaxChars, 80);
 });
 
-// 手机网关与 SIP 直发白名单：默认空串；trim、校验 SIP 用户名与纯数字分机、去重并规范化为逗号字符串。
-test('normalizeConfig validates the mobile SMS gateway and SIP direct extensions', () => {
+// 手机网关分机：默认空串；trim、校验 SIP 用户名；不再接受分机白名单配置。
+test('normalizeConfig validates the mobile SMS gateway extension', () => {
   const defaults = Config({}).get();
   assert.equal(defaults.smsGatewayUser, '');
-  assert.equal(defaults.smsSipExtensions, '');
+  assert.equal(defaults.smsSipExtensions, undefined);
   assert.equal(normalizeConfig({}).smsGatewayUser, '');
-  assert.equal(normalizeConfig({}).smsSipExtensions, '');
+  assert.equal(normalizeConfig({}).smsSipExtensions, undefined);
 
-  const config = normalizeConfig({
-    smsGatewayUser: ' 1602 ',
-    smsSipExtensions: ' 1001, 1002 ,1001, ,1003 ',
-  });
+  const config = normalizeConfig({ smsGatewayUser: ' 1602 ' });
   assert.equal(config.smsGatewayUser, '1602');
-  assert.equal(config.smsSipExtensions, '1001,1002,1003');
-  // 允许字母、数字及 . _ - + 组成的 SIP 用户名；中文逗号也按分隔符处理。
+  // 允许字母、数字及 . _ - + 组成的 SIP 用户名。
   assert.equal(normalizeConfig({ smsGatewayUser: 'gw-1.2_3+4' }).smsGatewayUser, 'gw-1.2_3+4');
-  assert.equal(normalizeConfig({ smsSipExtensions: '1001，1002' }).smsSipExtensions, '1001,1002');
-  assert.equal(normalizeConfig({ smsSipExtensions: ',,,' }).smsSipExtensions, '');
-  // 空白/控制字符、非数字分机与过长的网关分机都要给出明确配置错误。
+  // 空白/控制字符与过长的网关分机都要给出明确配置错误。
   assert.throws(() => normalizeConfig({ smsGatewayUser: 'bad user' }), /smsGatewayUser/);
   assert.throws(() => normalizeConfig({ smsGatewayUser: 'gw\n1602' }), /smsGatewayUser/);
   assert.throws(() => normalizeConfig({ smsGatewayUser: 'a'.repeat(65) }), /smsGatewayUser/);
-  assert.throws(() => normalizeConfig({ smsSipExtensions: '1001, sales' }), /smsSipExtensions/);
-  assert.throws(() => normalizeConfig({ smsSipExtensions: '1001 1002' }), /smsSipExtensions/);
-  assert.throws(() => normalizeConfig({ smsSipExtensions: 'abc' }), /smsSipExtensions/);
 });
 
 // 覆盖 apply 的装配顺序与注册形状：四个工具按固定顺序注册（即使默认关闭也

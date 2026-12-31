@@ -446,27 +446,6 @@
             onChange: (value) => update('smsEnabled', value),
           }),
           h('div', { className: 'sip-grid', style: { marginTop: 12 } },
-            h(Field, {
-              id: 'sip-notify-smsGatewayUser',
-              label: t('smsGatewayUser'),
-              hint: t('smsGatewayUserHint'),
-            }, h(TextInput, {
-              id: 'sip-notify-smsGatewayUser',
-              value: draft.smsGatewayUser,
-              disabled,
-              onChange: (value) => update('smsGatewayUser', value),
-            })),
-            h(Field, {
-              id: 'sip-notify-smsSipExtensions',
-              label: t('smsSipExtensions'),
-              hint: t('smsSipExtensionsHint'),
-            }, h(TextInput, {
-              id: 'sip-notify-smsSipExtensions',
-              value: draft.smsSipExtensions,
-              disabled,
-              onChange: (value) => update('smsSipExtensions', value),
-            }))),
-          h('div', { className: 'sip-grid', style: { marginTop: 12 } },
             numberField('smsMaxChars', 'smsMaxChars'),
             numberField('smsTimeoutMs', 'smsTimeoutMs'))));
 

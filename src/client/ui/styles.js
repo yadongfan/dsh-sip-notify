@@ -836,6 +836,12 @@
         overflow: hidden;
         padding-right: 0;
       }
+      /* 短信页同样收口外层：线程列表与会话气泡各自在列内滚动，
+         发送输入区固定在底部，避免短信多时外层与气泡出现双重滚动条。 */
+      .sip-phone .sip-phone-body-messages {
+        overflow: hidden;
+        padding-right: 0;
+      }
       /* Chromium（DSH 桌面端）走 ::-webkit-scrollbar 画无箭头圆角滚动条；
          不支持该伪元素的浏览器再退回标准细滚动条。 */
       @supports not selector(::-webkit-scrollbar) {
@@ -1678,6 +1684,47 @@
         width: 100%;
         min-width: 0;
         max-width: 100%;
+      }
+      .sip-phone .sip-phone-body-messages .sip-phone-msg-layout {
+        flex: 1 1 auto;
+        min-height: 0;
+        align-items: stretch;
+        grid-template-rows: minmax(0, 1fr);
+      }
+      .sip-phone .sip-phone-body-messages .sip-phone-msg-layout > .sip-phone-card {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        overflow: hidden;
+      }
+      .sip-phone .sip-phone-body-messages .sip-phone-msg-layout > .sip-phone-card > h4,
+      .sip-phone .sip-phone-body-messages .sip-phone-msg-layout > .sip-phone-card > .sip-phone-secondary-btn,
+      .sip-phone .sip-phone-body-messages .sip-phone-msg-layout > .sip-phone-card > .sip-phone-input {
+        flex: 0 0 auto;
+      }
+      .sip-phone .sip-phone-body-messages .sip-phone-thread-list {
+        flex: 1 1 auto;
+        min-height: 0;
+        max-height: none;
+        overflow-x: hidden;
+        overflow-y: auto;
+      }
+      .sip-phone .sip-phone-body-messages .sip-phone-conversation {
+        min-height: 0;
+      }
+      .sip-phone .sip-phone-body-messages .sip-phone-contacts {
+        flex: 0 0 auto;
+      }
+      .sip-phone .sip-phone-body-messages .sip-phone-bubbles {
+        flex: 1 1 auto;
+        min-height: 0;
+        max-height: none;
+        overflow-x: hidden;
+        overflow-y: auto;
+      }
+      .sip-phone .sip-phone-body-messages .sip-phone-composer {
+        flex: 0 0 auto;
+        margin-top: auto;
       }
       .sip-phone .sip-phone-thread-list {
         display: flex;
@@ -3180,6 +3227,13 @@
         .sip-phone .sip-phone-grid,
         .sip-phone .sip-phone-msg-layout {
           grid-template-columns: 1fr;
+        }
+        /* 窄屏堆叠时左列限高，右列占满剩余高度，输入区仍在底部可见。 */
+        .sip-phone .sip-phone-body-messages .sip-phone-msg-layout {
+          grid-template-rows: minmax(0, auto) minmax(0, 1fr);
+        }
+        .sip-phone .sip-phone-body-messages .sip-phone-msg-layout > .sip-phone-card:first-child {
+          max-height: 28vh;
         }
         .sip-phone .sip-phone-hero {
           align-items: flex-start;
