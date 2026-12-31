@@ -363,6 +363,14 @@ test('reply parsing enforces brevity and degrades safely; summary parsing refuse
   assert.ok(Array.from(long.reply).length <= 20);
   assert.equal(parseReply('抱歉，我没听清，请再说一遍。', 60).end, false);
   assert.equal(speakable('## 标题\n\n- 第一项\n- 第二项', 100), '标题 第一项 第二项');
+  assert.equal(
+    speakable('```persona\n{"version":1,"kind":"short","text":"深圳明天阴天，不会下雨。"}\n```', 100),
+    '深圳明天阴天，不会下雨。',
+  );
+  assert.equal(
+    speakable('```persona\n{"version":1,"kind":"normal","conclusion":{"lead":"结论先行。","points":["要点一。","要点二。"]},"suggestions":["建议一。"]}\n```', 100),
+    '结论先行。 要点一。 要点二。',
+  );
   assert.throws(() => parseReply('', 60));
   const summary = parseSummary('{"need":true,"callerName":"王总","request":"约明天维修","details":["3 台空调"],"urgency":"high","callback":"本号码","commitments":["会转告"]}');
   assert.equal(summary.need, true);

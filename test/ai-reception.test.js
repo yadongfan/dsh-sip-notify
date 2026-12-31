@@ -577,6 +577,65 @@ test('owner task session opens in the configured AI workspace and uses the calle
   }
 });
 
+test('owner task session disables structured output on create and resume', async () => {
+  const commandLines = [];
+  const commands = {
+    find(_agent, name) {
+      return name === 'structured' ? { name: 'structured' } : undefined;
+    },
+    async execute(agent, line, attachments, signal) {
+      assert.ok(agent);
+      assert.deepEqual(attachments, []);
+      assert.equal(signal.aborted, false);
+      commandLines.push(line);
+      return { result: { kind: 'success', text: '已关闭本会话的结构化输出' } };
+    },
+  };
+  const session = { seq: 0, readEvents: async () => [], snapshotEvents: async () => [] };
+  let created = 0;
+  let resumed = 0;
+  const ctx = {
+    get(name) {
+      if (name === 'agents') {
+        return {
+          async create() {
+            created += 1;
+            return { agent: { session }, dispose: async () => {} };
+          },
+          async resume() {
+            resumed += 1;
+            return { agent: { session }, dispose: async () => {} };
+          },
+        };
+      }
+      if (name === 'commands') return commands;
+      if (name === 'agentDefaultModel') return { currentSelection: () => ({ provider: 'p', model: 'm' }) };
+      return undefined;
+    },
+  };
+  const owner = new OwnerAgentSession({ ctx, store: null, log: () => {} });
+  try {
+    await owner.open({ aiOwnerSessionMode: 'new', aiOwnerPreset: '' }, {});
+    assert.equal(created, 1);
+    assert.deepEqual(commandLines, ['/structured off']);
+  } finally {
+    await owner.close();
+  }
+  const store = {
+    load: async () => {},
+    snapshot: () => ({ ownerSessionId: 'saved-owner-session' }),
+    mutate: async () => {},
+  };
+  const resumedOwner = new OwnerAgentSession({ ctx, store, log: () => {} });
+  try {
+    await resumedOwner.open({ aiOwnerSessionMode: 'single', aiOwnerPreset: '' }, {});
+    assert.equal(resumed, 1);
+    assert.deepEqual(commandLines, ['/structured off', '/structured off']);
+  } finally {
+    await resumedOwner.close();
+  }
+});
+
 test('AI workspace sync backfills missing calls and attaches historical sessions idempotently', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sip-ai-backfill-'));
   const workspaceDir = path.join(dir, 'ai-workspace');
