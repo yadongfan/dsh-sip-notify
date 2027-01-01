@@ -92,7 +92,6 @@
         decisionRingOnly: config.decisionRingOnly === true,
         completionNotifyEnabled: config.completionNotifyEnabled === true,
         completionRingOnly: config.completionRingOnly === true,
-        approvalPhoneEnabled: config.approvalPhoneEnabled === true,
         approvalRingOnly: config.approvalRingOnly === true,
         decisionMaxTurns: text(config.decisionMaxTurns ?? DIALOGUE_DEFAULTS.decisionMaxTurns),
         decisionModelProvider: text(config.decisionModelProvider ?? DIALOGUE_DEFAULTS.decisionModelProvider),
@@ -370,7 +369,6 @@
       set('decisionRingOnly', draft.decisionRingOnly === true);
       set('completionNotifyEnabled', draft.completionNotifyEnabled === true);
       set('completionRingOnly', draft.completionRingOnly === true);
-      set('approvalPhoneEnabled', draft.approvalPhoneEnabled === true);
       set('approvalRingOnly', draft.approvalRingOnly === true);
       set('tlsVerify', draft.tlsVerify !== false);
       set('tlsCaFile', text(draft.tlsCaFile).trim());

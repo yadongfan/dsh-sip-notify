@@ -13,8 +13,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { WebSocket } from 'ws';
+import { attachAiPhoneToPhone } from '../lib/ai/reception/phone-ai.js';
 
 import { apply, Config } from '../index.js';
+import { apply as applyAi } from '../lib/app/host/ai-component.js';
+import { apply as applyApproval } from '../lib/app/host/approval-component.js';
 import { AiSessionStore } from '../lib/ai/reception/session-store.js';
 import { normalizeConfig } from '../lib/core/config/config.js';
 import { CallLogger } from '../lib/core/logging/call-log.js';
@@ -43,26 +46,38 @@ function makePluginContext() {
       // 收集工具定义并返回清理函数，符合 DSH register 的生命周期约定。
       register(definition) {
         tools.push(definition);
-        return () => {};
+        return () => {
+          const index = tools.indexOf(definition);
+          if (index >= 0) tools.splice(index, 1);
+        };
       },
     },
     skills: {
       // 收集内置技能定义并返回清理函数，供注册顺序断言使用。
       register(skill) {
         skills.push(skill);
-        return () => {};
+        return () => {
+          const index = skills.indexOf(skill);
+          if (index >= 0) skills.splice(index, 1);
+        };
       },
     },
     // 记录全部事件，校验审批电话桥与 ask_user_question 电话兜底桥都只注册一次。
     on(event, handler, options) {
-      events.push({ event, handler, options });
+      const entry = { event, handler, options };
+      events.push(entry);
       if (event === 'approval/request') {
-        approvalListeners.push({ event, handler, options });
+        approvalListeners.push(entry);
       }
       if (event === 'user-questions/request') {
-        questionListeners.push({ event, handler, options });
+        questionListeners.push(entry);
       }
-      return () => {};
+      return () => {
+        for (const list of [events, approvalListeners, questionListeners]) {
+          const index = list.indexOf(entry);
+          if (index >= 0) list.splice(index, 1);
+        }
+      };
     },
     // 立即执行回调并收集其返回的清理函数，模拟插件卸载时的 effect 清理。
     // 这里不需要返回 disposer：测试只验证 apply 侧的清理注册会被收集。
@@ -76,6 +91,20 @@ function makePluginContext() {
   return { ctx, tools, skills, cleanups, events, approvalListeners, questionListeners };
 }
 
+// 模拟组合包三行同时启用；opts 可关闭某行以测试依赖。
+function applyRows(ctx, config, { ai = true, approval = true } = {}) {
+  apply(ctx, config);
+  if (ai) applyAi(ctx);
+  if (approval) applyApproval(ctx);
+}
+
+// 逆序执行 ctx.effect 收集到的清理器，模拟行停用/重载时的卸载。
+async function disposeAll(cleanups) {
+  for (const cleanup of [...cleanups].reverse()) {
+    try { await cleanup(); } catch { /* 测试清理尽力而为 */ }
+  }
+}
+
 // 覆盖 Host 配置 schema：根级 volatile 标记必须为 true，三个电话功能开关
 // 默认全部关闭，对话数值/模型默认值来自 Config({}).get()；
 // 同时验证显式开启开关与覆盖数值不会在 schema 层被丢弃或改写。
@@ -87,7 +116,6 @@ test('the Host schema exposes the new switches and defaults them off', () => {
   assert.equal(defaults.decisionEnabled, false);
   assert.equal(defaults.decisionRingOnly, false);
   assert.equal(defaults.completionNotifyEnabled, false);
-  assert.equal(defaults.approvalPhoneEnabled, false);
   // 缺省数值与空模型字段也应与 Host 侧 DIALOGUE_DEFAULTS 一致。
   assert.equal(defaults.decisionMaxTurns, 2);
   assert.equal(defaults.decisionMinConfidence, 0.6);
@@ -102,7 +130,6 @@ test('the Host schema exposes the new switches and defaults them off', () => {
     decisionEnabled: true,
     decisionRingOnly: true,
     completionNotifyEnabled: true,
-    approvalPhoneEnabled: true,
     decisionMaxTurns: 1,
     decisionMinConfidence: 0.9,
     shortSpeechMaxChars: 80,
@@ -110,7 +137,6 @@ test('the Host schema exposes the new switches and defaults them off', () => {
   assert.equal(configured.decisionEnabled, true);
   assert.equal(configured.decisionRingOnly, true);
   assert.equal(configured.completionNotifyEnabled, true);
-  assert.equal(configured.approvalPhoneEnabled, true);
   assert.equal(configured.decisionMaxTurns, 1);
   assert.equal(configured.decisionMinConfidence, 0.9);
   assert.equal(configured.shortSpeechMaxChars, 80);
@@ -138,86 +164,92 @@ test('normalizeConfig validates the mobile SMS gateway extension', () => {
 // 注册给模型）、输出 schema 属性必须是单个 type 字符串、四个内置技能顺序正确；
 // 审批监听器与提问电话兜底监听器各注册一次，都带 prepend:true 且签名为
 // (request, next) 两参，确保电话桥能先于桌面应答者并委托 next()。
-test('the Host registers all four tools, four skills, and prepended phone bridge listeners', () => {
-  const { ctx, tools, skills, approvalListeners, questionListeners } = makePluginContext();
-  // 空配置即全默认状态，用来验证关闭开关不影响注册。
-  apply(ctx, {});
-  // 工具注册顺序与名称是模型可见契约，四个工具必须全部注册。
-  assert.deepEqual(tools.map((tool) => tool.name), [
-    'sip_notify',
-    'sip_ask_decision',
-    'sip_notify_completion',
-    'sip_transfer',
-  ]);
-  // DSH 输出 schema 的 type 只接受单个字符串；数组写法会让工具注册被拒绝。
-  for (const tool of tools) {
-    for (const property of Object.values(tool.output?.schema?.properties ?? {})) {
-      assert.equal(Array.isArray(property.type), false, 'DSH output schemas need a single type string');
+test('the Host registers all four tools, four skills, and prepended phone bridge listeners', async () => {
+  const { ctx, tools, skills, approvalListeners, questionListeners, cleanups } = makePluginContext();
+  // 三行同时启用：基础行建运行时，AI 行注册工具/技能/提问桥，审批行注册审批桥。
+  applyRows(ctx, {});
+  try {
+    assert.deepEqual(tools.map((tool) => tool.name), [
+      'sip_notify',
+      'sip_ask_decision',
+      'sip_notify_completion',
+      'sip_transfer',
+    ]);
+    for (const tool of tools) {
+      for (const property of Object.values(tool.output?.schema?.properties ?? {})) {
+        assert.equal(Array.isArray(property.type), false, 'DSH output schemas need a single type string');
+      }
     }
+    assert.deepEqual(skills.map((skill) => skill.name), [
+      'sip-phone-notify',
+      'sip-phone-confirm',
+      'sip-phone-complete',
+      'sip-phone-transfer',
+    ]);
+    assert.equal(approvalListeners.length, 1);
+    assert.equal(approvalListeners[0].event, 'approval/request');
+    assert.equal(questionListeners.length, 1);
+    assert.equal(questionListeners[0].event, 'user-questions/request');
+    assert.deepEqual(questionListeners[0].options, { prepend: true });
+    assert.equal(questionListeners[0].handler.length, 2, 'question waterfall handlers take (request, next)');
+    assert.deepEqual(approvalListeners[0].options, { prepend: true });
+    assert.equal(approvalListeners[0].handler.length, 2, 'approval waterfall handlers take (request, next)');
+  } finally {
+    await disposeAll(cleanups);
   }
-  // 四个内置技能与工具对应，顺序稳定以便模型按提示词路由。
-  assert.deepEqual(skills.map((skill) => skill.name), [
-    'sip-phone-notify',
-    'sip-phone-confirm',
-    'sip-phone-complete',
-    'sip-phone-transfer',
-  ]);
-  // prepend 让电话桥位于 waterfall 最前，既能调用 next() 又能保留电话兜底控制权。
-  assert.equal(approvalListeners.length, 1);
-  assert.equal(approvalListeners[0].event, 'approval/request');
-  // 普通提问先由 DSH 原生 QuestionFlow 显示；宽限期无人回答时由提问电话桥兜底。
-  assert.equal(questionListeners.length, 1);
-  assert.equal(questionListeners[0].event, 'user-questions/request');
-  assert.deepEqual(questionListeners[0].options, { prepend: true });
-  assert.equal(questionListeners[0].handler.length, 2, 'question waterfall handlers take (request, next)');
-  assert.deepEqual(approvalListeners[0].options, { prepend: true });
-  // waterfall 处理函数必须接收 (request, next) 两个参数，否则无法委托桌面结果。
-  assert.equal(approvalListeners[0].handler.length, 2, 'approval waterfall handlers take (request, next)');
 });
 
 // 覆盖关闭开关时的执行短路：默认 apply 后 sip_ask_decision 与
 // sip_notify_completion 仍可被找到，但 execute 必须直接 reject 出带开关名的
 // 错误，在参数校验、服务调用或拨号之前失败。
 test('disabled decision and completion tools fail before any call path is entered', async () => {
-  const { ctx, tools } = makePluginContext();
-  // 默认配置的三个开关均为关闭，验证工具已注册但执行被拒绝。
-  apply(ctx, {});
-  const decision = tools.find((tool) => tool.name === 'sip_ask_decision');
-  const completion = tools.find((tool) => tool.name === 'sip_notify_completion');
-  // 拒绝信息应点出对应开关名，方便调用者定位需要开启的配置项。
-  await assert.rejects(
-    () => decision.execute({ question: '是否同意？' }, {}),
-    /decisionEnabled/,
-  );
-  // 完成通知同样必须在任何语音合成/拨号前 fail-closed。
-  await assert.rejects(
-    () => completion.execute({ result: '已经处理完成。' }, {}),
-    /completionNotifyEnabled/,
-  );
+  const { ctx, tools, cleanups } = makePluginContext();
+  applyRows(ctx, {}, { approval: false });
+  try {
+    const decision = tools.find((tool) => tool.name === 'sip_ask_decision');
+    const completion = tools.find((tool) => tool.name === 'sip_notify_completion');
+    await assert.rejects(() => decision.execute({ question: '是否同意？' }, {}), /decisionEnabled/);
+    await assert.rejects(() => completion.execute({ result: '已经处理完成。' }, {}), /completionNotifyEnabled/);
+  } finally {
+    await disposeAll(cleanups);
+  }
 });
 
-// 覆盖关闭状态下的审批委托：默认 approvalPhoneEnabled=false，调用记录的
+// 覆盖审批行启用/停用：未启用审批行时不注册审批监听器，启用后桌面结果原样返回；调用记录的
 // approval/request 监听器应立刻 next()，不等待宽限期也不拦截；桌面应答者返回的
 // 'rejected' 必须原样透传，next 恰好调用一次，不能因为电话桥而拨号或改写结果。
-test('disabled approval phone bridge delegates to the next answerer', async () => {
-  const { ctx, approvalListeners } = makePluginContext();
-  // 默认未开启审批电话，监听器仍应存在并执行委托路径。
-  apply(ctx, {});
-  // next 计数验证只委托一次；返回 rejected 代表桌面明确拒绝，电话桥不得覆盖。
-  let calls = 0;
-  const outcome = await approvalListeners[0].handler({}, async () => {
-    calls += 1;
-    return 'rejected';
-  });
-  assert.equal(outcome, 'rejected');
-  assert.equal(calls, 1);
+test('approval phone component registers its bridge only when enabled and dependencies are present', async () => {
+  // 未启用审批行：基础 + AI 行没有 approval/request 监听器，但提问桥存在。
+  const off = makePluginContext();
+  applyRows(off.ctx, {}, { approval: false });
+  try {
+    assert.equal(off.approvalListeners.length, 0);
+    assert.equal(off.questionListeners.length, 1);
+  } finally {
+    await disposeAll(off.cleanups);
+  }
+  // 启用审批行：监听器存在；桌面在宽限期内明确拒绝时直接返回桌面结果。
+  const on = makePluginContext();
+  applyRows(on.ctx, {});
+  try {
+    assert.equal(on.approvalListeners.length, 1);
+    let calls = 0;
+    const outcome = await on.approvalListeners[0].handler({}, async () => {
+      calls += 1;
+      return 'rejected';
+    });
+    assert.equal(outcome, 'rejected');
+    assert.equal(calls, 1);
+  } finally {
+    await disposeAll(on.cleanups);
+  }
 });
 
 // 有 Web 载体时 Host 在 Connection 的精确 Fetch 路由上注册只读日志接口；
 // 该路由只允许 owner Peer 访问（由 Connection 负责），无 connection 服务的测试
 // 或非 Web 装配中跳过注册，不影响 SIP 呼叫。
 test('the Host registers the call log, phone state, and action routes when connection.fetch is available', async () => {
-  const { ctx } = makePluginContext();
+  const { ctx, cleanups } = makePluginContext();
   const routes = [];
   const upgrades = [];
   ctx.get = (name) => {
@@ -274,6 +306,7 @@ test('the Host registers the call log, phone state, and action routes when conne
   assert.equal(upgrades.length, 1);
   assert.equal(upgrades[0].path, '/api/sip-notify/media');
   assert.equal(typeof upgrades[0].handler, 'function');
+  await disposeAll(cleanups);
 });
 
 // 状态接口的分段与分页参数边界：未知分段返回 400 且不调用服务；非法数字忽略，
@@ -389,8 +422,9 @@ test('SipPhoneService state pages contacts/calls/AI and keeps shell polling ligh
       contactFile,
       log: () => {},
     });
-    phone._aiStore = aiStore;
-    phone._reception._store = aiStore;
+  const ai = attachAiPhoneToPhone(phone);
+    ai.store = aiStore;
+    ai.reception._store = aiStore;
     try {
       const overview = await phone.state();
       assert.equal(overview.contacts.length, 50);
@@ -557,6 +591,7 @@ test('phone service re-registers once and retries a 403 call rejection', async (
     notifier,
     log: () => {},
   });
+  const ai = attachAiPhoneToPhone(phone);
   try {
     const result = await phone.dial({ number: '121', mode: 'softphone' });
     assert.equal(attempts, 2);
@@ -587,6 +622,7 @@ test('phone service transfer action validates target, alias and whitelist', asyn
     notifier,
     log: () => {},
   });
+  const ai = attachAiPhoneToPhone(phone);
   try {
     const byNumber = await phone.action({ action: 'transfer', callId: 'c1', target: '801' });
     assert.equal(byNumber.ok, true);
@@ -747,6 +783,7 @@ test('phone service exposes and acknowledges runtime missed calls', async () => 
     notifier,
     log: () => {},
   });
+  const ai = attachAiPhoneToPhone(phone);
   try {
     assert.deepEqual((await phone.state()).missed, []);
     notifier.emit('missed-call', {
@@ -792,5 +829,97 @@ test('phone service exposes and acknowledges runtime missed calls', async () => 
     );
   } finally {
     await phone.dispose();
+  }
+});
+
+// 组件行：基础 SIP 行建运行时；AI 行与审批行在基础运行时存活时挂接，停用时自动摘除。
+test('component rows attach and detach independently with dependency order', async () => {
+  // 先启用 AI 与审批行、后启用基础行：基础行出现前不注册任何工具/监听器。
+  const order = makePluginContext();
+  applyAi(order.ctx);
+  applyApproval(order.ctx);
+  try {
+    assert.equal(order.tools.length, 0);
+    assert.equal(order.skills.length, 0);
+    assert.equal(order.approvalListeners.length, 0);
+    assert.equal(order.questionListeners.length, 0);
+    apply(order.ctx, {});
+    assert.equal(order.tools.length, 4);
+    assert.equal(order.skills.length, 4);
+    assert.equal(order.approvalListeners.length, 1);
+    assert.equal(order.questionListeners.length, 1);
+  } finally {
+    await disposeAll(order.cleanups);
+  }
+
+  // 只启用基础 + AI 行：没有审批监听器；停用 AI 行后工具/技能/提问桥全部摘除。
+  const aiOnly = makePluginContext();
+  applyRows(aiOnly.ctx, {}, { approval: false });
+  try {
+    assert.equal(aiOnly.tools.length, 4);
+    assert.equal(aiOnly.approvalListeners.length, 0);
+    assert.equal(aiOnly.questionListeners.length, 1);
+    // cleanups 顺序：0 基础运行时 dispose，1 摘除基础注册，2 AI 行清理。
+    await aiOnly.cleanups[2]();
+    assert.equal(aiOnly.tools.length, 0);
+    assert.equal(aiOnly.skills.length, 0);
+    assert.equal(aiOnly.questionListeners.length, 0);
+  } finally {
+    await disposeAll(aiOnly.cleanups);
+  }
+
+  // 停用审批行只摘除审批监听器，AI 工具与提问桥保留。
+  const approvalOnly = makePluginContext();
+  applyRows(approvalOnly.ctx, {});
+  try {
+    assert.equal(approvalOnly.approvalListeners.length, 1);
+    // cleanups 顺序：0/1 基础行，2 AI 行，3 审批行。
+    await approvalOnly.cleanups[3]();
+    assert.equal(approvalOnly.approvalListeners.length, 0);
+    assert.equal(approvalOnly.tools.length, 4);
+    assert.equal(approvalOnly.questionListeners.length, 1);
+  } finally {
+    await disposeAll(approvalOnly.cleanups);
+  }
+});
+
+test('phone state reports component attachments and AI actions require the AI adapter', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-sip-components-'));
+  const notifier = new EventEmitter();
+  notifier.getLiveCalls = () => [];
+  notifier.getLiveDialog = () => null;
+  notifier.getRegistrationState = () => ({ configured: true, registerRequired: true, registered: false, stackActive: false, expiresAt: null });
+  const config = normalizeConfig({
+    server: '127.0.0.1',
+    username: 'notify',
+    password: 'p',
+    recipients: { 店长: '1001' },
+    aiModeEnabled: true,
+  });
+  const phone = new SipPhoneService({
+    ctx: {},
+    getConfig: () => config,
+    notifier,
+    contactFile: path.join(dir, 'contacts.json'),
+    log: () => {},
+  });
+  try {
+    // 未挂接 AI 适配器：基础 SIP 存在，AI 与审批均未挂接。
+    let state = await phone.state();
+    assert.deepEqual(state.components, { sip: true, ai: false, approval: false });
+    assert.equal(state.aiModeEnabled, false);
+    assert.equal(state.aiThreads.length, 0);
+    await assert.rejects(() => phone.action({ action: 'set-ai-mode', enabled: true }), /未知的软电话操作/);
+    // 挂接 AI 适配器后 AI 组件变为启用；审批仍等待审批行挂接。
+    attachAiPhoneToPhone(phone);
+    state = await phone.state();
+    assert.deepEqual(state.components, { sip: true, ai: true, approval: false });
+    assert.equal(state.aiModeEnabled, true);
+    phone.setApprovalAttached(true);
+    state = await phone.state();
+    assert.deepEqual(state.components, { sip: true, ai: true, approval: true });
+  } finally {
+    await phone.dispose();
+    await fs.rm(dir, { recursive: true, force: true });
   }
 });

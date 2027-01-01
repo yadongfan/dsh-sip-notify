@@ -8,12 +8,24 @@
 | 带选项的电话确认（可选仅响铃提醒），单题同一通电话最多两轮；普通 `ask_user_question`（一题或多题，每题单选）无人回答时自动电话兜底，多题在同一通电话逐题询问 | 工具 `sip_ask_decision`、`user-questions/request` 监听器、技能 `/sip-phone-confirm` | 需开启 `decisionEnabled`；仅响铃需再开启 `decisionRingOnly` |
 | 任务完成后的单向简报（可选仅响铃、不播报） | 工具 `sip_notify_completion`、技能 `/sip-phone-complete` | 需开启 `completionNotifyEnabled`；仅响铃需再开启 `completionRingOnly` |
 | 当前实时通话盲转（REFER） | 工具 `sip_transfer`、技能 `/sip-phone-transfer`、软电话活跃通话条 | 工具需开启 `aiTransferEnabled`（默认开启）；软电话按钮不受该开关影响；受 `aiTransferTargets` 白名单约束 |
-| 权限审批电话兜底（含 Auto review 的待用户授权请求；可选仅响铃提醒） | `approval/request` 监听器 | 需开启 `approvalPhoneEnabled`；仅响铃需再开启 `approvalRingOnly` |
+| 权限审批电话兜底（含 Auto review 的待用户授权请求；可选仅响铃提醒） | `approval/request` 监听器 | 需在插件管理中启用「审批电话」组件行；仅响铃需再开启 `approvalRingOnly` |
 | 软电话拨号、来电接听、实时双向语音、AI 语音接听/播报、通话转接（REFER 盲转） | 左侧 **SIP 通话** 面板 | 默认启用（`inboundEnabled`/`smsEnabled`） |
 | SIP MESSAGE 短信收发与本地会话记录 | 左侧 **SIP 通话** → **短信** | 默认启用，需要 SIP 服务器支持 MESSAGE |
 | 手机蜂窝短信网关（经 SIP MESSAGE 转发到网关分机，回执更新发送状态） | 左侧 **SIP 通话** → **短信** | 由 SIP 服务器把外网号码的 MESSAGE 中继到手机网关分机（minghe trunk 路由），回执更新发送状态 |
 | 「AI接管设置」三个开关（机主 / AI 短信 / AI 电话），按号码决定 AI 是否接管电话与短信，并与设置里的机主号码、白名单号码联动 | 左侧 **SIP 通话** → **联系人** 卡片操作栏（删除按钮后）或编辑表单；短信会话头部点击姓名/号码跳到联系人设置 | AI 电话随接听范围（默认全部来电）与白名单；AI 短信默认关闭；机主默认无。改号时三个开关整体跟随联系人，删除联系人时一并清除。短信需要 SIP 服务器支持 MESSAGE |
 | 联系人档案（号码 → 姓名/公司/备注） | 左侧 **SIP 通话** → **联系人** | 默认启用，单独保存在本地 JSON |
+
+### 组件与启停
+
+插件包在 DSH 中注册三个可独立启停的组件行（**插件 → SIP 通话与语音通知 → 包含的组件**），依赖方向固定为 **审批电话 → AI 功能 → 基础 SIP**：
+
+| 组件行 | 模块说明符 | 负责范围 | 默认 |
+|---|---|---|---|
+| 基础 SIP | `@local/dsh-sip-notify` | 注册、呼叫、媒体、软电话、联系人、短信、呼叫日志与客户端面板 | 启用 |
+| AI 功能 | `@local/dsh-sip-notify/ai` | 语音合成/识别、通知/确认/完成电话、AI 接听、AI 短信、模型工具与技能、AI 会话面板 | 启用 |
+| 审批电话 | `@local/dsh-sip-notify/approval` | 权限审批电话兜底（`approval/request` 监听器） | 停用 |
+
+组件行开关由 DSH 插件管理写入 profile 的 `cordis.patch.yml`：停用某行会卸载该行注册的工具、技能、事件监听器并摘除适配器；重新启用后 HMR 重组即恢复，无需重启 DSH。关闭基础 SIP 行会同时摘除 AI 与审批能力（客户端面板也随根行卸载）；审批行依赖基础 SIP 行与 AI 功能行，任一缺失时审批行不注册监听器。配置页不再有独立「组件」页签，审批电话的行为参数（仅响铃、收件人、模板）仍在「AI 电话」页内配置。
 
 所有电话功能共用配置中的 SIP 连接和同一个并发闸门：同一时刻只允许一通电话（来电/实时外呼/通知类外呼互斥）。插件不持久化通话/决策状态与授权记录，也不保存原始音频；呼叫日志默认开启，向 `$DSH_HOME/logs/sip-notify-calls.jsonl`（通常为 `~/.dsh/logs/sip-notify-calls.jsonl`）追加呼叫元数据、短信记录（含短信正文）以及 AI 通话的播报原文/转写（普通通知、确认与审批电话不写入口播正文或转写），可用 `callLogEnabled: false` 关闭。联系人档案是独立的用户维护数据，保存在 `$DSH_HOME/logs/sip-notify-contacts.json`，不受 `callLogEnabled` 影响。
 
@@ -140,7 +152,6 @@ npm ci
 | `decisionRingOnly` | `false` | 电话确认仅响铃提醒：开启后只拨号振铃提醒回桌面处理，不概述、不合成、不收音、不判定，返回 `status: 'rung'` 且不产生选择结果（不能当作确认）；普通 `ask_user_question` 的桌面提问卡继续等待桌面作答 |
 | `completionNotifyEnabled` | `false` | 是否启用 `sip_notify_completion` 完成通知 |
 | `completionRingOnly` | `false` | 完成通知仅响铃提醒：开启后接通即静默挂断，不概述、不合成、不播放语音；振铃超时未接听仍视为提醒已送达，结果 `status: 'rung'`、`answered: false` |
-| `approvalPhoneEnabled` | `false` | 是否启用权限审批电话兜底 |
 | `approvalRingOnly` | `false` | 审批电话仅响铃提醒：开启后只拨号振铃提醒回桌面处理，不概述、不合成、不收音、不判定，始终返回 `unavailable`（fail-closed）；审批电话桥仍先等待桌面结果 |
 | `decisionMaxTurns` | `2` | 确认电话每道题最多几轮，1–2；第二轮只在当前题回答不明确或未取得转写时追问。多题请求按题独立计数，整通电话最多 `decisionMaxTurns × 题数` 轮 |
 | `decisionPhoneDelayMs` | `15000` | 普通 `ask_user_question` 等待桌面回答的宽限期，0–120000 ms；`0` 表示立即尝试电话 |
@@ -398,12 +409,12 @@ npm test        # 依次运行全部离线测试（含 AI 模式与客户 AI 接
 index.js                Host 入口：只保留插件契约与启停顺序
 client.js               Web Client 生成产物（单文件 UMD 工厂）
 src/client/             Web Client 源码：app / config / i18n / overlay / phone / ui，由 manifest.json 声明拼接顺序
-lib/app/                组合根（host/runtime.js）与 Web 路由注册适配（http/routes.js）
+lib/app/                组合包入口与组合根（host/runtime.js、ai-component.js、approval-component.js、bundle-registry.js）与 Web 路由注册适配（http/routes.js）
 lib/core/               配置 schema 与规范化、统一错误文案、呼叫日志
-lib/telephony/          SIP 信令与事务、音频/媒体、软电话服务与联系人/音频桥
+lib/telephony/          基础 SIP：SIP 信令与事务、音频/媒体、软电话服务与联系人/音频桥（不 import AI）
 lib/speech/             语音合成/识别适配（providers/dsh-speech.js、xiaomi-tts.js）
 lib/conversation/       对话编排、审批电话桥、工具与内置技能
-lib/ai/                 AI 接待、接听策略、客户长期记忆与会话存储
+lib/ai/                 AI 接待、接听策略、客户长期记忆、会话存储与 AI 电话适配器（reception/phone-ai.js）
 vendor/vexyl-sip/       基于 @vexyl.ai/sip 1.0.4 的本地修改副本
 test/                   离线测试与模拟 SIP 服务器
 docs/                   详细文档

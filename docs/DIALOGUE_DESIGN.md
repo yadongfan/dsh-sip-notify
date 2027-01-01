@@ -15,7 +15,8 @@
 行为边界：
 
 - 普通 `ask_user_question` 仅在 `decisionEnabled` 开启、桌面宽限期 `decisionPhoneDelayMs` 内无人回答、且每一题都是单选、2–6 个合法选项、没有 `intent` 时才自动走电话（一题或多题均可；多题同一通电话逐题询问）；多选、无选项/自由文本、任一题选项非法以及 plan-review/approval 意图继续完全由桌面/其它应答者处理。是否显式调用 `sip_ask_decision`、何时认为任务完成仍由主 Agent 判断；插件不会自动判断“任务已经完成”。
-- 三个功能各有独立开关 `decisionEnabled`、`completionNotifyEnabled`、`approvalPhoneEnabled`，默认全部关闭；电话确认、完成通知与审批电话各有独立的仅响铃开关 `decisionRingOnly`、`completionRingOnly`、`approvalRingOnly`（默认关闭）。关闭时对应工具仍注册给模型，但执行前立即拒绝且不拨号；关闭 `decisionEnabled` 时普通提问桥也直接委托 `next()`；审批电话开关关闭时 handler 直接委托 `next()`。仅响铃模式不概述、不合成、不播报、不收音、不判定；电话确认不产生选择结果，审批电话不改变 fail-closed 判定规则。
+- 电话确认与完成通知各有独立开关 `decisionEnabled`、`completionNotifyEnabled`，默认全部关闭；电话确认、完成通知与审批电话各有独立的仅响铃开关 `decisionRingOnly`、`completionRingOnly`、`approvalRingOnly`（默认关闭）。关闭时对应工具仍注册给模型，但执行前立即拒绝且不拨号；关闭 `decisionEnabled` 时普通提问桥也直接委托 `next()`。审批电话由插件管理中的「审批电话」组件行控制（默认停用），行停用时不注册 `approval/request` 监听器；启用后 handler 才参与竞速。仅响铃模式不概述、不合成、不播报、不收音、不判定；电话确认不产生选择结果，审批电话不改变 fail-closed 判定规则。
+- 组件级门控由 DSH 组合包行控制：停用基础 SIP 根行会卸载基础运行时、客户端面板与依赖它的 AI/审批行；停用 AI 功能行会卸载四个模型工具、四个技能、提问桥与 AI 适配器，审批行因失去 `DialogueService` 也不可用；停用审批电话行会摘除 `approval/request` 监听器。已注册工具的 `decisionEnabled`/`completionNotifyEnabled` 与审批行为参数仍在执行入口检查。
 - 确认电话和完成通知相互独立：确认后任务可能还要继续，插件不会自动追加完成通知；完成通知只由 Agent 显式调用。
 - 权限审批电话只是**审批应答器**：不实现或替代审查模型，不修改 DSH 的 `ask`/`never` 策略，不把审查器的拒绝或审查失败变成用户确认，也不产生“始终允许”或持久化授权。
 - 每道题只问一件简短的事，不朗读长上下文、URL 或完整对话；问题/原因/结果超长或以英文为主时先由模型概述/翻译，仍超过口播字数上限则拒绝，不做静默截断。多题共用一通电话，但每道题独立计数、独立分类，互不串用转写。
@@ -115,7 +116,7 @@ DSH 已提供审批请求机制；实验性 Auto review 在工具执行前用模
 
 ### 5.2 宽限期与竞速流程
 
-1. 读取配置失败或 `approvalPhoneEnabled !== true`：直接 `return next()`，不拨号。
+1. 读取配置失败或 `isEnabled()` 为假（审批行未启用/依赖缺失，通常此时监听器未注册）：直接 `return next()`，不拨号。
 2. 请求的 `signal.aborted` 已为真：返回 `cancelled`。
 3. 开启时建立内部 `AbortController`，并把交给下游的 `request.signal` 替换为跟随原始信号、可由本桥主动中止的派生信号（不中止原始执行 signal）；同步调用 `next()` 并注册宽限期定时器 `approvalPhoneDelayMs`；桌面结果与定时器并行等待。
 4. 桌面/其它应答者返回**终态**（`allowed-once`、`rejected`、`cancelled`）时立即结束并中止电话尝试，不再拨打。桌面返回 `unavailable`（或未知值归一为 `unavailable`）不算终态：宽限期内继续等到定时器到期。
@@ -172,7 +173,6 @@ DSH 已提供审批请求机制；实验性 Auto review 在工具执行前用模
 | `decisionRingOnly` | `false` | 为 `true` 时电话确认只响铃提醒，不概述/不合成/不收音/不判定，不产生选择结果（`rung` 不能当作确认），提问电话桥保持桌面提问卡等待 |
 | `completionNotifyEnabled` | `false` | 为 `false` 时工具在调用 `DialogueService` 前拒绝 |
 | `completionRingOnly` | `false` | 为 `true` 时完成通知只响铃提醒，不概述/不合成/不播报，不校验口播字数 |
-| `approvalPhoneEnabled` | `false` | 为 `false` 时审批 handler 立即委托 `next()` |
 | `approvalRingOnly` | `false` | 为 `true` 时审批电话只响铃提醒，不概述/不合成/不收音/不判定，始终返回 `unavailable` |
 | `decisionMaxTurns` | `2` | 整数 1–2 |
 | `decisionPhoneDelayMs` | `15000` | 整数 0–120000；普通 `ask_user_question` 的桌面宽限期，`0` 表示立即尝试电话 |

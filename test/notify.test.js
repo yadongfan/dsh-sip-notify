@@ -45,6 +45,8 @@ import { fileURLToPath } from 'node:url';
 import { SrtpSession } from 'rtp-packet';
 
 import { apply, Config } from '../index.js';
+import { apply as applyAi } from '../lib/app/host/ai-component.js';
+import { apply as applyApproval } from '../lib/app/host/approval-component.js';
 import { CallLogger, createCallLogHandler, mergeSmsRecords } from '../lib/core/logging/call-log.js';
 import {
   conditionTelephonyAudio,
@@ -266,6 +268,9 @@ function registerFakePlugin(rawConfig, tts, stt, skills) {
   };
   // 默认关闭日志，避免无关测试向真实 DSH 数据目录写文件；呼叫日志用例显式开启。
   apply(ctx, { callLogEnabled: false, ...rawConfig });
+  // 模拟组合包其余两行（AI 功能、审批电话）同时启用。
+  applyAi(ctx);
+  applyApproval(ctx);
   return { registered, cleanups };
 }
 

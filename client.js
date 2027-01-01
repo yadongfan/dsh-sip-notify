@@ -198,6 +198,7 @@ window.__ModuleLoader__.load({
       phoneAiAutoDelaySuffix: ' 秒后若无人接听，将自动由 AI 接听',
       phoneAiNoticeDismiss: '关闭 AI 接听通知',
       phoneSettings: 'SIP 设置',
+      phoneSipComponentDisabled: '基础 SIP 组件已关闭：拨号、接听与短信不可用。可在设置 → 组件中重新启用。',
       phoneSettingsUnavailable: '当前无法读取 SIP 配置，请到插件页面打开设置。',
       settingsHeading: 'SIP 设置',
       settingsSubtitle: '配置连接、通知对象、电话与 AI 应答',
@@ -591,8 +592,8 @@ window.__ModuleLoader__.load({
       decisionRingOnlyHint: '只响铃提醒您回电脑处理，不播报问题、不收音、不判定，也不会把电话结果当作确认。',
       completionNotifyEnabled: '启用任务完成通知',
       completionNotifyEnabledHint: '整个任务真正完成后，允许 Agent 调用 sip_notify_completion 告知客户；通知方式可选语音播报或仅响铃。',
-      approvalPhoneEnabled: '启用权限审查电话确认',
-      approvalPhoneEnabledHint: '权限审批（包括 Auto review 的待用户授权请求）在桌面宽限期内无人处理时，拨打电话提醒或确认；不会覆盖审查器的拒绝。',
+      approvalPhoneEnabled: '审批电话',
+      approvalPhoneEnabledHint: '在插件管理中启用「审批电话」组件后生效：权限审批（包括 Auto review 的待用户授权请求）在桌面宽限期内无人处理时，拨打电话提醒或确认；不会覆盖审查器的拒绝。',
       completionModeLabel: '完成通知方式',
       approvalModeLabel: '审批电话方式',
       notifyModeVoice: '语音播报',
@@ -749,6 +750,7 @@ window.__ModuleLoader__.load({
       phoneAiAutoDelaySuffix: 's if still unanswered',
       phoneAiNoticeDismiss: 'Dismiss AI call notice',
       phoneSettings: 'SIP settings',
+      phoneSipComponentDisabled: 'Base SIP component is off: dialing, answering, and SMS are unavailable. Re-enable it under Settings → Components.',
       phoneSettingsUnavailable: 'SIP settings cannot be loaded here; open them from the Plugins page.',
       settingsHeading: 'SIP settings',
       settingsSubtitle: 'Configure your connection, recipients, calls, and AI answering',
@@ -1142,8 +1144,8 @@ window.__ModuleLoader__.load({
       decisionRingOnlyHint: 'Only rings to alert you to handle it on the desktop; never speaks, listens, classifies, or treats the call as confirmation.',
       completionNotifyEnabled: 'Enable task-completion notices',
       completionNotifyEnabledHint: 'Lets the agent call sip_notify_completion after the whole task is genuinely done; choose voice playback or ring-only alerts.',
-      approvalPhoneEnabled: 'Enable approval-review phone confirmation',
-      approvalPhoneEnabledHint: 'Calls the customer to alert or confirm when an approval request (including an Auto review pending-authorization request) goes unanswered on the desktop; never overrides a reviewer denial.',
+      approvalPhoneEnabled: 'Approval phone',
+      approvalPhoneEnabledHint: 'Active when the Approval phone component is enabled in Plugins: calls the user to alert or confirm when an approval request (including an Auto review pending-authorization request) goes unanswered on the desktop; never overrides a reviewer denial.',
       completionModeLabel: 'Completion notice mode',
       approvalModeLabel: 'Approval call mode',
       notifyModeVoice: 'Speak the message',
@@ -1430,7 +1432,6 @@ window.__ModuleLoader__.load({
         decisionRingOnly: config.decisionRingOnly === true,
         completionNotifyEnabled: config.completionNotifyEnabled === true,
         completionRingOnly: config.completionRingOnly === true,
-        approvalPhoneEnabled: config.approvalPhoneEnabled === true,
         approvalRingOnly: config.approvalRingOnly === true,
         decisionMaxTurns: text(config.decisionMaxTurns ?? DIALOGUE_DEFAULTS.decisionMaxTurns),
         decisionModelProvider: text(config.decisionModelProvider ?? DIALOGUE_DEFAULTS.decisionModelProvider),
@@ -1708,7 +1709,6 @@ window.__ModuleLoader__.load({
       set('decisionRingOnly', draft.decisionRingOnly === true);
       set('completionNotifyEnabled', draft.completionNotifyEnabled === true);
       set('completionRingOnly', draft.completionRingOnly === true);
-      set('approvalPhoneEnabled', draft.approvalPhoneEnabled === true);
       set('approvalRingOnly', draft.approvalRingOnly === true);
       set('tlsVerify', draft.tlsVerify !== false);
       set('tlsCaFile', text(draft.tlsCaFile).trim());
@@ -2520,38 +2520,34 @@ window.__ModuleLoader__.load({
               },
                 h('option', { value: 'voice' }, t('notifyModeVoice')),
                 h('option', { value: 'ring' }, t('notifyModeRing'))))),
-              featureCard({
-                id: 'sip-notify-approvalPhoneEnabled',
-                label: t('approvalPhoneEnabled'),
-                hint: t('approvalPhoneEnabledHint'),
-                checked: draft.approvalPhoneEnabled,
-                disabled,
-                onChange: (value) => update('approvalPhoneEnabled', value),
-              }, h('div', { className: 'sip-feature-fields' },
-                h(Field, {
-                  id: 'sip-notify-approvalRingOnly',
-                  label: t('approvalModeLabel'),
-                  hint: draft.approvalRingOnly ? t('approvalRingOnlyHint') : t('approvalVoiceHint'),
-                }, h('select', {
-                  id: 'sip-notify-approvalRingOnly',
-                  value: approvalMode,
-                  disabled: disabled || !draft.approvalPhoneEnabled,
-                  onChange: (event) => update('approvalRingOnly', event.target.value === 'ring'),
-                },
-                  h('option', { value: 'voice' }, t('approvalModeVoice')),
-                  h('option', { value: 'ring' }, t('approvalModeRing')))),
-                h(Field, {
-                  id: 'sip-notify-approvalRecipient',
-                  label: t('approvalRecipient'),
-                  hint: t('approvalRecipientHint'),
-                }, h('select', {
-                  id: 'sip-notify-approvalRecipient',
-                  value: draft.approvalRecipient,
-                  disabled,
-                  onChange: (event) => update('approvalRecipient', event.target.value),
-                },
-                  h('option', { value: '' }, t('approvalRecipientDefault')),
-                  defaultOptions.map((alias) => h('option', { key: alias, value: alias }, alias)))))))),
+              h('div', { className: 'sip-feature' },
+                h('div', { className: 'sip-feature-options' },
+                  h('p', { className: 'sip-hint', style: { margin: 0 } }, t('approvalPhoneEnabledHint')),
+                  h('div', { className: 'sip-feature-fields' },
+                    h(Field, {
+                      id: 'sip-notify-approvalRingOnly',
+                      label: t('approvalModeLabel'),
+                      hint: draft.approvalRingOnly ? t('approvalRingOnlyHint') : t('approvalVoiceHint'),
+                    }, h('select', {
+                      id: 'sip-notify-approvalRingOnly',
+                      value: approvalMode,
+                      disabled,
+                      onChange: (event) => update('approvalRingOnly', event.target.value === 'ring'),
+                    },
+                      h('option', { value: 'voice' }, t('approvalModeVoice')),
+                      h('option', { value: 'ring' }, t('approvalModeRing')))),
+                    h(Field, {
+                      id: 'sip-notify-approvalRecipient',
+                      label: t('approvalRecipient'),
+                      hint: t('approvalRecipientHint'),
+                    }, h('select', {
+                      id: 'sip-notify-approvalRecipient',
+                      value: draft.approvalRecipient,
+                      disabled,
+                      onChange: (event) => update('approvalRecipient', event.target.value),
+                    },
+                      h('option', { value: '' }, t('approvalRecipientDefault')),
+                      defaultOptions.map((alias) => h('option', { key: alias, value: alias }, alias))))))))),
           h(Section, { title: t('settingsGroupAi') },
             h('div', { className: 'sip-stack' },
               h(Check, {
@@ -7853,7 +7849,7 @@ window.__ModuleLoader__.load({
         field('name', t('phoneContactName'), t('phoneContactNamePlaceholder'), { maxLength: 80 }),
         field('organization', t('phoneContactOrganization'), t('phoneContactOrganizationPlaceholder'), { maxLength: 120 }),
         field('note', t('phoneContactNote'), t('phoneContactNotePlaceholder'), { multiline: true, maxLength: 500 }),
-        h('div', { className: 'sip-phone-contact-ai' },
+        props.aiEnabled === false ? null : h('div', { className: 'sip-phone-contact-ai' },
           h('span', { className: 'sip-phone-contact-ai-title' }, t('phoneAiSwitchGroup')),
           renderAiSwitches(h, {
             t,
@@ -7956,7 +7952,7 @@ window.__ModuleLoader__.load({
                           onClick: () => setDeleteId(contact.id),
                         }, t('phoneContactDelete')))
                       : null,
-                    renderAiSwitches(h, {
+                    props.aiEnabled === false ? null : renderAiSwitches(h, {
                       t,
                       state: aiState,
                       disabled: isBusy,
@@ -8798,10 +8794,18 @@ window.__ModuleLoader__.load({
       }
       // 接听模式以 Host 快照为准：其他页面/设备切换 aiModeEnabled 后，下一次
       // 轮询就能让分段按钮、提示文案与侧栏图标一起跟上，不再各说各话。
-      const activeMode = data && typeof data.aiModeEnabled === 'boolean'
+      // AI 功能组件关闭时强制回到实时通话模式；旧 Host 没有 components 字段时按启用处理。
+      const aiEnabled = !data || data.components?.ai !== false;
+      const activeMode = aiEnabled && data && typeof data.aiModeEnabled === 'boolean'
         ? (data.aiModeEnabled ? 'ai' : 'softphone')
         : dialMode;
       const activeModeLabel = activeMode === 'ai' ? t('phoneAiMode') : t('phoneSoftMode');
+
+      useEffect(() => {
+        if (!aiEnabled && tab === 'ai') {
+          setTab('dial');
+        }
+      }, [aiEnabled, tab]);
 
       useEffect(() => {
         if (audioRef.current && (!activeCall || activeCall.callId !== audioRef.current.callId)) {
@@ -9057,7 +9061,7 @@ window.__ModuleLoader__.load({
 
       // ── AI 模式：切换、接管、客户会话/记忆动作 ────────────────────
       const handleModeChange = async (mode) => {
-        if (busyAction || mode === activeMode) return;
+        if (busyAction || mode === activeMode || (mode === 'ai' && !aiEnabled)) return;
         try {
           const result = await postAction({ action: 'set-ai-mode', enabled: mode === 'ai' });
           setDialMode(mode);
@@ -9325,13 +9329,13 @@ window.__ModuleLoader__.load({
                 disabled: Boolean(busyAction),
                 onClick: () => { void handleModeChange('softphone'); },
               }, t('phoneSoftMode')),
-              h('button', {
+              aiEnabled ? h('button', {
                 type: 'button',
                 className: activeMode === 'ai' ? 'active' : '',
                 'aria-pressed': activeMode === 'ai',
                 disabled: Boolean(busyAction),
                 onClick: () => { void handleModeChange('ai'); },
-              }, t('phoneAiMode'))),
+              }, t('phoneAiMode')) : null),
             h('p', { className: 'sip-hint', style: { margin: '0 0 10px' } },
               activeMode === 'ai' ? t('phoneAiHint') : t('phoneSoftHint')),
             activeMode === 'ai'
@@ -10407,6 +10411,7 @@ window.__ModuleLoader__.load({
         : null;
       const renderContacts = () => h(ContactManager, {
         t,
+        aiEnabled,
         contacts,
         totalContacts: contactTotal,
         hasMoreContacts: data?.contactsPage?.hasMore === true,
@@ -10488,8 +10493,11 @@ window.__ModuleLoader__.load({
             tabButton('dial', t('phoneDialTab')),
             tabButton('contacts', t('phoneContactsTab')),
             tabButton('calls', t('phoneCallsTab')),
-            tabButton('ai', t('phoneAiSessionTab'), Number(data?.aiUnread) || 0),
+            aiEnabled ? tabButton('ai', t('phoneAiSessionTab'), Number(data?.aiUnread) || 0) : null,
             tabButton('messages', t('phoneMessagesTab'), totalUnread)),
+        !settingsOpen && data?.components?.sip === false
+          ? h('p', { className: 'sip-hint', role: 'status' }, t('phoneSipComponentDisabled'))
+          : null,
         incomingAutoAnswering ? renderAutoIncoming(incoming) : (incoming ? renderIncoming(incoming) : null),
         activeCall ? renderActive(activeCall) : null,
         settingsOpen

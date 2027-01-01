@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { AiPhoneAdapter, attachAiPhoneToPhone } from '../lib/ai/reception/phone-ai.js';
 
 import { normalizeConfig, defaultAiWorkspaceDir } from '../lib/core/config/config.js';
 import { AI_DEFAULTS, DEFAULT_AI_RECEPTION_PROMPT } from '../lib/ai/reception/defaults.js';
@@ -205,8 +206,9 @@ function makePhone(rawOverrides = {}, configOverrides = {}) {
     ...configOverrides,
   };
   const phone = new SipPhoneService({ ctx: {}, getConfig: () => config, notifier, log: () => {} });
+  const ai = attachAiPhoneToPhone(phone);
   // 这里只验证接听决策与定时器，不启动真正的 AI 对话循环。
-  phone._reception.startAiCall = () => {};
+  ai.reception.startAiCall = () => {};
   const ring = (callId, peer = '1001') => {
     const call = {
       callId,
@@ -220,7 +222,7 @@ function makePhone(rawOverrides = {}, configOverrides = {}) {
     notifier.emit('incoming-call', { ...call });
     return call;
   };
-  return { phone, notifier, live, answers, ring, setConfig: (next) => { config = next; } };
+  return { phone, notifier, live, answers, ring, ai, setConfig: (next) => { config = next; } };
 }
 
 test('AI mode answers a ringing incoming call immediately by default', async () => {
@@ -235,11 +237,11 @@ test('AI mode answers a ringing incoming call immediately by default', async () 
 });
 
 test('state snapshot marks immediate AI auto-answer in AI mode and delayed transfer only in live mode', async () => {
-  const { phone, live: liveCalls } = makePhone(
+  const { phone, live: liveCalls, ai } = makePhone(
     { aiModeEnabled: true, aiDelayedAnswerEnabled: true },
     { aiDelayedAnswerSec: 0.5 },
   );
-  phone._aiStore.load = async () => {};
+  ai.store.load = async () => {};
   try {
     // 不触发 incoming-call 事件，直接让快照看到振铃中的来电。
     liveCalls.set('call-plan', {
@@ -260,7 +262,7 @@ test('state snapshot marks immediate AI auto-answer in AI mode and delayed trans
     assert.equal(live.aiAutoAnswer, true);
 
     // 切回实时通话后，同一通振铃来电才按延迟设置安排等待，并带等待时长标记。
-    await phone.setAiMode(false);
+    await ai.setMode(false);
     const realtime = await phone.state();
     const delayed = realtime.incoming.find((call) => call.callId === 'call-plan');
     assert.equal(delayed.aiAutoAnswer, true);
@@ -271,62 +273,62 @@ test('state snapshot marks immediate AI auto-answer in AI mode and delayed trans
 });
 
 test('AI mode answers immediately even with delayed transfer enabled; live mode delays then hands to AI', async () => {
-  const ai = makePhone(
+  const { phone: firstPhone, ai: firstAi, answers: firstAnswers, ring: firstRing } = makePhone(
     { aiModeEnabled: true, aiDelayedAnswerEnabled: true },
     { aiDelayedAnswerSec: 0.06 },
   );
   try {
-    ai.ring('call-ai-immediate');
-    assert.equal(ai.phone._autoAnswer._pending.has('call-ai-immediate'), false);
-    await waitFor(() => ai.answers.some((item) => item.callId === 'call-ai-immediate'));
-    assert.deepEqual(ai.answers.find((item) => item.callId === 'call-ai-immediate'), { callId: 'call-ai-immediate', ai: true });
+    firstRing('call-ai-immediate');
+    assert.equal(firstAi.autoAnswer._pending.has('call-ai-immediate'), false);
+    await waitFor(() => firstAnswers.some((item) => item.callId === 'call-ai-immediate'));
+    assert.deepEqual(firstAnswers.find((item) => item.callId === 'call-ai-immediate'), { callId: 'call-ai-immediate', ai: true });
   } finally {
-    await ai.phone.dispose();
+    await firstPhone.dispose();
   }
 
-  const { phone, notifier, answers, ring, setConfig } = makePhone(
+  const { phone, notifier, answers, ring, setConfig, ai } = makePhone(
     { aiModeEnabled: false, aiDelayedAnswerEnabled: true },
     { aiDelayedAnswerSec: 0.06 },
   );
   try {
     // 实时通话模式开启延迟：先振铃等待，到点仍无人接听才由 AI 接听。
     ring('call-delayed');
-    assert.equal(phone._autoAnswer._pending.has('call-delayed'), true);
+    assert.equal(ai.autoAnswer._pending.has('call-delayed'), true);
     await waitFor(() => answers.some((item) => item.callId === 'call-delayed'));
     assert.deepEqual(answers.find((item) => item.callId === 'call-delayed'), { callId: 'call-delayed', ai: true });
 
     // 等待期间手动接听：取消延迟计时，之后不会被 AI 再“接听”一次。
     ring('call-manual');
     await phone.answer({ callId: 'call-manual', mode: 'softphone' });
-    assert.equal(phone._autoAnswer._pending.has('call-manual'), false);
+    assert.equal(ai.autoAnswer._pending.has('call-manual'), false);
     await new Promise((resolve) => setTimeout(resolve, 120));
     assert.equal(answers.filter((item) => item.callId === 'call-manual').length, 1);
     assert.equal(answers.find((item) => item.callId === 'call-manual').ai, false);
 
     // 重复写入同一模式（幂等调用）不应清掉进行中的延迟转接计时。
     ring('call-repeat-mode');
-    assert.equal(phone._autoAnswer._pending.has('call-repeat-mode'), true);
-    await phone.setAiMode(false);
-    assert.equal(phone._autoAnswer._pending.has('call-repeat-mode'), true);
+    assert.equal(ai.autoAnswer._pending.has('call-repeat-mode'), true);
+    await ai.setMode(false);
+    assert.equal(ai.autoAnswer._pending.has('call-repeat-mode'), true);
     await waitFor(() => answers.some((item) => item.callId === 'call-repeat-mode' && item.ai === true));
 
     // 来电结束：清掉等待中的定时器。
     ring('call-ended');
-    assert.equal(phone._autoAnswer._pending.has('call-ended'), true);
+    assert.equal(ai.autoAnswer._pending.has('call-ended'), true);
     notifier.emit('live-call', { callId: 'call-ended', state: 'ended' });
-    assert.equal(phone._autoAnswer._pending.has('call-ended'), false);
+    assert.equal(ai.autoAnswer._pending.has('call-ended'), false);
 
     // 等待期间切到 AI 模式：撤销旧延迟并立即由 AI 接听。
     ring('call-switch');
-    assert.equal(phone._autoAnswer._pending.has('call-switch'), true);
-    await phone.setAiMode(true);
-    assert.equal(phone._autoAnswer._pending.size, 0);
+    assert.equal(ai.autoAnswer._pending.has('call-switch'), true);
+    await ai.setMode(true);
+    assert.equal(ai.autoAnswer._pending.size, 0);
     await waitFor(() => answers.some((item) => item.callId === 'call-switch' && item.ai === true));
 
     // 回到实时通话模式；等待期间配置变化导致范围不再命中：到点后按最新配置复核，不接听。
-    await phone.setAiMode(false);
+    await ai.setMode(false);
     ring('call-scope');
-    assert.equal(phone._autoAnswer._pending.has('call-scope'), true);
+    assert.equal(ai.autoAnswer._pending.has('call-scope'), true);
     setConfig({
       ...normalizeConfig({
         server: '127.0.0.1',
@@ -339,7 +341,7 @@ test('AI mode answers immediately even with delayed transfer enabled; live mode 
       }),
       aiDelayedAnswerSec: 0.06,
     });
-    await waitFor(() => phone._autoAnswer._pending.has('call-scope') === false);
+    await waitFor(() => ai.autoAnswer._pending.has('call-scope') === false);
     await new Promise((resolve) => setTimeout(resolve, 80));
     assert.equal(answers.some((item) => item.callId === 'call-scope'), false);
 
@@ -486,7 +488,7 @@ test('phone actions route AI memory organize preview, apply, and undo with all p
       },
     },
   };
-  const dispatch = (body) => SipPhoneService.prototype.action.call(fakePhone, body);
+  const dispatch = (body) => AiPhoneAdapter.prototype.action.call({ _enabled: () => true, _reception: fakePhone._reception }, body);
   assert.equal((await dispatch({ action: 'ai-memory-organize', threadKey: '1001' })).preview.text, '档案');
   assert.deepEqual(
     await dispatch({

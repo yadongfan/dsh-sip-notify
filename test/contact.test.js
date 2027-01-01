@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { attachAiPhoneToPhone } from '../lib/ai/reception/phone-ai.js';
 
 import { normalizeConfig } from '../lib/core/config/config.js';
 import {
@@ -137,6 +138,7 @@ test('SipPhoneService exposes contact actions, merged state, and contact-book AI
     contactFile: file,
     log: () => {},
   });
+  const ai = attachAiPhoneToPhone(phone);
   try {
     const saved = await phone.action({
       action: 'contact-save',
@@ -155,7 +157,7 @@ test('SipPhoneService exposes contact actions, merged state, and contact-book AI
 
     // 联系人模块中的号码也算「仅联系人」接听范围；不写回模型可见的 recipients。
     assert.equal(config.recipients['2002'], undefined);
-    assert.equal(phone._reception.matchesAnswerScope(config, { peer: '2002' }), true);
+    assert.equal(ai.reception.matchesAnswerScope(config, { peer: '2002' }), true);
 
     // 给已有通知对象补充资料：alias 仍保留，展示姓名/公司。
     const enriched = await phone.action({
@@ -217,6 +219,7 @@ test('SipPhoneService pages and searches thousands of contacts without loading a
     contactFile: file,
     log: () => {},
   });
+  const ai = attachAiPhoneToPhone(phone);
   try {
     const overview = await phone.state();
     assert.equal(overview.contacts.length, 50);
@@ -423,6 +426,7 @@ test('SipPhoneService toggles AI SMS from contacts and the SMS panel through one
     contactFile: file,
     log: () => {},
   });
+  const ai = attachAiPhoneToPhone(phone);
   try {
     // 联系人表单：开关作为动作顶层字段，contact 字段结构保持不变。
     const saved = await phone.action({
@@ -435,8 +439,8 @@ test('SipPhoneService toggles AI SMS from contacts and the SMS panel through one
     let state = await phone.state();
     assert.equal(state.contacts.find((item) => item.number === '2002').aiSmsEnabled, true);
     assert.equal(state.aiSmsPeers['2002'].enabled, true);
-    assert.equal(await phone.isAiSmsEnabled('2002'), true);
-    assert.equal(await phone.isAiSmsEnabled('9999'), false);
+    assert.equal(await ai.isAiSmsEnabled('2002'), true);
+    assert.equal(await ai.isAiSmsEnabled('9999'), false);
 
     // 短信面板：按号码关闭，联系人卡片同步反映。
     const off = await phone.action({ action: 'set-ai-sms', number: '2002', enabled: false });
@@ -444,20 +448,20 @@ test('SipPhoneService toggles AI SMS from contacts and the SMS panel through one
     state = await phone.state();
     assert.equal(state.contacts.find((item) => item.number === '2002').aiSmsEnabled, false);
     assert.equal(state.aiSmsPeers['2002'], undefined);
-    assert.equal(await phone.isAiSmsEnabled('2002'), false);
+    assert.equal(await ai.isAiSmsEnabled('2002'), false);
 
     // 短信面板也能给尚未登记为联系人的号码开启（如通知对象 1001 或陌生号码 3003）。
     await phone.action({ action: 'set-ai-sms', number: '3003', enabled: true });
     state = await phone.state();
     assert.equal(state.aiSmsPeers['3003'].enabled, true);
-    assert.equal(await phone.isAiSmsEnabled('3003'), true);
+    assert.equal(await ai.isAiSmsEnabled('3003'), true);
 
     // 未传 aiSms 的普通联系人编辑不会覆盖短信面板的设置。
     await phone.action({
       action: 'contact-save',
       contact: { number: '3003', name: '赵工', organization: '', note: '' },
     });
-    assert.equal(await phone.isAiSmsEnabled('3003'), true);
+    assert.equal(await ai.isAiSmsEnabled('3003'), true);
 
     // 非法号码/开关类型被拒绝。
     await assert.rejects(

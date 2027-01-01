@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { attachAiPhoneToPhone } from '../lib/ai/reception/phone-ai.js';
 
 import { normalizeConfig } from '../lib/core/config/config.js';
 import { AI_SMS_FALLBACK_TEXT, AI_SMS_OWNER_FALLBACK_TEXT } from '../lib/ai/reception/defaults.js';
@@ -133,8 +134,9 @@ test('AI answers an enabled customer SMS with shared call memory and keeps the S
     contactFile: path.join(dir, 'contacts.json'),
     log: () => {},
   });
+  const ai = attachAiPhoneToPhone(phone);
   const now = new Date().toISOString();
-  const store = phone._aiStore;
+  const store = ai.store;
   try {
     await phone.action({
       action: 'contact-save',

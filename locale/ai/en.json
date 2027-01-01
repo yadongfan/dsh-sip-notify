@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "AI features",
+    "description": "AI component of the SIP calling plugin: voice notifications, phone confirmation, completion notices, AI answering and AI SMS, model tools and skills. Requires the Base SIP component."
+  }
+}

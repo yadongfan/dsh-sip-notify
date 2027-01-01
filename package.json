@@ -7,6 +7,12 @@
   "main": "index.js",
   "exports": {
     ".": "./index.js",
+    "./ai": "./lib/app/host/ai-component.js",
+    "./ai/locale/*.json": "./locale/ai/*.json",
+    "./ai/icon": "./icon.svg",
+    "./approval": "./lib/app/host/approval-component.js",
+    "./approval/locale/*.json": "./locale/approval/*.json",
+    "./approval/icon": "./icon.svg",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"

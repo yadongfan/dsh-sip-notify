@@ -21,7 +21,7 @@ import {
 import { normalizeDecisionOptions } from '../lib/conversation/dialogue/inputs.js';
 import { DialogueService } from '../lib/conversation/dialogue/service.js';
 import { createDecisionTool } from '../lib/conversation/dialogue/tools.js';
-import { registerQuestionBridge } from '../lib/app/host/runtime.js';
+import { registerQuestionBridge } from '../lib/app/host/ai-component.js';
 import {
   approvalReasonText,
   approvalSummaryPlan,
@@ -44,7 +44,6 @@ function minimalConfig(overrides = {}) {
     defaultRecipient: '客户',
     decisionEnabled: true,
     completionNotifyEnabled: true,
-    approvalPhoneEnabled: true,
     decisionModelProvider: 'test',
     decisionModel: 'test-model',
     speakDelayMs: 0,
@@ -314,11 +313,9 @@ test('config defaults and validation cover the three switches and short-speech l
   const config = minimalConfig({
     decisionEnabled: false,
     completionNotifyEnabled: false,
-    approvalPhoneEnabled: false,
   });
   assert.equal(config.decisionEnabled, false);
   assert.equal(config.completionNotifyEnabled, false);
-  assert.equal(config.approvalPhoneEnabled, false);
   assert.equal(config.decisionRingOnly, false);
   assert.equal(config.completionRingOnly, false);
   assert.equal(config.approvalRingOnly, false);
@@ -1043,7 +1040,8 @@ test('approval phone bridge stays out of the way when disabled or answered on de
   let askCalls = 0;
   const disabled = createApprovalPhoneHandler({
     // 关闭审批电话：即使宽限期为 0 也只会委托 next()，不应进入电话路径。
-    getConfig: () => ({ approvalPhoneEnabled: false, approvalPhoneDelayMs: 0 }),
+    getConfig: () => ({ approvalPhoneDelayMs: 0 }),
+    isEnabled: () => false,
     // 若逻辑错误地调用电话路径会累加计数并返回允许，供后续断言未调用。
     askApproval: async () => {
       askCalls += 1;
@@ -1064,7 +1062,7 @@ test('approval phone bridge stays out of the way when disabled or answered on de
   // 宽限期 100 ms 足够桌面先返回，电话路径必须保持未触发。
   const desktopWins = createApprovalPhoneHandler({
     // 开启审批电话并留出较长宽限期，让桌面应答先完成并成为终态。
-    getConfig: () => ({ approvalPhoneEnabled: true, approvalPhoneDelayMs: 100 }),
+    getConfig: () => ({ approvalPhoneDelayMs: 100 }),
     // 电话路径若被触发就计数并返回允许；测试断言它完全没有执行。
     askApproval: async () => {
       askCalls += 1;
@@ -1088,7 +1086,7 @@ test('approval phone bridge calls only after the grace period and maps one-shot 
   let askSignal;
   const handler = createApprovalPhoneHandler({
     // 开启电话并设很短的宽限期，让测试观察到宽限期后才调用 askApproval。
-    getConfig: () => ({ approvalPhoneEnabled: true, approvalPhoneDelayMs: 5 }),
+    getConfig: () => ({ approvalPhoneDelayMs: 5 }),
     // 记录电话调用次数与内部 signal，用于断言一次拨号及结束后中止信号。
     askApproval: async (request, signal) => {
       askCalls += 1;
@@ -1119,7 +1117,7 @@ test('approval phone bridge waits through a failed phone call for a desktop answ
   let askCalls = 0;
   const handler = createApprovalPhoneHandler({
     // 开启电话且宽限期极短，电话会很快返回 unavailable，但不应提前结束请求。
-    getConfig: () => ({ approvalPhoneEnabled: true, approvalPhoneDelayMs: 1 }),
+    getConfig: () => ({ approvalPhoneDelayMs: 1 }),
     // 模拟电话失败：返回 unavailable，用于验证仍需等待桌面最终答案。
     askApproval: async () => {
       askCalls += 1;
@@ -1147,7 +1145,7 @@ test('approval phone bridge returns cancelled on abort and fails closed when the
   let askCalls = 0;
   const aborted = createApprovalPhoneHandler({
     // 开启电话但给足宽限期，确保测试在中止发生时电话尚未被触发。
-    getConfig: () => ({ approvalPhoneEnabled: true, approvalPhoneDelayMs: 100 }),
+    getConfig: () => ({ approvalPhoneDelayMs: 100 }),
     // 记录误触发次数并返回允许，断言取消时不拨号。
     askApproval: async () => {
       askCalls += 1;
@@ -1165,7 +1163,7 @@ test('approval phone bridge returns cancelled on abort and fails closed when the
   // 并发闸门忙时放弃电话兜底：既不并发拨号，也不把忙线当成同意。
   const busy = createApprovalPhoneHandler({
     // 开启电话且宽限期极短；核心是下面的 isBusy 为 true。
-    getConfig: () => ({ approvalPhoneEnabled: true, approvalPhoneDelayMs: 1 }),
+    getConfig: () => ({ approvalPhoneDelayMs: 1 }),
     // 若忙线时仍拨号会返回 allowed-once，用来证明忙线时绝不调用。
     askApproval: async () => {
       askCalls += 1;
@@ -1185,7 +1183,7 @@ test('approval phone bridge withdraws a pending desktop prompt after a phone dec
   const external = new AbortController();
   const handler = createApprovalPhoneHandler({
     // 开启审批电话并设极短宽限期，桌面一直无人回答，最终由电话给出终态。
-    getConfig: () => ({ approvalPhoneEnabled: true, approvalPhoneDelayMs: 1 }),
+    getConfig: () => ({ approvalPhoneDelayMs: 1 }),
     // 模拟电话明确同意：这是终态，应结束请求并撤回桌面提示。
     askApproval: async () => 'allowed-once',
     // 无其它外呼，排除忙线分支干扰。
@@ -1223,7 +1221,7 @@ test('approval phone bridge withdraws a pending desktop prompt after a phone dec
   let forwarded2;
   const handler2 = createApprovalPhoneHandler({
     // 开启审批电话并设极短宽限期，让电话先返回 unavailable。
-    getConfig: () => ({ approvalPhoneEnabled: true, approvalPhoneDelayMs: 1 }),
+    getConfig: () => ({ approvalPhoneDelayMs: 1 }),
     // 模拟电话不明确/失败：不是终态，不能抢先用 unavailable 结束请求。
     askApproval: async () => 'unavailable',
     // 无其它外呼，排除忙线分支干扰。
@@ -1246,7 +1244,8 @@ test('approval phone bridge withdraws a pending desktop prompt after a phone dec
   const disabledRequest = { signal: original.signal };
   const disabled = createApprovalPhoneHandler({
     // 关闭审批电话：直接委托 next()，不参与撤回逻辑。
-    getConfig: () => ({ approvalPhoneEnabled: false, approvalPhoneDelayMs: 0 }),
+    getConfig: () => ({ approvalPhoneDelayMs: 0 }),
+    isEnabled: () => false,
     // 若逻辑错误地调用电话路径会返回允许，用于证明关闭时不拨号。
     askApproval: async () => 'allowed-once',
     // 关闭分支与忙标志无关。

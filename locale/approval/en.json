@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Approval phone",
+    "description": "Approval-phone component of the SIP calling plugin: calls the user when an approval request goes unanswered on the desktop, or rings only, and always fails closed. Requires the Base SIP and AI features components."
+  }
+}

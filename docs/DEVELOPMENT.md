@@ -39,12 +39,20 @@ npm run check
 - 浏览器实时音频默认使用 HTTP 上行 + 长轮询（`lib/telephony/phone/media-bridge.js`）与 Web Audio；`ws` 仅保留为可选 WebSocket 通道。修改音频协议时同步 `src/client/phone/audio.js` 的 `createSoftphoneAudio()` 与 `CallMediaBridge`。
 - Host 与 Client 代码注释使用中文，并保持“为什么这样做”的说明，而不是复述代码。
 - 自身代码使用 2 空格缩进、单引号、分号、尾随逗号；`vendor/` 沿用上游风格。源文件统一 LF 换行（见 `.gitattributes` / `.editorconfig`）。
-- `lib/` 统一为固定三层 `lib/<分类>/<子类>/<文件>.js`：`app/{host,http}`、`core/{config,errors,logging}`、`telephony/{sip,media,phone}`、`speech/providers`、`conversation/{dialogue,approval,tools,skills}`、`ai/{reception,memory,policy}`。`lib/app/` 是唯一组合根与宿主适配层；`lib/core/errors/` 与 `lib/core/logging/` 是零业务依赖底座，`lib/core/config/` 只允许读取各领域默认值与常量定义；`lib/conversation/dialogue/` 不处理 SIP，`lib/telephony/sip/` 不处理选项/模型，`lib/telephony/media/` 不接触 DSH 服务，`lib/conversation/tools/` 只做工具层校验和结果渲染；`index.js` 只保留宿主契约与启停顺序。硬边界由 `scripts/check-architecture.mjs` 检查，新增功能优先放进已有分类；`lib/` 根下不再放散文件，也不要恢复旧的一级目录。
+- `lib/` 统一为固定三层 `lib/<分类>/<子类>/<文件>.js`：`app/{host,http}`、`core/{config,errors,logging}`、`telephony/{sip,media,phone}`、`speech/providers`、`conversation/{dialogue,approval,tools,skills}`、`ai/{reception,memory,policy}`。`lib/app/` 是唯一组合根与宿主适配层；`lib/core/errors/` 与 `lib/core/logging/` 是零业务依赖底座，`lib/core/config/` 只允许读取各领域默认值与常量定义；`lib/telephony/{sip,media,phone}/` 是**基础 SIP 组件**，不得 import `speech/`、`conversation/` 或 `ai/`（AI 能力经 `SipPhoneService.setAi(adapter)` 注入，适配器在 `lib/ai/reception/phone-ai.js`）；`lib/conversation/dialogue/` 不处理 SIP，`lib/telephony/sip/` 不处理选项/模型，`lib/telephony/media/` 不接触 DSH 服务，`lib/conversation/tools/` 只做工具层校验和结果渲染；`index.js` 只保留宿主契约与启停顺序。硬边界由 `scripts/check-architecture.mjs` 检查，新增功能优先放进已有分类；`lib/` 根下不再放散文件，也不要恢复旧的一级目录。
 - 客户端源码在 `src/client/<功能>/<文件>.js`（`app`、`config`、`i18n`、`overlay`、`phone`、`ui`），文件名不带数字/排序前缀；`src/client/manifest.json` 明确声明片段拼接顺序，经 `scripts/build-client.mjs` 拼接为唯一的 `client.js`。交付物仍必须是单文件 UMD 工厂（DSH 通过 `window.__ModuleLoader__.load()` 加载），片段不能使用 ESM `import`/`export` 或其他 `require`；片段共享工厂作用域，新增/重命名片段后要同步 `manifest.json`，未登记片段会被构建与架构检查拒绝。
 - 运行时不要读写仓库内文件；只有 `passwordFile`、`tlsCaFile`、`tlsCertFile`、`tlsKeyFile`、`xiaomiTtsVoiceSampleFile` 按用户配置的绝对路径读取；呼叫日志默认开启，只向默认路径（`$DSH_HOME/logs/sip-notify-calls.jsonl`）或用户配置的 `callLogFile` 绝对路径追加呼叫元数据、短信记录（含正文）与 AI 通话的播报原文/转写；普通通知、确认与审批电话不记录口播正文或转写。`callLogEnabled: false` 时完全不写；不记录原始音频、密码或完整号码。联系人档案是单独的用户维护数据，只写默认路径 `$DSH_HOME/logs/sip-notify-contacts.json`，保存号码、姓名、公司/单位与备注，不受 `callLogEnabled` 控制，也不改变配置中的通知对象白名单。
 - 所有外部输入（模型参数、配置、SIP 对端数据、语音转写、LLM 输出）都要在边界处做形状/范围校验；新增错误路径时确保不放行、不遗留忙标志、不泄漏资源。
 
 ## 修改配置项
+
+## 组件启停（DSH 组合包行）
+
+- 组合包在 `cordis.patch.yml` 注册三行：基础 SIP（根行 `@local/dsh-sip-notify`）、AI 功能（`@local/dsh-sip-notify/ai`，默认启用）、审批电话（`@local/dsh-sip-notify/approval`，`disabled: true` 默认停用）。插件管理页的「包含的组件」直接显示这三行，行开关由 DSH 写入 profile 的 `cordis.patch.yml`。
+- 入口：根行 `index.js` + `lib/app/host/runtime.js`（基础运行时）、`lib/app/host/ai-component.js`（AI 适配器/对话服务/四个工具/四个技能/提问桥）、`lib/app/host/approval-component.js`（审批桥）；三行通过 `lib/app/host/bundle-registry.js` 协作，基础行或 AI 行变化时子行自动挂接或摘除。
+- 依赖：AI 行需要基础运行时；审批行需要基础运行时与 `DialogueService`（AI 行）同时存活。行停用或重载时 `ctx.effect` 清理器逆序摘除全部注册并 `dispose` 适配器。
+- 新增/修改组件行时同步 `package.json` 的 `exports`（`./ai`、`./ai/locale/*.json`、`./ai/icon`、`./approval`、`./approval/locale/*.json`、`./approval/icon`）、`cordis.patch.yml`、`locale/ai/`、`locale/approval/`、`README.md`、`docs/ARCHITECTURE.md` 与 `test/plugin.test.js`。
+- 配置里不再有 `componentSipEnabled`/`componentAiEnabled`/`approvalPhoneEnabled`；审批行为参数（`approvalRingOnly`、`approvalRecipient`、`approvalPromptTemplate`、`approvalPhoneDelayMs`）仍保留在配置中。
 
 配置字段分布在多个文件，新增或改名字段时要一起检查：
 

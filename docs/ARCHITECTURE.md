@@ -6,18 +6,21 @@
 
 ```text
 Host（DSH）
-├─ index.js  宿主契约（Config/name/inject/apply）与启停顺序
-│   └─ lib/app/host/runtime.js createRuntime：唯一组合根
+├─ 组合包三行（cordis.patch.yml）：基础 SIP（根行）、AI 功能（./ai）、审批电话（./approval，默认停用）
+├─ index.js（根行） 宿主契约（Config/name/inject/apply）与启动顺序
+│   └─ lib/app/host/runtime.js createRuntime：基础 SIP 运行时
 │       ├─ getConfig()  → lib/core/config/config.js normalizeConfig（每次操作重新读取）
 │       ├─ SipNotifier ── lib/telephony/sip/client.js + transactions.js + lib/telephony/media/* ── vendor/vexyl-sip/*
-│       ├─ SipPhoneService ── lib/telephony/phone/service.js + auto-answer.js + media-bridge.js
-│       ├─ DialogueService ── lib/conversation/dialogue/* ── lib/speech/providers/dsh-speech.js
+│       ├─ SipPhoneService ── lib/telephony/phone/service.js + media-bridge.js（基础 SIP，不 import AI）
 │       └─ CallLogger ── lib/core/logging/call-log.js
-├─ lib/app/http/routes.js  把 Fetch / WebSocket 路由注册到宿主（传输适配）
-├─ approval/request 前置监听器 ── lib/conversation/approval/phone-bridge.js（lib/app/host/runtime.js 注册）
-├─ user-questions/request 前置监听器 ── lib/conversation/dialogue/question-bridge.js（lib/app/host/runtime.js 注册）
-├─ 技能：lib/conversation/skills/runtime-skills.js（notify / confirm / complete / transfer）
-└─ 工具：lib/conversation/tools/notify.js、lib/conversation/tools/transfer.js、lib/conversation/dialogue/tools.js
+├─ lib/app/host/bundle-registry.js  三行共享的进程内注册表（基础运行时与 DialogueService）
+├─ lib/app/host/ai-component.js（./ai 行）
+│   └─ 基础运行时存活时挂接：AiPhoneAdapter（lib/ai/reception/phone-ai.js）+ DialogueService（lib/conversation/dialogue/*）
+│       + 四个模型工具（lib/conversation/tools/*、dialogue/tools.js）+ 四个技能（skills/runtime-skills.js）
+│       + user-questions/request 前置监听器（dialogue/question-bridge.js）
+├─ lib/app/host/approval-component.js（./approval 行）
+│   └─ 基础运行时与 DialogueService 都存活时挂接：approval/request 前置监听器（approval/phone-bridge.js）
+└─ lib/app/http/routes.js  把 Fetch / WebSocket 路由注册到宿主（传输适配，基础行注册）
 
 Web Client
 └─ client.js（生成产物，单文件 UMD；scripts/build-client.mjs 按 src/client/manifest.json 拼接 src/client/<功能>/*.js）
@@ -39,28 +42,44 @@ Web Client
 
 - `lib/app/{host,http}/`：组合根与宿主 Web 适配，是唯一可以同时认识所有具体实现的分类。
 - `lib/core/{config,errors,logging}/`：错误与日志是零业务依赖底座；配置模块只额外读取 `ai/reception/defaults.js`、`conversation/dialogue/templates.js`、`speech/providers/xiaomi-tts.js` 中的默认值与常量。
-- `lib/telephony/{sip,media,phone}/`：`media` 只依赖自身；`sip` 可依赖 `media` 与 `core`；`phone` 可依赖 `media`、`speech/providers`、`ai` 与 `core`，但不能反向导入 `sip` 或 `conversation`。
+- `lib/telephony/{sip,media,phone}/`：**基础 SIP 组件**。`media` 只依赖自身；`sip` 可依赖 `media` 与 `core`；`phone` 只可依赖 `media`、`core` 与自身，不能 import `speech/`、`conversation/`、`ai/`（AI 能力通过 `phone.setAi(adapter)` 注入），也不能反向导入 `sip`。
 - `lib/speech/providers/`：语音适配，只依赖 `core/errors` 与 `telephony/media`。
 - `lib/conversation/{dialogue,approval,tools,skills}/`：对话、审批、工具与技能层，不反向依赖 `ai`、`telephony` 或 `app`。
-- `lib/ai/{reception,memory,policy}/`：接待编排、客户记忆与接听策略；可依赖 `conversation/dialogue`、`speech/providers`、`telephony/media` 与 `core`，不依赖 `app` 或 `telephony/phone`。
+- `lib/ai/{reception,memory,policy}/`：**AI 功能组件**。接待编排、客户记忆、接听策略与电话适配器；可依赖 `conversation/dialogue`、`speech/providers`、`telephony/media`、`telephony/phone`（转接目标校验/电话原语）与 `core`，不依赖 `app`。
 
 Web Client 源码位于 `src/client/<功能>/<文件>.js`，不保留数字/排序前缀；拼接顺序由 `src/client/manifest.json` 显式声明，未登记或带数字前缀的片段会被构建/架构检查拒绝。
 
+### 组件与启停（DSH 组合包行）
+
+插件包在 DSH 中注册三个可独立启停的组件行，依赖方向固定为 **审批电话 → AI 功能 → 基础 SIP**：
+
+| 组件行 | 模块说明符 | 默认 | 运行期行为 |
+|---|---|---|---|
+| 基础 SIP | `@local/dsh-sip-notify` | 启用 | 根行；创建 `SipNotifier`/`SipPhoneService`/`CallLogger`、注册 Web 路由与客户端面板（`client.js` 只挂在说明符恰为包名的根行上），并注册基础运行时 |
+| AI 功能 | `@local/dsh-sip-notify/ai` | 启用 | 订阅基础运行时；基础行存活时创建并挂接 `AiPhoneAdapter` 与 `DialogueService`，注册四个模型工具、四个技能与 `user-questions/request` 前置监听器；行停用或基础行停用时按相反顺序摘除全部注册并 `dispose` 适配器 |
+| 审批电话 | `@local/dsh-sip-notify/approval` | 停用 | 订阅基础运行时与对话服务；两者都存活时注册 `approval/request` 前置监听器并把状态快照的 `components.approval` 置真；任一依赖缺失或行停用时摘除监听器；`approvalRingOnly` 等行为参数仍在插件配置中 |
+
+行开关由 DSH 插件管理写入 profile 的 `cordis.patch.yml`（`disabled`），HMR 重组时停用行被卸载、启用行重新 `apply`；三行通过 `lib/app/host/bundle-registry.js` 的进程内注册表协作，`subscribeComponents()` 在基础运行时或对话服务变化时通知各子行重新同步。配置页不提供额外的组件开关；`lib/core/config/components.js` 已移除。状态快照的 `components: { sip, ai, approval }` 由 `SipPhoneService` 根据 `_ai` 适配器是否挂接与 `_approvalAttached` 标记生成，供客户端隐藏 AI 入口。
+
 | 路径 | 职责 |
 |---|---|
-| `index.js` | Host 插件入口：只保留 `Config`/`name`/`inject`/`apply` 宿主契约与启动、卸载顺序；依赖创建委托 `lib/app/host/runtime.js`，Web 注册委托 `lib/app/http/routes.js` |
-| `lib/app/host/runtime.js` | Host 组合根：`createRuntime()` 创建并连接 `CallLogger`、`SipNotifier`、`SipPhoneService`、`DialogueService` 与审批桥；还导出 `registerApprovalBridge()`、`registerSkills()`、`registerTools()`。只有这一层允许同时认识所有具体实现 |
+| `index.js` | 基础 SIP 根行入口：只保留 `Config`/`name`/`inject`/`apply` 宿主契约与启动、卸载顺序；依赖创建委托 `lib/app/host/runtime.js`，Web 注册委托 `lib/app/http/routes.js`，并通过 `registerBaseRuntime()` 注册到进程内注册表 |
+| `lib/app/host/runtime.js` | 基础 SIP 运行时：`createRuntime()` 创建 `CallLogger`、`SipNotifier`、`SipPhoneService` 与 `getConfig()`；提供 `attachAi()`/`detachAi()`/`setApprovalAttached()` 给子行挂接，不直接 import AI/对话模块 |
 | `lib/app/http/routes.js` | Web 传输注册适配：把 `/api/sip-notify/*` Fetch 路由（含音频上行/长轮询）与可选 `/api/sip-notify/media` WebSocket 升级路由挂到宿主能力上，不实现业务逻辑 |
 | `src/client/` | Web Client 源码，按功能目录分层：`app/`（boot/register）、`i18n/locale.js`、`config/`（defaults/draft/controls/form/host）、`ui/styles.js`、`phone/`（format/sms-store/sidebar/audio/contacts/contact-manager/panel）、`overlay/`（styles/incoming）；片段共享 UMD 工厂作用域，详见 `src/client/README.md` |
 | `scripts/build-client.mjs` | 零依赖客户端构建：按 `src/client/manifest.json` 声明的顺序拼接各功能片段为 `client.js`，缺文件/重复/未登记片段直接报错；`--check` 检查产物与源码一致，`npm run build:client` 重新生成 |
 | `client.js` | Web Client 生成产物：必须保持单文件 UMD 工厂（DSH 客户端加载器直接执行）；不要直接修改，改 `src/client/` 后重新构建。渲染配置表单、侧栏入口/角标、软电话面板（拨号/联系人/实时音频/通话记录/AI 会话/短信/内嵌设置）、全局来电层与未接/短信提示，包含 `localStorage` 短信已读状态 |
 | `lib/core/config/config-schema.js` | `Config`（`@deepseek-ai/schemastery`）声明字段默认值、数值范围、字符串/字典/布尔类型，末尾 `.volatile()` |
 | `lib/core/config/config.js` | `normalizeConfig()` 运行期规范化与校验；`resolveTarget()` 别名白名单；`normalizeMessage()` 普通通知文本校验；`ConfigError` |
+| `lib/app/host/bundle-registry.js` | 组合包三行共享的进程内注册表：`registerBaseRuntime()`/`getBaseRuntime()`、`registerDialogueService()`/`getDialogueService()`、`subscribeComponents()`；基础行或 AI 行变化时通知审批行与 AI 行同步 |
+| `lib/app/host/ai-component.js` | AI 功能行入口（`@local/dsh-sip-notify/ai`）：基础运行时存活时创建 `AiPhoneAdapter`/`DialogueService`，注册四个模型工具、四个技能与 `user-questions/request` 监听器，并调度 AI 工作区回填；行停用时逆序摘除 |
+| `lib/app/host/approval-component.js` | 审批电话行入口（`@local/dsh-sip-notify/approval`）：基础运行时与对话服务都存活时注册 `approval/request` 监听器并标记 `components.approval`；依赖缺失或行停用时摘除 |
 | `lib/core/errors/error-text.js` | 统一的 `errorText()`，把抛出值转成展示用字符串 |
 | `lib/core/logging/call-log.js` | `CallLogger`：按配置 `callLogEnabled`/`callLogFile` 追加 `event: call` 呼叫元数据与 `event: sms` 短信记录为 JSONL（默认开启）；串行写入、写入失败只记诊断日志、卸载时等待队列清空；`readRecent()` / `readMessages()` 保留尾部 512 KiB 最近读取，`readPage({limit, offset, event})` 以 64 KiB 块从尾部反向扫描（默认最多 8 MiB）供“加载更多”，`revision()` 提供文件大小/修改时间供轮询判断列表是否变化，`createCallLogHandler()` 提供只读 Fetch 路由 |
 | `lib/telephony/phone/contact-store.js` | `ContactStore`：按号码保存姓名、公司/单位与备注到 `$DSH_HOME/logs/sip-notify-contacts.json`（默认最多 5000 条）；`normalizeContactInput` 做字段/长度/SIP 用户字符校验；按实例串行写入、临时文件原子替换、写盘失败回滚内存；损坏/不存在文件回退为空并记诊断日志；支持搜索、增改（编辑按 `id`、新增拒绝重复号码）、删除与列表/快照复制；`inspect()` 只读访问内存数据、`revision` 在载入/写删后递增，避免分页视图反复整份克隆 |
-| `lib/telephony/phone/service.js` | `SipPhoneService`：把配置 `recipients` 与 `ContactStore` 合并为 `contacts`（同号码优先保留配置别名并叠加自定义姓名/公司/备注），按联系人版本与 recipients 签名缓存合并结果/索引；`state(options)` 支持总览首屏分页、`section=shell` 轻量轮询、联系人搜索/分页、通话记录分页、AI 会话摘要/当前会话通话分页，并给出 `contactHints`（不含备注）供未加载联系人解析展示名、合并版本 `revision` 与分域修订号 `revisions`（`contacts`/`calls`/`messages`/`ai`，客户端只刷新当前页签对应分域）；保留实时通话、短信、运行期未接来电、真实注册快照与自动接听标记；其余为拨号/接听/拒接/挂断/转接（`transfer`，目标支持已登记别名或 1–10 位数字分机并受 `aiTransferTargets` 白名单约束）/短信/联系人/`ack-missed`/AI 会话与记忆动作、目标号码解析；定时器与接听决策委托 `auto-answer.js`，HTTP 响应委托 `http.js` |
-| `lib/telephony/phone/auto-answer.js` | `AiAutoAnswerCoordinator`：只管理来电自动接听的判定时点、延迟定时器、重复接听保护与清理；通过注入的 `answer()` 回到 `SipPhoneService`，共用同一路并发闸门 |
+| `lib/telephony/phone/service.js` | `SipPhoneService`（基础 SIP）：把配置 `recipients` 与 `ContactStore` 合并为 `contacts`（同号码优先保留配置别名并叠加自定义姓名/公司/备注），按联系人版本与 recipients 签名缓存合并结果/索引；`state(options)` 支持总览首屏分页、`section=shell` 轻量轮询、联系人搜索/分页、通话记录分页，并给出 `contactHints`、`revision` 与分域修订号；保留实时通话、短信、运行期未接来电与真实注册快照；处理拨号/接听/拒接/挂断/转接（`transfer`，目标支持已登记别名或 1–10 位数字分机并受 `aiTransferTargets` 白名单约束）/短信/联系人/`ack-missed`；AI 字段、AI 动作与联系人 AI 开关通过 `setAi(adapter)` 注入的适配器补齐，基础层不 import AI 模块；HTTP 响应委托 `http.js` |
+| `lib/ai/reception/phone-ai.js` | `AiPhoneAdapter`（AI 功能）：持有 `AiSessionStore`、`AiReceptionService` 与 `AiAutoAnswerCoordinator`，监听 notifier 的 `incoming-call`/`live-call`/`sms` 事件；负责 AI 模式切换、AI 外呼/接听、AI 短信开关、机主/AI 电话/短信开关、联系人 AI 开关装饰、AI 状态贡献、AI 动作分发与联系人改号/删除时的 AI 配置迁移；组件关闭时所有入口直接拒绝或返回空值。`attachAiPhone()`/`attachAiPhoneToPhone()` 供 AI 功能行与测试挂接；行停用或基础行停用时由 `ai-component.js` 摘除并 `dispose` |
+| `lib/ai/reception/auto-answer.js` | `AiAutoAnswerCoordinator`（AI 功能）：只管理来电自动接听的判定时点、延迟定时器、重复接听保护与清理；通过注入的 `answer()` 回到 AI 适配器，共用基础 SIP 的并发闸门 |
 | `lib/telephony/phone/http.js` | 软电话 HTTP 适配：`/state`（`parsePhoneStateQuery` 校验 section、解析并收敛分页/搜索参数，未知 section 返回 400）、`/action`、音频上行/长轮询的请求解析、统一 JSON 响应与 handler 工厂 |
 | `lib/telephony/phone/media-bridge.js` | `CallMediaBridge`：浏览器 8 kHz PCM16 与 `SipNotifier.sendCallAudio()`/`call-audio` 事件互转；HTTP 上行与长轮询下行供面板使用，并保留基于 `ws` 的 `/api/sip-notify/media` 可选 WebSocket 通道（单帧上限 256 KiB）；收到 `live-call` ended 时立即丢弃该通话的内存队列并唤醒挂起轮询，挂断后不保留 callId 条目；`close()` 对所有挂起长轮询走 `finish(null)` 清除超时定时器并立即终止页面连接；音频不落盘 |
 | `lib/conversation/skills/runtime-skills.js` | 四个内置技能的 `name`、`description`、`whenToUse`、`invocation` 与提示词正文 |
@@ -95,15 +114,13 @@ Web Client 源码位于 `src/client/<功能>/<文件>.js`，不保留数字/排�
 
 ## Host 装配与配置
 
-`apply(ctx, rawConfig)` 只做宿主契约与启停顺序：调用 `createRuntime()`，注册 Web 表面、卸载清理、后台启动预热，再注册审批桥、技能与工具。`createRuntime()` 中的 `getConfig()` 每次调用 `normalizeConfig(rawConfig)`；`normalizeConfig()` 识别 DSH 根级 volatile 引用（有 `.get()` 时取实时值），因此配置页保存后无需重载插件即可生效。`rawConfig` 无效时抛出的错误会统一加上“SIP 通知配置无效：”前缀。
+`index.js` 的 `apply(ctx, rawConfig)` 只负责基础 SIP 根行：调用 `createRuntime()` 创建基础运行时，注册 Web 表面与卸载清理，把运行时登记到 `bundle-registry.js`，最后后台预热 SIP 栈。`createRuntime()` 中的 `getConfig()` 每次调用 `normalizeConfig(rawConfig)`；`normalizeConfig()` 识别 DSH 根级 volatile 引用（有 `.get()` 时取实时值），因此配置页保存后无需重载插件即可生效。`rawConfig` 无效时抛出的错误会统一加上“SIP 通知配置无效：”前缀。
 
-- `CallLogger` 与 `SipNotifier` 共用 `getConfig` 和日志函数；`SipNotifier` 通过 `setCredentialsProvider()` 接入 `ctx.get('credentials')`；装配末尾调用 `notifier.start()` 异步预热 SIP 栈并注册（不阻塞 `apply()`），使服务器上的号码绑定在第一次外呼前就存在；`ctx.effect()` 在卸载时先 `phone.dispose()`（关闭音频桥并挂断实时通话），再 `notifier.dispose()` 清理栈、注册/启动重试定时器，最后 `callLogger.dispose()` 等待已入队的日志写完。
-- 有 `connection.fetch` 服务时，Host 在 `ctx.effect()` 中注册精确 Fetch 路由：只读 `GET /api/sip-notify/calls`（`createCallLogHandler`）、`GET /api/sip-notify/state`、`POST /api/sip-notify/action`、`POST /api/sip-notify/audio/send` 与 `GET /api/sip-notify/audio/recv`（长轮询）；Connection 负责认证并只放行 owner Peer。有 `webServer.registerUpgrade` 时额外注册精确升级路由 `/api/sip-notify/media` 交给 `CallMediaBridge`。没有 Web 载体的装配跳过注册，不影响呼叫。
-- `DialogueService` 只依赖 `ctx`、`getConfig`、`notifier` 和日志函数，不直接操作 SIP 协议。
-- 审批监听器只在 `ctx.on` 存在时注册，使用 `{ prepend: true }`；`approvalPhoneEnabled` 为 `false` 时它直接调用 `next()` 且不改写请求对象。
-- 提问电话兜底监听器同样只在 `ctx.on` 存在时注册，挂在 `user-questions/request` 上并使用 `{ prepend: true }`；`decisionEnabled` 为 `false`、配置无效或请求不适合电话作答时直接委托 `next()` 且不改写请求对象。开启后先让原生桌面提问卡显示，宽限期 `decisionPhoneDelayMs` 到期仍无人回答才拨号；电话明确选中的选项会映射回 DSH 原始选项 label，失败则以错误结束而不伪造答案。
-- 技能通过 `ctx.get('skills') ?? ctx.skills` 获取，缺失时跳过注册，不影响工具；每个技能经 `ctx.effect(() => skills.register(skill))` 登记。
-- 四个工具定义（`sip_notify`、`sip_ask_decision`、`sip_notify_completion`、`sip_transfer`）始终注册（开关关闭时由工具自身或服务在拨号/转接前拒绝）。
+- `CallLogger` 与 `SipNotifier` 共用 `getConfig` 和日志函数；`SipNotifier` 通过 `setCredentialsProvider()` 接入 `ctx.get('credentials')`；装配末尾调用 `notifier.start()` 异步预热 SIP 栈并注册（不阻塞 `apply()`）；`ctx.effect()` 在卸载时先 `phone.dispose()`（关闭音频桥并挂断实时通话），再 `notifier.dispose()` 清理栈、注册/启动重试定时器，最后 `callLogger.dispose()` 等待已入队的日志写完。
+- 有 `connection.fetch` 服务时，基础行在 `ctx.effect()` 中注册精确 Fetch 路由：只读 `GET /api/sip-notify/calls`（`createCallLogHandler`）、`GET /api/sip-notify/state`、`POST /api/sip-notify/action`、`POST /api/sip-notify/audio/send` 与 `GET /api/sip-notify/audio/recv`（长轮询）；Connection 负责认证并只放行 owner Peer。有 `webServer.registerUpgrade` 时额外注册精确升级路由 `/api/sip-notify/media` 交给 `CallMediaBridge`。没有 Web 载体的装配跳过注册，不影响呼叫。
+- `lib/app/host/ai-component.js` 的 `apply(ctx)` 订阅基础运行时：基础运行时出现后创建 `AiPhoneAdapter` 与 `DialogueService`，挂接 `phone.setAi(adapter)` 并注册 `registerDialogueService(dialogue)`，再注册四个工具（`sip_notify`、`sip_ask_decision`、`sip_notify_completion`、`sip_transfer`）、四个内置技能（经 `ctx.get('skills') ?? ctx.skills`）与 `user-questions/request` 前置监听器（`{ prepend: true }`）。`DialogueService` 只依赖 `ctx`、`getConfig`、`notifier` 和日志函数，不直接操作 SIP 协议。
+- `lib/app/host/approval-component.js` 的 `apply(ctx)` 订阅基础运行时与对话服务：两者都存活时创建 `createApprovalPhoneHandler()` 并注册 `approval/request` 前置监听器（`{ prepend: true }`），同时 `base.setApprovalAttached(true)`；任一依赖缺失或本行停用时摘除监听器并置回 false。审批桥不再读取配置里的组件开关。
+- 基础行被停用/重载时，注册表通知 AI 行与审批行先摘除各自注册，再释放基础运行时；因此三行可以任意顺序启停，不依赖启动顺序。
 
 ### 配置数据流
 
@@ -126,7 +143,7 @@ Host 的 `DIALOGUE_DEFAULTS` 是对话默认值的来源；`src/client/` 的片�
 
 客户端左侧 `SIP 通话` 入口通过 `sidebar.panellist` 注册，并在同一 id 的 `sidebar.panellist.trailing` 注册 `SipSidebarBadge`（展开态在标题文字后紧跟弱化的小号模式状态——与模式同色的小圆点 + 弱化文字，不含底色药丸；组件通过宿主暴露的稳定 `data-slot` 锚点注入作用域样式，把宿主的行尾容器收回标题后的文档流并在悬停时保持可见；收起态不命中该样式，由 DSH 把同一枚状态点叠在图标右上角，模式由 `SipCallPanelIcon` 的图标形状表达）；`main` 的 `sip-notify` 面板由 `CallLogPanel` 渲染。面板每秒请求相对路径 `api/sip-notify/state` 获取实时通话、来电、合并联系人 `contacts`、短信、真实注册快照（`registration`：是否已配置、是否需要注册、当前是否有效注册、栈是否 active）、最近 100 条呼叫记录、运行期未确认的未接来电 `missed` 与当前接听模式 `aiModeEnabled`；标题区合并药丸据此显示「模式 · 状态」（文字表明模式，颜色区分就绪/注册中/未连接/未配置），拨号页分段按钮据此显示当前模式（不依赖本地乐观状态）。动作通过 `POST api/sip-notify/action` 提交（含 `contact-save`/`contact-delete`、`ack-missed` 逐条/全部确认未接提示与 `set-ai-mode` 切换模式）；实时音频使用同源 `POST api/sip-notify/audio/send` 上行与 `GET api/sip-notify/audio/recv` 长轮询下行（WebSocket 路由保留为可选通道）。Host 的 `CallLogger.readRecent()`/`readMessages()` 先 flush 队列，再从日志尾部读取最多 512 KiB，跳过不完整或损坏的行，返回最新在前、最多 `limit`（路由上限 500）条记录。路径来自 Host 配置，客户端不能指定文件。根作用域 `shell.overlay`（`IncomingCallOverlay`）也每秒读取同一快照：首次成功快照只建立短信去重基线，之后新出现的 `direction: "in"` 短信在顶部居中弹出通知（显示联系人姓名/公司/对端号码与正文摘要，12 秒自动消失/可关闭）；顶部通知栈统一居中（避开右上角宿主窗口关闭控件），来电振铃弹窗显示时通知栈并入遮罩列排在弹窗下方，避免遮挡接听界面。点击通知经 `openSmsThread` 把对端写入模块级 `smsPanelBridge`，再调用 `ctx.layout.selectPanel('sip-notify')` 切到软电话面板，`CallLogPanel` 在挂载或已挂载时消费该桥并选中对应短信会话。
 
-设置入口：`SipNotifyConfigForm` 是同一个表单组件，插件行配置（`plugins.row.config`）、DSH 原生设置分区（`settings.section`，id `sip-notify`）与软电话面板内的设置视图都通过 `SipNotifyConfigHost` 读取共享控制器 `configForms.get('sip-notify')`；软电话齿轮不再调用 `pluginNavigation`，而是立即在 `CallLogPanel` 内切换 `settingsOpen`，因此不依赖插件页是否可打开。`apply()` 只在 `ctx.inject(['configForms'])` 回调（或缺少 `inject` 时的 `ctx.get('configForms')`）中取得由 dsh-client-ui-settings 提供的 `configForms` 服务，再经可订阅的 `configFormsBridge` 延迟接管：不能直接读 `ctx.configForms`，因为它不在顶层 `inject: ['slots', 'locale']` 中，Cordis 会抛 `cannot get property "configForms" without inject` 导致客户端插件同步失败。服务缺席时显示“配置暂不可用”并保留“在插件页面打开”的降级按钮（经 `pluginNavigation.openBundle`）。表单内部按 `CONFIG_TABS` 分为连接与账号、通知对象、通话与短信、语音合成、语音识别、AI 电话、高级七个分类；语音合成页独立承载 `ttsProvider`、小米 MiMo TTS 参数与 `ttsTimeoutMs`，语音识别页独立承载 `recognizeSpeech`、`listenTimeoutMs` 与 `silenceTimeoutMs`，通话与短信页只保留来电和短信。设置表单根节点带 `sip-settings-form`，在宿主限高时自身纵向滚动并保留滚动条，避免末尾设置项和保存按钮不可达；底部保存栏位于文档流末尾并显示未保存/已保存/错误/成功状态，避免悬浮遮挡设置项；发送短信通知打开会话时会退出设置视图。
+设置入口：`SipNotifyConfigForm` 是同一个表单组件，插件行配置（`plugins.row.config`）、DSH 原生设置分区（`settings.section`，id `sip-notify`）与软电话面板内的设置视图都通过 `SipNotifyConfigHost` 读取共享控制器 `configForms.get('sip-notify')`；软电话齿轮不再调用 `pluginNavigation`，而是立即在 `CallLogPanel` 内切换 `settingsOpen`，因此不依赖插件页是否可打开。`apply()` 只在 `ctx.inject(['configForms'])` 回调（或缺少 `inject` 时的 `ctx.get('configForms')`）中取得由 dsh-client-ui-settings 提供的 `configForms` 服务，再经可订阅的 `configFormsBridge` 延迟接管：不能直接读 `ctx.configForms`，因为它不在顶层 `inject: ['slots', 'locale']` 中，Cordis 会抛 `cannot get property "configForms" without inject` 导致客户端插件同步失败。服务缺席时显示“配置暂不可用”并保留“在插件页面打开”的降级按钮（经 `pluginNavigation.openBundle`）。表单内部按 `CONFIG_TABS` 分为连接与账号、通知对象、通话与短信、语音合成、语音识别、AI 电话、高级七个分类；语音合成页独立承载 `ttsProvider`、小米 MiMo TTS 参数与 `ttsTimeoutMs`，语音识别页独立承载 `recognizeSpeech`、`listenTimeoutMs` 与 `silenceTimeoutMs`，通话与短信页只保留来电和短信。软电话面板读取状态快照的 `components`：基础 SIP 行停用时客户端面板随根行卸载；AI 功能行停用（`components.ai=false`）时隐藏 AI 页签、模式切换按钮与联系人 AI 开关，强制回到实时通话模式。设置表单根节点带 `sip-settings-form`，在宿主限高时自身纵向滚动并保留滚动条，避免末尾设置项和保存按钮不可达；底部保存栏位于文档流末尾并显示未保存/已保存/错误/成功状态，避免悬浮遮挡设置项；发送短信通知打开会话时会退出设置视图。
 
 客户端 `smsReadStore` 与去重基线同时建立（首次快照把已有消息全部记为已读），之后新到的入站短信 `isUnread()` 为真：拨号页/短信页的联系人快捷按钮、短信标签与会话列表显示未读数量角标（`99+` 封顶），未读会话行与未读入站气泡带 `unread` 样式与“未读”标签。`CallLogPanel` 与 `IncomingCallOverlay` 每次拿到有效快照后调用 `sidebarBadgeStore.setPhoneState()` 同步 `missed`、`messages`、`aiUnread` 与当前模式 `aiModeEnabled`；`SipSidebarBadge` 订阅该快照与 `smsReadStore`，展开态在标题文字后常驻弱化的当前模式状态（小圆点 + 小字，只显示最短的“AI / 实时”，完整名称留给读屏文案与拨号页，不用底色药丸），只要存在未确认的未接来电、任一未读入站短信或未查看的 AI 会话就把这枚状态点由模式色改为红色（`aria-hidden`）并用视觉隐藏文字说明，不再叠加第二枚红点；收起态保留同一枚状态点；`SipCallPanelIcon` 订阅同一快照，在 AI 模式下把图标换成“听筒 + 星芒”，实时通话保持“听筒 + 声波”。状态变化前保持同一个快照对象避免重复渲染。`CallLogPanel` 在“短信”标签且当前会话可见时启动 1.2 s 计时，到时 `markRead()` 把该会话入站消息加入已读集合并广播刷新；切走标签/会话或 `document.visibilityState === 'hidden'` 时取消计时。已读集合最多保留 2000 个消息键并写入 `localStorage['dsh.sip-notify.sms-read.v1']`（`id:` 或对原始字段的 FNV-1a 指纹，不存正文/号码明文）；存档里的 `baseline` 标记阻止刷新后再次把历史消息当作基线。气泡容器用 ref 在切换会话/新消息到达时滚到最新；短信输入框 `Enter` 发送、`Shift+Enter` 换行，`isComposing`（输入法组合）时不拦截。
 
@@ -182,7 +199,7 @@ user-questions/request (request, next)
 
 ```text
 approval/request (request, next)
-  ├─ 配置无效 / approvalPhoneEnabled=false → next()
+  ├─ 配置无效 / 审批组件行未启用或依赖缺失（未注册监听器）→ next()
   ├─ request.signal.aborted → cancelled
   └─ Promise 竞速：
        桌面：next() → 终态？结束并中止电话；unavailable？继续等定时器
@@ -232,7 +249,7 @@ approval/request (request, next)
 - `lib/ai/reception/ai-workspace.js`：AI 对话工作区适配：`buildAiSessionTitle()` 生成「客户名 号码」并限制 UTF-8 字节长度（号码优先完整保留）；`buildAiCallNote()` 生成通话记录头（类型/时间/状态/失败说明或概要），`buildAiSessionEvents()` 把记录头与 caller/ai 轮次转换为与 DSH 聊天导入同形的种子日志（每条有效发言单独一个 turn，`turn/start`、`step/start`、首轮空 `system/message` 头、`user/message` 或 `assistant/message`、`step/end`、`turn/end`，首轮后附用户来源 `session/title`），保留开场问候与无客户语音的通话，只有客户话语没有回复时该轮以 `SIP_AI_NO_REPLY` 错误收尾；`workspaceAccountsSession()`/`findSessionWorkspace()`/`sessionExists()` 供回填判断会话归属与是否仍存在；`ensureAiWorkspace()` 仅通过 `ctx.get('workspaceRegistry').create()` 创建/复用目录（默认标题「AI 对话」），`workspaceMainDirectory()` 从 DSH 0.4 的 `workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)` 读取默认目录（旧宿主回退 `workspace.path`），`publishAiConversation()` 经 `ctx.get('sessionData').create(id, {cwd}, {seed})` + `ctx.get('agents').createFromData(data)` + dispose 落盘，再 `workspace.attachSession(id)`；`renameAiSession()` 优先 `ctx.get('sessionTitle').rename()`，否则追加 `session/title`。这些服务缺失或写入失败只记日志，不阻断通话；客户会话不挂预设或工具。
 - `lib/ai/reception/session-store.js`：`AiSessionStore` 本地 JSON（默认 `$DSH_HOME/logs/sip-notify-ai-sessions.json`）保存客户线程（`key=peer`）与机主线程（`key=owner:peer`）、每次通话逐轮文字/概要/状态/备注/记忆与失败诊断 `failure`（阶段、原因、时间、耗时/上限、工具名与最近进展），以及短信往来 `sms`（`id`/`role`/`text`/`at`/`source`，每线程最多 100 条，随保留天数清理；只有短信的线程也会保留，`refreshThreadUnread()` 的 `lastCallAt` 同时参考短信时间）；写入串行化、保留策略清理，写入失败只记日志不影响通话；`inspect()` 只读访问内存数据、`revision` 在载入/落盘变更后递增，供分页视图避免整份克隆。
 - `lib/ai/reception/reception.js`：`AiReceptionService` 负责接听策略委托、客户自动接待（`captureReply` + `transcribeReply` + 对话 + TTS；结束条件/兜底/概要；客户明确要求转接分机且 `aiTransferEnabled`/白名单允许时发起 REFER 盲转，成功跳过结束语与主动挂断，失败/拒绝播报后继续对话）与机主任务模式（`OwnerAgentSession` + 语音循环）；AI 电话通过 `aiSoftSilenceMs`/`aiHardSilenceMs`/`aiMinSpeechMs`/`aiPreRollMs` 做两级静音与自适应 VAD，`_extendShortUtterance()` 用 `aiShortUtteranceWaitMs` 给明显残句一次续说窗口（最多两次），`lib/ai/reception/endpointing.js` 做保守的残句判断与转写合并；固定问候语与机主等待提示语经 `SpeechAudioCache` 按 TTS 配置/文本缓存电话 PCM，首次合成后续直接播；机主任务超过约 0.8 秒未完成时先播等待提示语，再循环播放 `hold-audio.js` 切片直到任务与最终答复 TTS 都准备好，避免线路静默。两种模式在送入模型/agent 前都先经 `hangup-intent.js` 识别来电人明确道别/挂断意图，命中后播报固定道别语、写入轮次并主动挂断，不让模型回复或机主任务继续收音。通话结束事件会立即中止运行控制器（取消在途 TTS/STT/LLM 与机主 agent 任务）、从运行表移除该通话，并跳过已挂断后的收尾/失败提示语合成；之后只完成通话记录与概要收尾，并在客户通话收尾/接管、机主任务收尾时调用 `_publishCallWorkspaceSession()`，串行确保每通 AI 通话（含接管前 AI 阶段、无客户语音或失败的通话）都在配置的 DSH 工作区有会话并把 `dshSessionId` 回填到通话记录：已有会话优先挂接、缺失时按记录头与完整轮次重建、已被其它工作区记账的不移动；`syncWorkspaceSessions()` 在插件启动时（`runtime.start()`，服务未就绪短退避重试）及 `ai-workspace-sync` 动作中回填历史通话，`_runOwner()` 把按联系人名与号码生成的标题传给 `OwnerAgentSession.open()`。失败记录保存 `failure`（阶段、原因、时间、耗时/上限、工具名/最近进展，不保存原始工具输出）供面板展开查看。客户记忆的预算/注入/整理/撤销委托给 `CustomerMemoryService`（`describeCustomerMemory()` 口径不变：AI 整理档案优先、其后手记新的优先，共 1200 字预算，最近 3 通概要 800 字预算；`addMemory()` 返回 `overBudget` 供面板自动发起整理）；`takeover()` 中止 AI 循环、播放 `aiTakeoverAnnouncement`、调用 `SipNotifier.setLiveAi(callId, false)` 切真人实时音频并记录接管；同时提供已读/已处理/备注/记忆动作与 `onSms(message)`（委托 `AiSmsService`，与电话共用同一会话存储）；`stateView()` 按页返回会话摘要（不含 calls/memories/sms，但带 `smsCount` 与 `latestSms`）与选中会话的一页通话（含 memories/memoryUsage），`unreadCount()` 供轻量轮询只统计未读数。
-- `lib/ai/reception/transfer-target.js`：盲转目标的纯函数校验（`normalizeTransferTarget` 仅接受 1–10 位纯数字分机、`parseTransferTargets` 解析去重白名单、`isTransferTargetAllowed` 空名单不限/非空强制命中），供 `AiReceptionService`、`SipPhoneService` 与 `chat.js` 提示词注入共用同一口径；客户 AI 接待在模型输出 `transfer` 且 `aiTransferEnabled !== false` 且目标允许时先追加系统轮次、发起 `transferLiveCall` 并等待结果，`completed` 则跳过结束语与主动挂断，失败/拒绝则播报致歉或拒绝并继续对话。
+- `lib/telephony/phone/transfer-target.js`：盲转目标的纯函数校验（`normalizeTransferTarget` 仅接受 1–10 位纯数字分机、`parseTransferTargets` 解析去重白名单、`isTransferTargetAllowed` 空名单不限/非空强制命中），放在基础 SIP 层，供 `AiReceptionService`、`SipPhoneService` 与 `chat.js` 提示词注入共用同一口径；客户 AI 接待在模型输出 `transfer` 且 `aiTransferEnabled !== false` 且目标允许时先追加系统轮次、发起 `transferLiveCall` 并等待结果，`completed` 则跳过结束语与主动挂断，失败/拒绝则播报致歉或拒绝并继续对话。
 - `lib/ai/reception/hangup-intent.js`：纯函数 `isHangupIntent(text)` 识别中文/英文明确道别与“帮我挂了吧/没事了/谢谢”等结束表达；否定或等待（“先别挂/我还有事/等一下”）、任务请求（含查询/操作动词）与过长句子不触发，避免误挂断。
 - `lib/ai/reception/owner-agent.js`：`OwnerAgentSession` 通过 `ctx.get('agents')` 创建或续用 DSH agent 会话（`setup` 里用 `ctx.get('agentPresets').mount()` 挂载预设），模型取自 `agentDefaultModel` 或电话判定路由；`open(config, { title })` 优先用 `aiOwnerCwd`、否则用 `aiWorkspaceDir` 作为会话目录，先确保目录注册为 DSH 工作区；新建/恢复后把会话挂到该工作区，并通过 `ctx.get('commands')` 对会话执行 `/structured off`（存在该命令时）关闭聊天 PersonaMode 输出，失败仅记日志不影响通话；新建时用 `renameAiSession()` 设为「联系人名 号码」；`ask()` 投递用户消息并等待空闲后读取会话事件里的最终助手文本（`channel: 'sms'` 时改用机主短信提示词、按 `maxChars` 限制并附带可选近期短信摘要；`resumed` 标记是否续用已有会话）；接受 `options.timeoutMs`（接待层传本通剩余时长，不再固定 90 秒），超时/失败时提取工具名与最近进展作为 `error.failure` 诊断，不修改 DSH 权限/审批/沙箱。
 - `lib/ai/reception/sms.js`：`AiSmsService` 编排「AI 接管短信」：`onSms(message)` 接收 SIP 短信事件，按 `isAiSmsEnabled(peer)` 决定是否处理；入站按号码串行排队，轮到本条才写入线程（`key=peer` 客户 / `key=owner:peer` 机主）并生成回复；出站由 `_pendingOut` 同步识别为 AI/兜底回复，否则记为人工 `manual`；相同 `message.id` 去重，线程最多保留 100 条；客户走 `chatComplete`（纯文本约束 + `buildCustomerMemoryBlock(thread, '', { includeSms: false })` + 最近 12 条短信历史），机主走 `OwnerAgentSession.ask(..., { channel: 'sms' })`（新会话首条附带约 1200 字近期短信摘要，同一进程内复用，失败后重建）；模型/agent 失败时发送固定兜底短信（`source: system`，不进入后续模型历史）；`smsReplyLimit(config)` 取 `aiSmsReplyMaxChars` 与 `smsMaxChars` 的较小值；`dispose()` 置停止标志并关闭机主会话。

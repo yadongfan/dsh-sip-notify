@@ -177,7 +177,6 @@ function sampleValue(overrides = {}) {
     decisionRingOnly: true,
     completionNotifyEnabled: false,
     completionRingOnly: false,
-    approvalPhoneEnabled: true,
     approvalRingOnly: false,
     decisionMaxTurns: 2,
     decisionPhoneDelayMs: 12000,
@@ -584,7 +583,6 @@ test('configuration page splits AI call settings into basic and advanced sub-tab
     'decisionRingOnly',
     'completionNotifyEnabled',
     'completionRingOnly',
-    'approvalPhoneEnabled',
     'approvalRingOnly',
     'approvalRecipient',
     'aiModeEnabled',
@@ -666,7 +664,6 @@ test('configuration page splits AI call settings into basic and advanced sub-tab
     'decisionRingOnly',
     'completionNotifyEnabled',
     'completionRingOnly',
-    'approvalPhoneEnabled',
     'approvalRingOnly',
     'approvalRecipient',
     'aiModeEnabled',
@@ -902,7 +899,7 @@ test('saving the visual form submits the SIP, password, TLS/SRTP and recipient f
   assert.equal(byPath.get('decisionRingOnly'), true);
   assert.equal(byPath.get('completionNotifyEnabled'), false);
   assert.equal(byPath.get('completionRingOnly'), false);
-  assert.equal(byPath.get('approvalPhoneEnabled'), true);
+  assert.equal(byPath.has('approvalPhoneEnabled'), false);
   assert.equal(byPath.get('approvalRingOnly'), false);
   // 对话默认数值、审批收件人与模板也要提交，确保没有遗漏字段。
   assert.equal(byPath.get('decisionMaxTurns'), 2);

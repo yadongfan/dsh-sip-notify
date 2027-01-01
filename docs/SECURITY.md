@@ -8,6 +8,7 @@
 - **模型工具的通知对象白名单**是模型侧电话号码的唯一边界：`recipient` 只接受 `recipients` 中登记的别名，`approvalRecipient` 与 `defaultRecipient` 也必须指向已登记别名；模型传入原始电话号码会被拒绝，也无法直接指定 URI 或主机。左侧软电话面板由已认证的 owner 操作，拨号盘可输入合法 SIP 用户部分（最长 64 字符）或选择联系人，也可使用「联系人」页签登记/编辑/删除号码资料（仅面板与 AI 接听范围使用，不写回 `recipients`）；该输入仍只用于拼接配置的服务器地址，不能指定任意主机。
 - SIP 服务器返回的 SDP、RTP、SIP 响应和语音转写都按不可信输入处理：分别经过 SDP 字段校验、payload type 过滤、SRTP 校验、JSON 严格解析与置信度阈值。
 - 电话确认与审批电话不做声纹识别、来电人身份验证或二次密码确认。信任的落点是配置的收件电话号码和 DSH 会话/桌面审批；能接听该号码并说出“同意”的人会被按相应授权规则对待。对高风险操作应结合业务复核。
+- 组件行启停（DSH 组合包的基础 SIP / AI 功能 / 审批电话三行）只用于裁剪功能与暴露面，不是权限隔离：停用基础 SIP 行会卸载运行时、Web 路由与客户端面板；停用 AI 功能行会卸载模型工具、技能、提问桥与 AI 适配器；停用审批电话行会摘除 `approval/request` 监听器。依赖缺失时子行不挂接，不会放宽任何既有 fail-closed 规则；能修改 DSH profile 配置的人仍可重新启用组件行。
 - 客户端表单只把输入通过 `form.mutate()` 交给 DSH 配置接口，不直接读写文件，也不通过 Agent 对话传递 SIP 密码。
 
 ## 2. 凭据
@@ -31,12 +32,12 @@
 
 ## 4. 审批授权语义
 
-- 审批电话只是 DSH `approval/request` 的一个应答者，挂在 waterfall 最前面；`approvalPhoneEnabled: false` 时完全委托 `next()`。开启后，所有进入该 waterfall 且桌面在宽限期内没有明确处理的请求都可能触发电话，包括但不限于 Auto review 产生的待用户审批请求。`approvalRingOnly: true` 时电话只响铃提醒、不收音也不判定，始终返回 `unavailable`，不会放行、拒绝或撤回桌面审批提示。
+- 审批电话只是 DSH `approval/request` 的一个应答者，挂在 waterfall 最前面；审批组件行停用（监听器未注册）时完全委托 `next()`。启用后，所有进入该 waterfall 且桌面在宽限期内没有明确处理的请求都可能触发电话，包括但不限于 Auto review 产生的待用户审批请求。`approvalRingOnly: true` 时电话只响铃提醒、不收音也不判定，始终返回 `unavailable`，不会放行、拒绝或撤回桌面审批提示。
 - 普通 `ask_user_question` 的电话兜底挂在 `user-questions/request` waterfall 最前面；`decisionEnabled: false`、配置无效或任一题不是单选 2–6 个合法选项/带特殊 `intent` 时完全委托 `next()` 且不改写请求。开启后先让桌面提问卡显示，`decisionPhoneDelayMs` 内无人回答才拨号（多题时同一通电话逐题询问）；电话对每道题返回的选项都必须与该题选项精确对应才作为 DSH 答案，任一题 `unclear`/失败/无法对应时整份请求以错误结束，不伪造答案也不返回部分答案。电话先答会中止交给下游的派生 signal 撤回桌面提问卡，原始执行 signal 不中止。`decisionRingOnly: true` 时电话只响铃提醒、不播报也不收音判定，不产生答案也不撤回桌面提问卡。
 - 只有分类器明确返回“同意”且置信度达到 `decisionMinConfidence`，才映射为一次性的 `allowed-once`。明确“不同意”返回 `rejected`；中止返回 `cancelled`；不明确、静音、识别失败、模型错误、通话失败、配置错误、电话忙都返回或归一为 `unavailable`，**不会放行**。
 - `unavailable` 不是终态：电话失败后审批桥继续等桌面结果；如果桌面此前也只能给出 `unavailable`，结果就是 `unavailable`。桌面给出明确拒绝或允许时以桌面为准；电话先给出终态后，迟到的桌面结果不会覆盖。
 - `allowed-once` 只对当前这一个审批请求有效，不写入持久化规则，不产生“始终允许”，不改变会话的 `ask` / `never` 策略。Auto review 的显式 deny、审查失败或策略禁止的请求不会进入插件入口；插件无法覆盖审查器的拒绝。
-- 同一时刻只允许一通电话。电话占线时，新到的审批请求不会并发外呼或排队，而是留给桌面应答者；没有可用桌面应答时保持等待（或由桌面返回 `unavailable`）。关闭 `decisionEnabled` / `completionNotifyEnabled` 的工具不会拨号；关闭 `approvalPhoneEnabled` 时不会拨审批电话。仅响铃开关 `decisionRingOnly`、`completionRingOnly`、`approvalRingOnly` 默认关闭；开启后不概述、不合成、不收音、不判定，不扩大任何数据边界。
+- 同一时刻只允许一通电话。电话占线时，新到的审批请求不会并发外呼或排队，而是留给桌面应答者；没有可用桌面应答时保持等待（或由桌面返回 `unavailable`）。关闭 `decisionEnabled` / `completionNotifyEnabled` 的工具不会拨号；停用审批电话组件行时不会拨审批电话。仅响铃开关 `decisionRingOnly`、`completionRingOnly`、`approvalRingOnly` 默认关闭；开启后不概述、不合成、不收音、不判定，不扩大任何数据边界。
 - 风险提示：判定来自配置的 LLM 服务。提示词要求把转写当作不可信数据并只输出固定 JSON，但分类模型仍可能被语音内容误导或误判。对高风险操作，不要只依赖自动电话分类，应保留桌面审批、人工复核或更严格的业务策略。
 
 ## 5. 语音与模型数据

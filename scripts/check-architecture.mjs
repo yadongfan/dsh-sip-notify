@@ -55,18 +55,16 @@ const ALLOWED = {
   'speech/providers': new Set(['core/errors', 'telephony/media']),
   'telephony/media': new Set([]),
   'telephony/sip': new Set(['core/config', 'core/errors', 'telephony/media']),
-  'telephony/phone': new Set([
-    'ai/policy', 'ai/reception', 'core/config', 'core/errors',
-    'speech/providers', 'telephony/media',
-  ]),
+  // 基础 SIP 组件：只允许依赖自身与 core，不能 import speech/、conversation/、ai/。
+  'telephony/phone': new Set(['core/config', 'core/errors', 'telephony/media']),
   'conversation/approval': new Set(['core/errors']),
   'conversation/dialogue': new Set(['core/config', 'core/errors', 'speech/providers']),
   'conversation/skills': new Set([]),
   'conversation/tools': new Set(['core/config', 'core/errors', 'speech/providers']),
-  'ai/policy': new Set([]),
+  'ai/policy': new Set(['core/config']),
   'ai/reception': new Set([
-    'core/errors', 'conversation/dialogue', 'speech/providers', 'telephony/media',
-    'ai/memory', 'ai/policy',
+    'core/config', 'core/errors', 'conversation/dialogue', 'speech/providers', 'telephony/media',
+    'ai/memory', 'ai/policy', 'telephony/phone',
   ]),
   'ai/memory': new Set(['core/errors', 'ai/reception']),
 };

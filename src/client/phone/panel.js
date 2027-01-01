@@ -817,10 +817,18 @@
       }
       // 接听模式以 Host 快照为准：其他页面/设备切换 aiModeEnabled 后，下一次
       // 轮询就能让分段按钮、提示文案与侧栏图标一起跟上，不再各说各话。
-      const activeMode = data && typeof data.aiModeEnabled === 'boolean'
+      // AI 功能组件关闭时强制回到实时通话模式；旧 Host 没有 components 字段时按启用处理。
+      const aiEnabled = !data || data.components?.ai !== false;
+      const activeMode = aiEnabled && data && typeof data.aiModeEnabled === 'boolean'
         ? (data.aiModeEnabled ? 'ai' : 'softphone')
         : dialMode;
       const activeModeLabel = activeMode === 'ai' ? t('phoneAiMode') : t('phoneSoftMode');
+
+      useEffect(() => {
+        if (!aiEnabled && tab === 'ai') {
+          setTab('dial');
+        }
+      }, [aiEnabled, tab]);
 
       useEffect(() => {
         if (audioRef.current && (!activeCall || activeCall.callId !== audioRef.current.callId)) {
@@ -1076,7 +1084,7 @@
 
       // ── AI 模式：切换、接管、客户会话/记忆动作 ────────────────────
       const handleModeChange = async (mode) => {
-        if (busyAction || mode === activeMode) return;
+        if (busyAction || mode === activeMode || (mode === 'ai' && !aiEnabled)) return;
         try {
           const result = await postAction({ action: 'set-ai-mode', enabled: mode === 'ai' });
           setDialMode(mode);
@@ -1344,13 +1352,13 @@
                 disabled: Boolean(busyAction),
                 onClick: () => { void handleModeChange('softphone'); },
               }, t('phoneSoftMode')),
-              h('button', {
+              aiEnabled ? h('button', {
                 type: 'button',
                 className: activeMode === 'ai' ? 'active' : '',
                 'aria-pressed': activeMode === 'ai',
                 disabled: Boolean(busyAction),
                 onClick: () => { void handleModeChange('ai'); },
-              }, t('phoneAiMode'))),
+              }, t('phoneAiMode')) : null),
             h('p', { className: 'sip-hint', style: { margin: '0 0 10px' } },
               activeMode === 'ai' ? t('phoneAiHint') : t('phoneSoftHint')),
             activeMode === 'ai'
@@ -2426,6 +2434,7 @@
         : null;
       const renderContacts = () => h(ContactManager, {
         t,
+        aiEnabled,
         contacts,
         totalContacts: contactTotal,
         hasMoreContacts: data?.contactsPage?.hasMore === true,
@@ -2507,8 +2516,11 @@
             tabButton('dial', t('phoneDialTab')),
             tabButton('contacts', t('phoneContactsTab')),
             tabButton('calls', t('phoneCallsTab')),
-            tabButton('ai', t('phoneAiSessionTab'), Number(data?.aiUnread) || 0),
+            aiEnabled ? tabButton('ai', t('phoneAiSessionTab'), Number(data?.aiUnread) || 0) : null,
             tabButton('messages', t('phoneMessagesTab'), totalUnread)),
+        !settingsOpen && data?.components?.sip === false
+          ? h('p', { className: 'sip-hint', role: 'status' }, t('phoneSipComponentDisabled'))
+          : null,
         incomingAutoAnswering ? renderAutoIncoming(incoming) : (incoming ? renderIncoming(incoming) : null),
         activeCall ? renderActive(activeCall) : null,
         settingsOpen

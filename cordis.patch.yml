@@ -1,3 +1,8 @@
 - insert:
     - id: sip-notify
       name: '@local/dsh-sip-notify'
+    - id: sip-notify-ai
+      name: '@local/dsh-sip-notify/ai'
+    - id: sip-notify-approval
+      name: '@local/dsh-sip-notify/approval'
+      disabled: true

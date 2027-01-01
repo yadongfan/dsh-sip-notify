@@ -315,7 +315,7 @@
         field('name', t('phoneContactName'), t('phoneContactNamePlaceholder'), { maxLength: 80 }),
         field('organization', t('phoneContactOrganization'), t('phoneContactOrganizationPlaceholder'), { maxLength: 120 }),
         field('note', t('phoneContactNote'), t('phoneContactNotePlaceholder'), { multiline: true, maxLength: 500 }),
-        h('div', { className: 'sip-phone-contact-ai' },
+        props.aiEnabled === false ? null : h('div', { className: 'sip-phone-contact-ai' },
           h('span', { className: 'sip-phone-contact-ai-title' }, t('phoneAiSwitchGroup')),
           renderAiSwitches(h, {
             t,
@@ -418,7 +418,7 @@
                           onClick: () => setDeleteId(contact.id),
                         }, t('phoneContactDelete')))
                       : null,
-                    renderAiSwitches(h, {
+                    props.aiEnabled === false ? null : renderAiSwitches(h, {
                       t,
                       state: aiState,
                       disabled: isBusy,

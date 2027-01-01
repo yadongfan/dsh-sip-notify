@@ -63,12 +63,11 @@
     # tlsCertFile: "C:\\sip-certs\\client.crt"
     # tlsKeyFile: "C:\\sip-certs\\client.key"
 
-    # ── 电话确认 / 完成通知 / 审批电话（三个独立开关，默认全关）───
+    # ── 电话确认 / 完成通知 / 审批电话（审批电话需先在插件管理中启用组件行）───
     # decisionEnabled: false
     # decisionRingOnly: false        # 电话确认仅响铃提醒，不播报/不收音/不判定（不产生选择结果）
     # completionNotifyEnabled: false
     # completionRingOnly: false      # 完成通知仅响铃提醒，不概述/不合成/不播报
-    # approvalPhoneEnabled: false
     # approvalRingOnly: false        # 审批电话仅响铃提醒，不收音/不判定（始终 fail-closed）
 
     # ── 短语音设置 ────────────────────────────────────────────────

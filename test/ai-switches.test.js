@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { attachAiPhoneToPhone } from '../lib/ai/reception/phone-ai.js';
 import {
   addPeerText,
   isOwnerPeer,
@@ -269,7 +270,8 @@ function createPhone(rawConfig, editor, contactFile) {
     contactFile,
     log: () => {},
   });
-  return { phone, notifier };
+  const ai = attachAiPhoneToPhone(phone);
+  return { phone, notifier, ai };
 }
 
 test('SipPhoneService three switches stay linked with answer scope and allowlist', async () => {
@@ -285,7 +287,7 @@ test('SipPhoneService three switches stay linked with answer scope and allowlist
     aiOwnerPeers: '',
   };
   const editor = fakeEditor(rawConfig);
-  const { phone } = createPhone(rawConfig, editor, file);
+  const { phone, ai } = createPhone(rawConfig, editor, file);
   try {
     await phone.action({ action: 'contact-save', contact: { number: '2002', name: '李工' } });
     let state = await phone.state();
@@ -301,7 +303,7 @@ test('SipPhoneService three switches stay linked with answer scope and allowlist
     const editsBefore = editor.edits;
     await phone.action({ action: 'set-ai-sms', number: '2002', enabled: true });
     assert.equal(editor.edits, editsBefore);
-    assert.equal(await phone.isAiSmsEnabled('2002'), true);
+    assert.equal(await ai.isAiSmsEnabled('2002'), true);
     state = await phone.state();
     contact = state.contacts.find((item) => item.number === '2002');
     assert.equal(contact.aiSmsEnabled, true);
@@ -317,9 +319,9 @@ test('SipPhoneService three switches stay linked with answer scope and allowlist
     assert.equal(contact.aiPhoneEnabled, false);
     assert.equal(state.aiPhonePeers['2002'].enabled, false);
     // 策略层同步：2002 不自动接听，1001 仍自动接听。
-    assert.equal(phone._reception.shouldAutoAnswer(phone._effectiveConfig(), { peer: '2002' }), false);
-    assert.equal(phone._reception.shouldAutoAnswer(phone._effectiveConfig(), { peer: '1001' }), true);
-    assert.equal(await phone.isAiSmsEnabled('2002'), true);
+    assert.equal(ai.reception.shouldAutoAnswer(phone._effectiveConfig(), { peer: '2002' }), false);
+    assert.equal(ai.reception.shouldAutoAnswer(phone._effectiveConfig(), { peer: '1001' }), true);
+    assert.equal(await ai.isAiSmsEnabled('2002'), true);
 
     // AI 电话重新开启：清除关闭覆盖，并把号码记入白名单（切到仅白名单时保持开启）。
     const phoneOn = await phone.action({ action: 'set-ai-phone', number: '2002', enabled: true });
@@ -341,10 +343,10 @@ test('SipPhoneService three switches stay linked with answer scope and allowlist
     assert.equal(contact.aiPhoneEnabled, true);
     assert.equal(contact.aiSmsEnabled, true);
     assert.equal(state.aiOwnerPeers, '2002');
-    assert.equal(await phone.isAiSmsEnabled('2002'), true);
+    assert.equal(await ai.isAiSmsEnabled('2002'), true);
     // 即使本地短信开关为关，机主号码仍由 AI 接管短信。
     await phone._contacts.setAiSms('2002', false);
-    assert.equal(await phone.isAiSmsEnabled('2002'), true);
+    assert.equal(await ai.isAiSmsEnabled('2002'), true);
     // 机主号码不能被单独关闭 AI 短信或 AI 电话。
     await assert.rejects(
       () => phone.action({ action: 'set-ai-sms', number: '2002', enabled: false }),
@@ -356,13 +358,13 @@ test('SipPhoneService three switches stay linked with answer scope and allowlist
     );
     // 即使本地关闭覆盖存在，机主号码仍命中策略。
     await phone._contacts.setPhoneBlocked('2002', true);
-    assert.equal(phone._reception.shouldAutoAnswer(phone._effectiveConfig(), { peer: '2002' }), true);
+    assert.equal(ai.reception.shouldAutoAnswer(phone._effectiveConfig(), { peer: '2002' }), true);
 
     // 关闭机主：不再隐含，回到存储/覆盖的真实状态。
     const ownerOff = await phone.action({ action: 'set-ai-owner', number: '2002', enabled: false });
     assert.equal(ownerOff.persisted, true);
     assert.equal(rawConfig.aiOwnerPeers, '');
-    assert.equal(await phone.isAiSmsEnabled('2002'), false);
+    assert.equal(await ai.isAiSmsEnabled('2002'), false);
     state = await phone.state();
     contact = state.contacts.find((item) => item.number === '2002');
     assert.equal(contact.aiOwnerEnabled, false);
@@ -387,7 +389,7 @@ test('SipPhoneService three switches stay linked with answer scope and allowlist
     assert.equal(rawConfig.aiAnswerAllowlist, '1001,2002');
     state = await phone.state();
     assert.equal(state.contacts.find((item) => item.number === '2002').aiPhoneEnabled, true);
-    assert.equal(phone._reception.shouldAutoAnswer(phone._effectiveConfig(), { peer: '2002' }), true);
+    assert.equal(ai.reception.shouldAutoAnswer(phone._effectiveConfig(), { peer: '2002' }), true);
     await phone.action({ action: 'set-ai-phone', number: '2002', enabled: false });
     assert.equal(rawConfig.aiAnswerAllowlist, '1001');
     state = await phone.state();
@@ -436,7 +438,7 @@ test('SipPhoneService moves all three switches on contact rename and clears them
     aiOwnerPeers: '',
   };
   const editor = fakeEditor(rawConfig);
-  const { phone } = createPhone(rawConfig, editor, file);
+  const { phone, ai } = createPhone(rawConfig, editor, file);
   try {
     const saved = await phone.action({ action: 'contact-save', contact: { number: '2002', name: '李工' } });
     const id = saved.contact.id;
@@ -466,8 +468,8 @@ test('SipPhoneService moves all three switches on contact rename and clears them
     assert.equal(state.aiSmsPeers['2002'], undefined);
     assert.equal(state.aiSmsPeers['2003'].enabled, true);
     assert.equal(state.aiPhonePeers['2002'], undefined);
-    assert.equal(await phone.isAiSmsEnabled('2002'), false);
-    assert.equal(await phone.isAiSmsEnabled('2003'), true);
+    assert.equal(await ai.isAiSmsEnabled('2002'), false);
+    assert.equal(await ai.isAiSmsEnabled('2003'), true);
 
     // 删除：配置项与本地开关一并清除。
     const deleted = await phone.action({ action: 'contact-delete', id });
@@ -479,7 +481,7 @@ test('SipPhoneService moves all three switches on contact rename and clears them
     assert.equal(state.contacts.some((item) => item.number === '2003'), false);
     assert.equal(state.aiSmsPeers['2003'], undefined);
     assert.equal(state.aiPhonePeers['2003'], undefined);
-    assert.equal(await phone.isAiSmsEnabled('2003'), false);
+    assert.equal(await ai.isAiSmsEnabled('2003'), false);
 
     // 已删除的 id 再删除或编辑必须拒绝，且不能产生新开关。
     await assert.rejects(() => phone.action({ action: 'contact-delete', id }), /不存在/);
@@ -532,7 +534,7 @@ test('SipPhoneService rename/delete config sync falls back to memory overrides w
     entries: () => [{ id: 'sip-notify', config: rawConfig }],
     edit: async () => { throw new Error('disk full'); },
   };
-  const { phone } = createPhone(rawConfig, failingEditor, file);
+  const { phone, ai } = createPhone(rawConfig, failingEditor, file);
   try {
     const saved = await phone.action({
       action: 'contact-save',
@@ -589,7 +591,7 @@ test('SipPhoneService falls back to in-memory overrides with a warning when conf
     aiOwnerPeers: '',
   };
   // 没有 configEditor：写回不可用。
-  const { phone } = createPhone(rawConfig, null, file);
+  const { phone, ai } = createPhone(rawConfig, null, file);
   try {
     await phone.action({ action: 'contact-save', contact: { number: '3003', name: '赵工' } });
     const owner = await phone.action({ action: 'set-ai-owner', number: '3003', enabled: true });
@@ -603,7 +605,7 @@ test('SipPhoneService falls back to in-memory overrides with a warning when conf
     assert.equal(contact.aiPhoneEnabled, true);
     assert.equal(contact.aiSmsEnabled, true);
     assert.equal(state.aiOwnerPeers, '3003');
-    assert.equal(await phone.isAiSmsEnabled('3003'), true);
+    assert.equal(await ai.isAiSmsEnabled('3003'), true);
 
     // 关闭 AI 电话同样在本次运行内生效。
     await phone.action({ action: 'set-ai-owner', number: '3003', enabled: false });
@@ -615,7 +617,7 @@ test('SipPhoneService falls back to in-memory overrides with a warning when conf
     contact = state.contacts.find((item) => item.number === '3003');
     assert.equal(contact.aiOwnerEnabled, false);
     assert.equal(contact.aiPhoneEnabled, false);
-    assert.equal(phone._reception.shouldAutoAnswer(phone._effectiveConfig(), { peer: '3003' }), false);
+    assert.equal(ai.reception.shouldAutoAnswer(phone._effectiveConfig(), { peer: '3003' }), false);
 
     // 写回失败（editor 抛错）也降级为内存覆盖并给出 warning。
     const failingEditor = {
@@ -681,12 +683,13 @@ test('SipPhoneService uses ctx.fiber.entry for config write-back when available'
     contactFile: file,
     log: () => {},
   });
+  const ai = attachAiPhoneToPhone(phone);
   try {
     const result = await phone.action({ action: 'set-ai-owner', number: '155', enabled: true });
     assert.equal(result.persisted, true);
     assert.equal(result.warning, undefined);
     assert.equal(rawConfig.aiOwnerPeers, '155');
-    assert.equal(await phone.isAiSmsEnabled('155'), true);
+    assert.equal(await ai.isAiSmsEnabled('155'), true);
   } finally {
     await phone.dispose();
     await fs.rm(dir, { recursive: true, force: true });
